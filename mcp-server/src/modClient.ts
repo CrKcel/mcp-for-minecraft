@@ -1,8 +1,5 @@
 import WebSocket from "ws";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { JobResult, Op, Palette, PlayerState } from "./types.js";
 
 interface PendingRequest {
@@ -93,15 +90,7 @@ export class ModClient {
       const ws = new WebSocket(`ws://127.0.0.1:${port}`, { handshakeTimeout: 4000 });
       ws.on("open", () => {
         this.ws = ws;
-        let token: string;
-        try {
-          token = readToken();
-        } catch (error) {
-          finishErr(error as Error);
-          ws.close();
-          return;
-        }
-        ws.send(JSON.stringify({ type: "hello", token, client: "mcp-for-minecraft-server" }));
+        ws.send(JSON.stringify({ type: "hello", client: "mcp-for-minecraft-server" }));
       });
       ws.on("message", (data) => this.onMessage(data.toString(), finishOk));
       ws.on("error", (error) => {
@@ -341,37 +330,5 @@ export class ModClient {
     height: number;
   }> {
     return this.request({ type: "screenshot", ...options }, 30000);
-  }
-}
-
-function tokenPath(): string {
-  const override = process.env.MCP_MC_CONFIG_DIR;
-  if (override) {
-    return join(override, "token");
-  }
-  const home = homedir();
-  if (process.platform === "darwin") {
-    return join(home, "Library", "Application Support", "minecraft", "config", "mcp-for-minecraft", "token");
-  }
-  if (process.platform === "win32") {
-    return join(process.env.APPDATA ?? join(home, "AppData", "Roaming"), ".minecraft", "config", "mcp-for-minecraft", "token");
-  }
-  return join(home, ".minecraft", "config", "mcp-for-minecraft", "token");
-}
-
-export function readToken(): string {
-  const fromEnv = process.env.MCP_MC_TOKEN;
-  if (fromEnv && fromEnv.trim().length > 0) {
-    return fromEnv.trim();
-  }
-  const file = tokenPath();
-  try {
-    const token = readFileSync(file, "utf8").trim();
-    if (token.length < 32) {
-      throw new Error("token file is invalid");
-    }
-    return token;
-  } catch (error) {
-    throw new Error(`could not read the bridge token at ${file}; start Minecraft with the mod once, or set MCP_MC_TOKEN`);
   }
 }

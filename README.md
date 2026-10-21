@@ -28,12 +28,7 @@ npm run build
 ## 使用
 
 1. 把 `build/libs/mcp-for-minecraft-1.0-SNAPSHOT.jar` 放进 `mods/`，或开发时直接 `./gradlew runClient`。
-2. 启动一次游戏，mod 会在配置目录生成连接 token：
-   - macOS：`~/Library/Application Support/minecraft/config/mcp-for-minecraft/token`
-   - Windows：`%APPDATA%\.minecraft\config\mcp-for-minecraft\token`
-   - Linux：`~/.minecraft/config/mcp-for-minecraft/token`
-   - 开发环境（Loom）：`run/config/mcp-for-minecraft/token`
-3. 在 MCP 客户端中注册 server：
+2. 在 MCP 客户端中注册 server（`args` 必须是绝对路径，stdio 启动不会展开 `~`）：
 
 ```json
 {
@@ -46,15 +41,9 @@ npm run build
 }
 ```
 
-开发环境用 `run/` 下的 token 时，给 MCP server 设置环境变量：
+可选环境变量：`MCP_MC_PORT`（默认 25585）。
 
-```json
-"env": { "MCP_MC_CONFIG_DIR": "/绝对路径/mcp-for-minecraft/run/config/mcp-for-minecraft" }
-```
-
-可选环境变量：`MCP_MC_TOKEN`（直接指定 token）、`MCP_MC_PORT`（默认 25585）。
-
-4. 进入创造模式世界（单人、联机均可），让 AI 调用工具。
+3. 进入创造模式世界（单人、联机均可），让 AI 调用工具。
 
 ## MCP 工具
 
@@ -111,7 +100,7 @@ console.log(b.count());                     // 已记录方块数
 cd mcp-server && npm run check   # 类型检查
 ```
 
-沙箱通过 `node:vm` 隔离：DSL 在上下文内定义，用户代码接触不到宿主对象（无 `require/process/token`）。WebSocket 仅绑定 `127.0.0.1` 并要求 token。
+沙箱通过 `node:vm` 隔离：DSL 在上下文内定义，用户代码接触不到宿主对象（无 `require/process`）。WebSocket 仅绑定 `127.0.0.1` 且不做鉴权，本机任意进程都可以连接并操作游戏。
 
 ## TODO
 
