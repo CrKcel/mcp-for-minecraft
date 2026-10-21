@@ -1,6 +1,21 @@
+import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { DSL_BOOTSTRAP } from "./dsl.js";
 import type { Bounds, Op, Palette, PlayerState } from "./types.js";
+
+let threeSource: string | null | undefined;
+
+function getThreeSource(): string | null {
+  if (threeSource !== undefined) {
+    return threeSource;
+  }
+  try {
+    threeSource = readFileSync(new URL("../vendor/three.iife.js", import.meta.url), "utf8");
+  } catch {
+    threeSource = null;
+  }
+  return threeSource;
+}
 
 export interface SandboxOptions {
   player: PlayerState;
@@ -66,6 +81,10 @@ export function runBuildScript(code: string, options: SandboxOptions): SandboxRe
     context,
     { timeout: 5000 },
   );
+  const three = getThreeSource();
+  if (three) {
+    vm.runInContext(three, context, { timeout: 5000, filename: "three.iife.js" });
+  }
   vm.runInContext(DSL_BOOTSTRAP, context, { timeout: 5000 });
 
   let scriptError: string | null = null;

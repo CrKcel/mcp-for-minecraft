@@ -22,7 +22,7 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 # MCP server
 cd mcp-server
 npm install
-npm run build
+npm run build   # 同时生成 vendor/three.iife.js（three.js 核心，MIT）
 ```
 
 ## 使用
@@ -84,7 +84,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数 |
 | `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`，`dryRun` 输出方块构成/玩家重叠/触及范围等统计（无需创造/OP） |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需创造/OP） |
 | `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
@@ -105,9 +105,11 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 单人时查询直接读整合服务端，即使客户端画面暂停/失焦也返回权威数据；联机时回退到客户端世界，并在结果中标记 `source: "client"`。查询不会强制加载或生成区块，未加载区块会被跳过并报告。
 
-## dry-run 与诊断
+## 预览与诊断
 
-`run_build_script` 的 `dryRun` 不要求创造/OP，返回：
+`run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色并做简单面明暗，适合快速确认体量、朝向和开窗位置；它不渲染楼梯/台阶的模型形状，最终效果仍以 `capture_view` 为准。
+
+`preview` 和 `dryRun` 都不要求创造/OP。`dryRun` 返回：
 
 - `blocks / nonAir / air / distinct / duplicateWrites` 与按 base id 的 `counts`；
 - `maxOps / opsUsed / opsHeadroom`；
@@ -123,28 +125,48 @@ dry-run 只检查 base id；方块属性是否合法由游戏在提交任务时�
 
 ## 脚本 DSL
 
-全局对象：`b`（builder）、`palette`、`player`、`console`。坐标均为绝对方块整数。
+全局对象：`b`（builder）、`mat`（材质）、`palette`、`player`、`console`、`rng/noise2/noise3/fbm2`、`THREE`（three.js 核心）。坐标均为绝对方块整数。
 
 ```js
 const o = b.origin();                       // run_build_script 传入的 anchor；未传时为脚本开始时的玩家位置
-const wall = palette.nearest('#d8c8a8', { category: 'planks' });
+const stone = mat.family('stone_bricks');   // 自动带 stairs/slab/wall 形式
+const roofMat = mat.family('dark_oak_planks');
 
-b.box(o, o.add(11, 0, 11), 'stone_bricks'); // 实心长方体
-b.walls(o.add(2, 1, 2), o.add(9, 4, 9), wall); // 四周墙
-b.clear(o.add(3, 1, 3), o.add(8, 3, 8));    // 掏空
-b.sphere(o.add(6, 8, 6), 2, 'glass');       // 球体
-b.cone({ base: o.add(6, 0, 6), height: 8, radius: 3, block: 'glass', hollow: true }); // 锥形/收分
+b.box(o, o.add(11, 4, 9), stone);           // 实心主体
+b.clear(o.add(2, 1, 2), o.add(9, 3, 8));    // 掏空
+b.window({ at: o.add(3, 1, 0), facing: 'south', width: 2, height: 2,
+           glass: 'glass_pane', frame: 'dark_oak_planks' });
+b.roof({ base: o.add(-1, 5, -1), size: [13, 11], height: 4,
+         type: 'hip', material: roofMat }); // 坡屋顶，边缘自动用楼梯
 b.set(o.add(6, 9, 6), 'minecraft:glowstone');
 console.log(b.count());                     // 已记录方块数
 ```
 
 - 区域/向量：`b.at(x,y,z)`、`.add(dx,dy,dz)`、`.above(n)`、`.below(n)`、`.north/south/east/west(n)`
-- 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.cone / b.clear`
+- 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.cone / b.clear / b.each`
+- 构件：`b.roof`（gable/hip/shed/pyramid/flat）、`b.window`、`b.stairsRun`、`b.railing`、`b.column`
+  - 屋顶自动使用材质的 stairs 形式；窗会挖开 1 块厚的墙并放置玻璃/窗框
+  - 墙/栅栏/玻璃板的连接状态在脚本结束时自动补全（已有属性不会被覆盖）
+- 材质：`mat.family(id, opts?)` 按名称查找同族的 `_stairs/_slab/_wall/_fence/_pane`；`mat({block, variants, stairs, slab, wall, fence, pane, seed})`
+  - `variants` 支持 `[block, weight]`、`{block, weight}` 或字符串；权重总和 ≤1 时剩余部分用主方块，>1 时按权重归一化
+  - 变体按坐标确定，固定 `seed` 可复现
+- 变换/重复：`b.group({at, rotate, mirror, repeat:{count, step}}, fn)`，`rotate` 必须是 90 的倍数
+  - 回调内坐标相对 group 原点；方块状态（facing/axis/shape/hinge/连接）会随旋转/镜像重映射
+  - `b.array` 是 `b.group` 的别名
+- 模式/噪声：`b.each(from, to, (pos, ix, iy, iz) => blockSpec)`；`rng(seed)`、`noise2/3`、`fbm2`
+- three.js 网格：沙箱内注入了真实 `THREE` 核心，可写
+  `const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {depth:12}), new THREE.MeshStandardMaterial({color:0x8b5a2b})); m.position.set(...); b.mesh(m, {thickness:0.75})`
+  - `THREE.Group` 的变换会生效；1 单位 = 1 方块；任意旋转通过体素化近似
+  - 材质颜色自动映射到最接近的调色板方块，也可传 `{material}` 覆盖；材质数组 + geometry groups 会按分组取材质
+  - `mode:"shell"`（默认）生成空心壳；`mode:"solid"` 对封闭网格做内部 flood fill（开放网格会警告且不填充），可用 `interiorMaterial` 指定内部材质
+  - 支持 `thickness`（默认 0.75）、`maxCells`（默认 400000）、`maxGridCells`（默认 8000000）；`b.mesh` 返回体素格数
+  - 大网格可通过 `run_build_script` 的 `scriptTimeoutSeconds` 放宽沙箱时间
 - 锥体：`b.cone({base, height, radius, topRadius?, block, hollow?})`，`topRadius` 缺省 0 形成尖端，`hollow` 为 1 块厚壳
 - 重着色：`b.replaceRecorded(from, to, match, block)` **只修改已记录的方块**；`match` 支持 base id、完整状态（属性顺序无关）、`"minecraft:oak_*"`、数组或 `true`
 - 未知 base 方块 id 会直接抛错；属性错误在提交任务后通过 `invalidSamples` 报告
 - 带属性方块：`"oak_stairs[facing=north,half=bottom]"`
 - 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`
+- 材质族依赖方块注册表；`mat.family` 只按命名查找存在的形式，找不到时回退到主方块（例如混凝土没有楼梯）
 
 ## 放置策略与限制
 
@@ -175,5 +197,6 @@ cd mcp-server && npm run check   # 类型检查
 ## TODO
 
 - 截图使用 `renderLevel` 离屏路径，不包含屏幕空间后处理/overlay；需要 HUD 或后处理效果的场景请用游戏内截图。
-- 几何 DSL 暂无 mirror/rotate。
+- three.js 网格目前未实现 InstancedMesh、骨骼/形态键、贴图采样和 glTF/OBJ 加载。
+- 预览用平均色和简化立方体渲染，不显示楼梯/台阶的实际模型形状；最终效果以 `capture_view` 为准。
 - 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。

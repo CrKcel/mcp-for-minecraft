@@ -71,13 +71,441 @@ export const DSL_BOOTSTRAP = String.raw`
     return s;
   }
 
-  function put(v, spec) {
-    var key = v.x + ',' + v.y + ',' + v.z;
+  function normalizeId(value, label) {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error((label || 'block') + ' must be a non-empty string');
+    }
+    var s = value.trim();
+    if (s.charAt(0) === '#') throw new Error('tags cannot be placed directly, use a concrete block id');
+    if (s.indexOf(':') < 0) s = 'minecraft:' + s;
+    return s;
+  }
+
+  function hash01(x, y, z, seed) {
+    var h = (seed | 0) ^ 0x9e3779b9;
+    h = Math.imul(h ^ (x | 0), 0x85ebca6b);
+    h = Math.imul(h ^ (y | 0), 0xc2b2ae35);
+    h = Math.imul(h ^ (z | 0), 0x27d4eb2d);
+    h ^= h >>> 16;
+    h = Math.imul(h, 0x7feb352d);
+    h ^= h >>> 15;
+    h = Math.imul(h, 0x846ca68b);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  function rng(seed) {
+    var s = (Number(seed) | 0) || 1;
+    return function () {
+      s |= 0;
+      s = (s + 0x6d2b79f5) | 0;
+      var t = Math.imul(s ^ (s >>> 15), 1 | s);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function lerp(a, c, t) { return a + (c - a) * t; }
+  function smooth(t) { return t * t * (3 - 2 * t); }
+
+  function valueNoise2(x, z, seed) {
+    var xi = Math.floor(x), zi = Math.floor(z);
+    var u = smooth(x - xi), v = smooth(z - zi);
+    var a = hash01(xi, 0, zi, seed);
+    var b = hash01(xi + 1, 0, zi, seed);
+    var c = hash01(xi, 0, zi + 1, seed);
+    var d = hash01(xi + 1, 0, zi + 1, seed);
+    return lerp(lerp(a, b, u), lerp(c, d, u), v) * 2 - 1;
+  }
+
+  function valueNoise3(x, y, z, seed) {
+    var xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    var u = smooth(x - xi), v = smooth(y - yi), w = smooth(z - zi);
+    var n000 = hash01(xi, yi, zi, seed);
+    var n100 = hash01(xi + 1, yi, zi, seed);
+    var n010 = hash01(xi, yi + 1, zi, seed);
+    var n110 = hash01(xi + 1, yi + 1, zi, seed);
+    var n001 = hash01(xi, yi, zi + 1, seed);
+    var n101 = hash01(xi + 1, yi, zi + 1, seed);
+    var n011 = hash01(xi, yi + 1, zi + 1, seed);
+    var n111 = hash01(xi + 1, yi + 1, zi + 1, seed);
+    var x00 = lerp(n000, n100, u), x10 = lerp(n010, n110, u);
+    var x01 = lerp(n001, n101, u), x11 = lerp(n011, n111, u);
+    return lerp(lerp(x00, x10, v), lerp(x01, x11, v), w) * 2 - 1;
+  }
+
+  function noise2(x, z, options) {
+    var o = options || {};
+    var scale = Number(o.scale === undefined ? 1 : o.scale);
+    if (!isFinite(scale) || scale === 0) scale = 1;
+    var seed = o.seed === undefined ? 0 : (Number(o.seed) | 0);
+    return valueNoise2(Number(x) / scale, Number(z) / scale, seed);
+  }
+
+  function noise3(x, y, z, options) {
+    var o = options || {};
+    var scale = Number(o.scale === undefined ? 1 : o.scale);
+    if (!isFinite(scale) || scale === 0) scale = 1;
+    var seed = o.seed === undefined ? 0 : (Number(o.seed) | 0);
+    return valueNoise3(Number(x) / scale, Number(y) / scale, Number(z) / scale, seed);
+  }
+
+  function fbm2(x, z, options) {
+    var o = options || {};
+    var octaves = Math.max(1, Math.floor(Number(o.octaves === undefined ? 4 : o.octaves)));
+    var scale = Number(o.scale === undefined ? 1 : o.scale);
+    if (!isFinite(scale) || scale === 0) scale = 1;
+    var seed = o.seed === undefined ? 0 : (Number(o.seed) | 0);
+    var amp = 1, freq = 1, sum = 0, norm = 0;
+    for (var i = 0; i < octaves; i++) {
+      sum += valueNoise2(Number(x) * freq / scale, Number(z) * freq / scale, seed + i * 1013) * amp;
+      norm += amp;
+      amp *= 0.5;
+      freq *= 2;
+    }
+    return norm === 0 ? 0 : sum / norm;
+  }
+
+  function familyStems(id) {
+    var colon = id.indexOf(':');
+    var ns = colon >= 0 ? id.slice(0, colon) : 'minecraft';
+    var base = colon >= 0 ? id.slice(colon + 1) : id;
+    var stems = [base];
+    function add(stem) {
+      if (stem && stems.indexOf(stem) < 0) stems.push(stem);
+    }
+    if (/_planks$/.test(base)) add(base.replace(/_planks$/, ''));
+    if (/_bricks$/.test(base)) add(base.replace(/_bricks$/, '_brick'));
+    if (/_tiles$/.test(base)) add(base.replace(/_tiles$/, '_tile'));
+    if (/_block$/.test(base)) add(base.replace(/_block$/, ''));
+    if (/_wool$/.test(base)) add(base.replace(/_wool$/, ''));
+    if (base === 'bricks') add('brick');
+    if (base === 'tiles') add('tile');
+    return { ns: ns, stems: stems };
+  }
+
+  var familyCache = Object.create(null);
+
+  function findFamilyBlock(ns, name) {
+    var id = ns + ':' + name;
+    if (known[id]) return id;
+    var vanilla = 'minecraft:' + name;
+    return known[vanilla] ? vanilla : null;
+  }
+
+  function family(id, options) {
+    var normalized = blockSpec(id);
+    var plain = normalized.split('[')[0];
+    var forms = familyCache[plain];
+    if (!forms) {
+      var info = familyStems(plain);
+      forms = Object.create(null);
+      var suffixes = {
+        stairs: '_stairs', slab: '_slab', wall: '_wall',
+        fence: '_fence', fence_gate: '_fence_gate', pane: '_pane'
+      };
+      for (var key in suffixes) {
+        for (var i = 0; i < info.stems.length; i++) {
+          var found = findFamilyBlock(info.ns, info.stems[i] + suffixes[key]);
+          if (found) { forms[key] = found; break; }
+        }
+      }
+      familyCache[plain] = forms;
+    }
+    var def = { block: plain };
+    for (var f in forms) def[f] = forms[f];
+    if (options) {
+      for (var k in options) def[k] = options[k];
+    }
+    return material(def);
+  }
+
+  function material(def) {
+    if (!def || typeof def !== 'object' || Array.isArray(def)) {
+      throw new Error('material expects an object like { block, stairs?, slab?, wall?, variants? }');
+    }
+    var base = def.block || (def.blocks && def.blocks[0]);
+    if (!base) throw new Error('material requires a block');
+    var forms = { stairs: def.stairs, slab: def.slab, wall: def.wall, fence: def.fence, fence_gate: def.fence_gate, pane: def.pane };
+    var variants = [];
+    var list = def.variants || [];
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      var block, weight;
+      if (typeof entry === 'string') {
+        block = entry;
+        weight = 0.05;
+      } else if (Array.isArray(entry)) {
+        block = entry[0];
+        weight = entry.length > 1 ? Number(entry[1]) : 0.05;
+      } else if (entry && typeof entry === 'object') {
+        block = entry.block;
+        weight = entry.weight === undefined ? 0.05 : Number(entry.weight);
+      } else {
+        throw new Error('material variant must be a string, [block, weight] or { block, weight }');
+      }
+      if (!isFinite(weight) || weight < 0) throw new Error('material variant weight must be a number >= 0');
+      variants.push(Object.freeze({ block: blockSpec(block), weight: weight }));
+    }
+    var m = {
+      __material: true,
+      block: blockSpec(base),
+      variants: Object.freeze(variants),
+      stairs: forms.stairs ? blockSpec(forms.stairs) : null,
+      slab: forms.slab ? blockSpec(forms.slab) : null,
+      wall: forms.wall ? blockSpec(forms.wall) : null,
+      fence: forms.fence ? blockSpec(forms.fence) : null,
+      fence_gate: forms.fence_gate ? blockSpec(forms.fence_gate) : null,
+      pane: forms.pane ? blockSpec(forms.pane) : null,
+      seed: def.seed === undefined ? 0 : (Number(def.seed) | 0)
+    };
+    return Object.freeze(m);
+  }
+
+  function mat(def) { return material(def); }
+  mat.family = family;
+
+  function pickVariant(m, x, y, z) {
+    var list = m.variants;
+    if (!list.length) return m.block;
+    var total = 0;
+    for (var i = 0; i < list.length; i++) total += list[i].weight;
+    var r = hash01(x, y, z, m.seed);
+    if (total <= 1) {
+      if (r >= total) return m.block;
+      var t = r;
+      for (var j = 0; j < list.length; j++) {
+        if (t < list[j].weight) return list[j].block;
+        t -= list[j].weight;
+      }
+      return m.block;
+    }
+    var scaled = r * total;
+    for (var k = 0; k < list.length; k++) {
+      if (scaled < list[k].weight) return list[k].block;
+      scaled -= list[k].weight;
+    }
+    return list[list.length - 1].block;
+  }
+
+  function resolveBlock(spec, x, y, z) {
+    if (typeof spec === 'string') return blockSpec(spec);
+    if (spec && spec.__material) return blockSpec(pickVariant(spec, x, y, z));
+    throw new Error('block must be a block id string or material(...)');
+  }
+
+  function blockValue(value) {
+    if (value && value.__material) return value;
+    return blockSpec(value);
+  }
+
+  function materialBlock(value) {
+    if (typeof value === 'string') return blockSpec(value);
+    if (value && value.__material) return value.block;
+    throw new Error('expected a block id or material(...)');
+  }
+
+  function materialForm(value, form) {
+    if (value && value.__material) return value[form] || null;
+    if (typeof value === 'string') {
+      var found = family(value);
+      return found[form] || null;
+    }
+    return null;
+  }
+
+  function splitSpec(spec) {
+    var text = String(spec).trim();
+    var bracket = text.indexOf('[');
+    if (bracket < 0) return { base: text, props: Object.create(null) };
+    if (text.charAt(text.length - 1) !== ']') throw new Error('invalid block state: ' + text);
+    var body = text.slice(bracket + 1, text.length - 1);
+    var props = Object.create(null);
+    if (body) {
+      var pairs = body.split(',');
+      for (var i = 0; i < pairs.length; i++) {
+        var eq = pairs[i].indexOf('=');
+        if (eq <= 0) throw new Error('invalid block property: ' + pairs[i]);
+        props[pairs[i].slice(0, eq).trim()] = pairs[i].slice(eq + 1).trim();
+      }
+    }
+    return { base: text.slice(0, bracket), props: props };
+  }
+
+  function withProps(spec, props, onlyMissing) {
+    var parts = splitSpec(spec);
+    for (var key in props) {
+      if (!onlyMissing || parts.props[key] === undefined) parts.props[key] = props[key];
+    }
+    var keys = Object.keys(parts.props).sort();
+    if (!keys.length) return parts.base;
+    var out = [];
+    for (var i = 0; i < keys.length; i++) out.push(keys[i] + '=' + parts.props[keys[i]]);
+    return parts.base + '[' + out.join(',') + ']';
+  }
+
+  var DIRS = ['north', 'east', 'south', 'west'];
+
+  function rotateDir(name, quarter) {
+    var i = DIRS.indexOf(name);
+    return i < 0 ? name : DIRS[(i + quarter) % 4];
+  }
+
+  function mirrorDir(name, axis) {
+    if (axis === 'x') {
+      if (name === 'east') return 'west';
+      if (name === 'west') return 'east';
+    } else if (axis === 'z') {
+      if (name === 'north') return 'south';
+      if (name === 'south') return 'north';
+    }
+    return name;
+  }
+
+  function swapLR(value) {
+    if (value === 'left') return 'right';
+    if (value === 'right') return 'left';
+    if (value === 'inner_left') return 'inner_right';
+    if (value === 'inner_right') return 'inner_left';
+    if (value === 'outer_left') return 'outer_right';
+    if (value === 'outer_right') return 'outer_left';
+    return value;
+  }
+
+  function swapTB(value) {
+    if (value === 'top') return 'bottom';
+    if (value === 'bottom') return 'top';
+    if (value === 'up') return 'down';
+    if (value === 'down') return 'up';
+    return value;
+  }
+
+  function transformState(spec, quarter, mirrorAxis) {
+    if (!spec || spec.indexOf('[') < 0) return spec;
+    var parts = splitSpec(spec);
+    var map = parts.props;
+    if (mirrorAxis) {
+      var mirrored = Object.create(null);
+      for (var k in map) {
+        var key = k;
+        if (k === 'north' || k === 'east' || k === 'south' || k === 'west') key = mirrorDir(k, mirrorAxis);
+        mirrored[key] = map[k];
+      }
+      map = mirrored;
+      if (map.facing) map.facing = mirrorDir(map.facing, mirrorAxis);
+      if (mirrorAxis !== 'y') {
+        if (map.shape) map.shape = swapLR(map.shape);
+        if (map.hinge) map.hinge = swapLR(map.hinge);
+      } else {
+        if (map.half) map.half = swapTB(map.half);
+        if (map.type) map.type = swapTB(map.type);
+        if (map.vertical_direction) map.vertical_direction = swapTB(map.vertical_direction);
+      }
+    }
+    if (quarter) {
+      var rotated = Object.create(null);
+      for (var k2 in map) {
+        var key2 = k2;
+        if (k2 === 'north' || k2 === 'east' || k2 === 'south' || k2 === 'west') key2 = rotateDir(k2, quarter);
+        rotated[key2] = map[k2];
+      }
+      map = rotated;
+      if (map.facing) map.facing = rotateDir(map.facing, quarter);
+      if (quarter % 2 === 1 && map.axis) {
+        if (map.axis === 'x') map.axis = 'z';
+        else if (map.axis === 'z') map.axis = 'x';
+      }
+      if (map.rotation !== undefined) {
+        var rotation = parseInt(map.rotation, 10);
+        if (!isNaN(rotation)) map.rotation = String(((rotation - 4 * quarter) % 16 + 16) % 16);
+      }
+    }
+    var keys = Object.keys(map).sort();
+    if (!keys.length) return parts.base;
+    var out = [];
+    for (var i = 0; i < keys.length; i++) out.push(keys[i] + '=' + map[keys[i]]);
+    return parts.base + '[' + out.join(',') + ']';
+  }
+
+  function transformPoint(x, y, z, quarter, mirrorAxis) {
+    if (mirrorAxis === 'x') x = -x;
+    else if (mirrorAxis === 'y') y = -y;
+    else if (mirrorAxis === 'z') z = -z;
+    for (var i = 0; i < quarter; i++) {
+      var nx = -z;
+      z = x;
+      x = nx;
+    }
+    return { x: x, y: y, z: z };
+  }
+
+  function commit(x, y, z, spec) {
+    var key = x + ',' + y + ',' + z;
     if (!ops.has(key) && ops.size >= MAX_OPS) {
       throw new Error('operation limit exceeded (' + MAX_OPS + ' blocks); split the build into smaller jobs');
     }
     if (ops.has(key)) duplicateWrites++;
-    ops.set(key, { x: v.x, y: v.y, z: v.z, block: spec });
+    ops.set(key, { x: x, y: y, z: z, block: resolveBlock(spec, x, y, z) });
+  }
+
+  var capture = null;
+
+  function put(v, spec) {
+    if (capture) {
+      capture.push({ x: v.x, y: v.y, z: v.z, spec: spec });
+      return;
+    }
+    commit(v.x, v.y, v.z, spec);
+  }
+
+  function group(options, fn) {
+    if (typeof options === 'function') { fn = options; options = {}; }
+    var opts = options || {};
+    if (typeof fn !== 'function') throw new Error('group expects a callback');
+    var base = opts.at !== undefined ? toVec(opts.at) : new Vec(0, 0, 0);
+    var quarter = 0;
+    if (opts.rotate !== undefined) {
+      var degrees = Number(opts.rotate);
+      if (!isFinite(degrees) || Math.abs(degrees / 90 - Math.round(degrees / 90)) > 1e-6) {
+        throw new Error('group rotate must be a multiple of 90 degrees');
+      }
+      quarter = ((Math.round(degrees / 90) % 4) + 4) % 4;
+    }
+    if (opts.quarter !== undefined) quarter = ((Math.round(Number(opts.quarter)) % 4) + 4) % 4;
+    var mirrorAxis = opts.mirror ? String(opts.mirror).toLowerCase() : null;
+    if (mirrorAxis && mirrorAxis !== 'x' && mirrorAxis !== 'y' && mirrorAxis !== 'z') {
+      throw new Error("group mirror must be 'x', 'y' or 'z'");
+    }
+    var repeatCount = 1;
+    var step = new Vec(0, 0, 0);
+    var repeat = opts.repeat;
+    if (!repeat && (opts.count !== undefined || opts.step !== undefined)) {
+      repeat = { count: opts.count, step: opts.step };
+    }
+    if (repeat) {
+      repeatCount = Math.max(1, Math.floor(Number(repeat.count) || 1));
+      if (repeat.step !== undefined) step = toVec(repeat.step);
+    }
+    var buffer = [];
+    var previous = capture;
+    capture = buffer;
+    try {
+      fn();
+    } finally {
+      capture = previous;
+    }
+    for (var r = 0; r < repeatCount; r++) {
+      for (var i = 0; i < buffer.length; i++) {
+        var op = buffer[i];
+        var point = transformPoint(op.x, op.y, op.z, quarter, mirrorAxis);
+        var wx = base.x + point.x + step.x * r;
+        var wy = base.y + point.y + step.y * r;
+        var wz = base.z + point.z + step.z * r;
+        var spec = transformState(resolveBlock(op.spec, wx, wy, wz), quarter, mirrorAxis);
+        put(new Vec(wx, wy, wz), spec);
+      }
+    }
+    return b;
   }
 
   function region(from, to) {
@@ -92,7 +520,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function box(from, to, block) {
     var r = region(from, to);
-    var spec = blockSpec(block);
+    var spec = blockValue(block);
     for (var y = r.y1; y <= r.y2; y++) {
       for (var x = r.x1; x <= r.x2; x++) {
         for (var z = r.z1; z <= r.z2; z++) put(new Vec(x, y, z), spec);
@@ -103,7 +531,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function hollow(from, to, block) {
     var r = region(from, to);
-    var spec = blockSpec(block);
+    var spec = blockValue(block);
     for (var y = r.y1; y <= r.y2; y++) {
       for (var x = r.x1; x <= r.x2; x++) {
         for (var z = r.z1; z <= r.z2; z++) {
@@ -118,7 +546,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function walls(from, to, block) {
     var r = region(from, to);
-    var spec = blockSpec(block);
+    var spec = blockValue(block);
     for (var y = r.y1; y <= r.y2; y++) {
       for (var x = r.x1; x <= r.x2; x++) {
         for (var z = r.z1; z <= r.z2; z++) {
@@ -134,7 +562,7 @@ export const DSL_BOOTSTRAP = String.raw`
   function line(from, to, block) {
     var a = toVec(from);
     var c = toVec(to);
-    var spec = blockSpec(block);
+    var spec = blockValue(block);
     var dx = c.x - a.x, dy = c.y - a.y, dz = c.z - a.z;
     var steps = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
     if (steps === 0) {
@@ -153,12 +581,12 @@ export const DSL_BOOTSTRAP = String.raw`
     if (arg && typeof arg === 'object' && !(arg instanceof Vec) && !Array.isArray(arg) && arg.center !== undefined) {
       center = toVec(arg.center);
       r = Number(arg.radius);
-      spec = blockSpec(arg.block);
+      spec = blockValue(arg.block);
       isHollow = !!arg.hollow;
     } else {
       center = toVec(arg);
       r = Number(radius);
-      spec = blockSpec(block);
+      spec = blockValue(block);
       isHollow = !!(options && options.hollow);
     }
     var outer = r * r;
@@ -181,7 +609,7 @@ export const DSL_BOOTSTRAP = String.raw`
     var base = toVec(arg.base !== undefined ? arg.base : arg.center);
     var radius = Number(arg.radius);
     var height = arg.height === undefined ? 1 : Number(arg.height);
-    var spec = blockSpec(arg.block);
+    var spec = blockValue(arg.block);
     var axis = String(arg.axis || 'y').toLowerCase();
     var isHollow = !!arg.hollow;
     var outer = radius * radius;
@@ -213,6 +641,41 @@ export const DSL_BOOTSTRAP = String.raw`
     return bracket >= 0 ? spec.slice(0, bracket) : spec;
   }
 
+  function finalizeConnections() {
+    var changed = [];
+    ops.forEach(function (op) {
+      var base = baseOf(op.block);
+      var kind = /_wall$/.test(base) ? 'wall' : /_fence$/.test(base) ? 'fence' : /_pane$/.test(base) ? 'pane' : null;
+      if (!kind) return;
+      var current = splitSpec(op.block).props;
+      var props = {};
+      var dirs = { north: [0, 0, -1], east: [1, 0, 0], south: [0, 0, 1], west: [-1, 0, 0] };
+      for (var name in dirs) {
+        var delta = dirs[name];
+        var key = (op.x + delta[0]) + ',' + (op.y + delta[1]) + ',' + (op.z + delta[2]);
+        var neighbor = ops.get(key);
+        var connect = false;
+        if (neighbor) {
+          var neighborBase = baseOf(neighbor.block);
+          if (kind === 'wall') connect = /_wall$/.test(neighborBase);
+          else if (kind === 'fence') connect = neighborBase === base || /_fence$/.test(neighborBase);
+          else connect = neighborBase === base || /_pane$/.test(neighborBase) || neighborBase === 'minecraft:glass';
+        }
+        if (current[name] === undefined) {
+          props[name] = kind === 'wall' ? (connect ? 'low' : 'none') : (connect ? 'true' : 'false');
+        }
+      }
+      if (kind === 'wall' && current.up === undefined) {
+        var above = ops.get(op.x + ',' + (op.y + 1) + ',' + op.z);
+        props.up = above && /_wall$/.test(baseOf(above.block)) ? 'true' : 'false';
+      }
+      if (Object.keys(props).length) changed.push({ op: op, props: props });
+    });
+    for (var i = 0; i < changed.length; i++) {
+      changed[i].op.block = withProps(changed[i].op.block, changed[i].props, true);
+    }
+  }
+
   function propertyKey(spec) {
     var bracket = spec.indexOf('[');
     if (bracket < 0) return '';
@@ -236,7 +699,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function replaceRecorded(from, to, match, block) {
     var r = region(from, to);
-    var spec = blockSpec(block);
+    var spec = blockValue(block);
     var patterns = null;
     if (match !== true && match !== null && match !== undefined) {
       var list = Array.isArray(match) ? match : [match];
@@ -253,7 +716,7 @@ export const DSL_BOOTSTRAP = String.raw`
         }
         if (!ok) return;
       }
-      op.block = spec;
+      op.block = resolveBlock(spec, op.x, op.y, op.z);
       changed++;
     });
     return changed;
@@ -271,7 +734,7 @@ export const DSL_BOOTSTRAP = String.raw`
     if (!isFinite(height) || height < 1) throw new Error('cone height must be an integer >= 1');
     if (!isFinite(radius) || radius < 0) throw new Error('cone radius must be >= 0');
     if (!isFinite(topRadius) || topRadius < 0) throw new Error('cone topRadius must be >= 0');
-    var spec = blockSpec(arg.block);
+    var spec = blockValue(arg.block);
     var hollow = !!arg.hollow;
     for (var h = 0; h < height; h++) {
       var t = height === 1 ? 0 : h / (height - 1);
@@ -294,6 +757,592 @@ export const DSL_BOOTSTRAP = String.raw`
     return b;
   }
 
+  var meshColorCache = Object.create(null);
+
+  function nearestPaletteBlock(hex) {
+    var key = String(hex).toLowerCase();
+    if (meshColorCache[key] !== undefined) return meshColorCache[key];
+    if (!paletteEntries || !paletteEntries.length) {
+      meshColorCache[key] = 'minecraft:stone';
+      return meshColorCache[key];
+    }
+    var target = toLab(parseHex(hex));
+    var best = null;
+    var bestDistance = Infinity;
+    for (var i = 0; i < paletteEntries.length; i++) {
+      var entry = paletteEntries[i];
+      var lab;
+      try {
+        lab = toLab(parseHex(entry.hex));
+      } catch (e) {
+        continue;
+      }
+      var dl = lab[0] - target[0], da = lab[1] - target[1], db = lab[2] - target[2];
+      var distance = dl * dl + da * da + db * db;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = entry.id;
+      }
+    }
+    meshColorCache[key] = best || 'minecraft:stone';
+    return meshColorCache[key];
+  }
+
+  function pointTriangleDistanceSq(px, py, pz, a, c, d) {
+    var abx = c[0] - a[0], aby = c[1] - a[1], abz = c[2] - a[2];
+    var acx = d[0] - a[0], acy = d[1] - a[1], acz = d[2] - a[2];
+    var apx = px - a[0], apy = py - a[1], apz = pz - a[2];
+    var d1 = abx * apx + aby * apy + abz * apz;
+    var d2 = acx * apx + acy * apy + acz * apz;
+    if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+    var bpx = px - c[0], bpy = py - c[1], bpz = pz - c[2];
+    var d3 = abx * bpx + aby * bpy + abz * bpz;
+    var d4 = acx * bpx + acy * bpy + acz * bpz;
+    if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+    var vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+      var v = d1 / (d1 - d3);
+      var vx = a[0] + v * abx - px, vy = a[1] + v * aby - py, vz = a[2] + v * abz - pz;
+      return vx * vx + vy * vy + vz * vz;
+    }
+    var cpx = px - d[0], cpy = py - d[1], cpz = pz - d[2];
+    var d5 = abx * cpx + aby * cpy + abz * cpz;
+    var d6 = acx * cpx + acy * cpy + acz * cpz;
+    if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+    var vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+      var w = d2 / (d2 - d6);
+      var wx = a[0] + w * acx - px, wy = a[1] + w * acy - py, wz = a[2] + w * acz - pz;
+      return wx * wx + wy * wy + wz * wz;
+    }
+    var va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+      var u = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+      var ux = c[0] + u * (d[0] - c[0]) - px;
+      var uy = c[1] + u * (d[1] - c[1]) - py;
+      var uz = c[2] + u * (d[2] - c[2]) - pz;
+      return ux * ux + uy * uy + uz * uz;
+    }
+    var denom = 1 / (va + vb + vc);
+    var vv = vb * denom, ww = vc * denom;
+    var qx = a[0] + abx * vv + acx * ww - px;
+    var qy = a[1] + aby * vv + acy * ww - py;
+    var qz = a[2] + abz * vv + acz * ww - pz;
+    return qx * qx + qy * qy + qz * qz;
+  }
+
+  function resolveMaterialValue(value, mesh) {
+    if (!value) return 'minecraft:stone';
+    if (value.__material || typeof value === 'string') return value;
+    if (value.userData && value.userData.block) return value.userData.block;
+    if (value.color && typeof value.color.getHexString === 'function') {
+      return nearestPaletteBlock('#' + value.color.getHexString());
+    }
+    return 'minecraft:stone';
+  }
+
+  function meshMaterialList(mesh, options) {
+    if (options && options.material) return [options.material];
+    if (mesh.userData && mesh.userData.block) return [mesh.userData.block];
+    var material = mesh.material;
+    if (Array.isArray(material)) {
+      var list = [];
+      for (var i = 0; i < material.length; i++) list.push(resolveMaterialValue(material[i], mesh));
+      return list.length ? list : ['minecraft:stone'];
+    }
+    return [resolveMaterialValue(material, mesh)];
+  }
+
+  function triangleMaterialIndex(mesh, triangle, materialCount) {
+    if (materialCount <= 1) return 0;
+    var groups = mesh.geometry.groups;
+    if (!groups || !groups.length) return 0;
+    for (var i = 0; i < groups.length; i++) {
+      var start = Math.floor(groups[i].start / 3);
+      var end = Math.floor((groups[i].start + groups[i].count) / 3);
+      if (triangle >= start && triangle < end) {
+        var index = groups[i].materialIndex === undefined ? 0 : groups[i].materialIndex;
+        return index >= 0 && index < materialCount ? index : 0;
+      }
+    }
+    return 0;
+  }
+
+  function solidInterior(surfaceCells, minX, minY, minZ, maxX, maxY, maxZ, maxGridCells, opts, mesh, materials) {
+    var x0 = minX - 1, x1 = maxX + 1;
+    var y0 = minY - 1, y1 = maxY + 1;
+    var z0 = minZ - 1, z1 = maxZ + 1;
+    var gx = x1 - x0 + 1, gy = y1 - y0 + 1, gz = z1 - z0 + 1;
+    var gridCells = gx * gy * gz;
+    if (!isFinite(gridCells) || gridCells > maxGridCells) {
+      throw new Error('mesh solid fill grid is too large (' + gridCells + ' cells); raise maxGridCells or use mode:"shell"');
+    }
+    var grid = new Uint8Array(gridCells);
+
+    function cellIndex(x, y, z) {
+      return ((y - y0) * gz + (z - z0)) * gx + (x - x0);
+    }
+
+    for (var i = 0; i < surfaceCells.length; i++) {
+      var cell = surfaceCells[i];
+      grid[cellIndex(cell.x, cell.y, cell.z)] = 1;
+    }
+
+    var queue = new Int32Array(gridCells);
+    var head = 0, tail = 0;
+
+    function push(x, y, z) {
+      if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) return;
+      var index = cellIndex(x, y, z);
+      if (grid[index] === 0) {
+        grid[index] = 2;
+        queue[tail++] = index;
+      }
+    }
+
+    for (var fy = y0; fy <= y1; fy++) {
+      for (var fz = z0; fz <= z1; fz++) {
+        push(x0, fy, fz);
+        push(x1, fy, fz);
+      }
+    }
+    for (var fx = x0; fx <= x1; fx++) {
+      for (var fz2 = z0; fz2 <= z1; fz2++) {
+        push(fx, y0, fz2);
+        push(fx, y1, fz2);
+      }
+    }
+    for (var fx2 = x0; fx2 <= x1; fx2++) {
+      for (var fy2 = y0; fy2 <= y1; fy2++) {
+        push(fx2, fy2, z0);
+        push(fx2, fy2, z1);
+      }
+    }
+
+    while (head < tail) {
+      var current = queue[head++];
+      var gxi = current % gx;
+      var rest = (current - gxi) / gx;
+      var gzi = rest % gz;
+      var gyi = (rest - gzi) / gz;
+      var cx = x0 + gxi, cy = y0 + gyi, cz = z0 + gzi;
+      push(cx + 1, cy, cz);
+      push(cx - 1, cy, cz);
+      push(cx, cy + 1, cz);
+      push(cx, cy - 1, cz);
+      push(cx, cy, cz + 1);
+      push(cx, cy, cz - 1);
+    }
+
+    var interiorMaterial = opts.interiorMaterial
+      ? resolveMaterialValue(opts.interiorMaterial, mesh)
+      : materials[0];
+    var interior = [];
+    for (var index = 0; index < grid.length; index++) {
+      if (grid[index] !== 0) continue;
+      var ix = index % gx;
+      var irest = (index - ix) / gx;
+      var iz = irest % gz;
+      var iy = (irest - iz) / gz;
+      interior.push({ x: x0 + ix, y: y0 + iy, z: z0 + iz, material: interiorMaterial });
+    }
+    return interior;
+  }
+
+  function meshToOps(root, options) {
+    if (typeof THREE === 'undefined') {
+      throw new Error("three.js is not available; run 'npm run build:vendor' in mcp-server");
+    }
+    if (!root) throw new Error('mesh expects a THREE.Object3D');
+    var opts = options || {};
+    var mode = opts.mode === undefined ? 'shell' : String(opts.mode).toLowerCase();
+    if (mode !== 'shell' && mode !== 'solid') throw new Error("mesh mode must be 'shell' or 'solid'");
+    var thickness = Number(opts.thickness === undefined ? 0.75 : opts.thickness);
+    if (!isFinite(thickness) || thickness <= 0) throw new Error('mesh thickness must be > 0');
+    var maxCells = Math.max(1, num(opts.maxCells === undefined ? 400000 : opts.maxCells, 'mesh maxCells'));
+    var maxGridCells = Math.max(1, num(opts.maxGridCells === undefined ? 8000000 : opts.maxGridCells, 'mesh maxGridCells'));
+    if (root.updateMatrixWorld) root.updateMatrixWorld(true);
+
+    var meshes = [];
+    (function collect(node) {
+      if (!node) return;
+      if (node.isMesh && node.geometry) meshes.push(node);
+      var children = node.children || [];
+      for (var i = 0; i < children.length; i++) collect(children[i]);
+    })(root);
+    if (!meshes.length) throw new Error('mesh has no THREE.Mesh children');
+
+    var vec = new THREE.Vector3();
+    var threshold = thickness * thickness;
+    var tri = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    var totalCells = 0;
+    var warnedOpen = false;
+
+    for (var mi = 0; mi < meshes.length; mi++) {
+      var mesh = meshes[mi];
+      var materials = meshMaterialList(mesh, opts);
+      var position = mesh.geometry.attributes && mesh.geometry.attributes.position;
+      if (!position) continue;
+      var index = mesh.geometry.index ? mesh.geometry.index.array : null;
+      var triangleCount = index ? index.length / 3 : position.count / 3;
+      var matrix = mesh.matrixWorld;
+      var surface = Object.create(null);
+      var surfaceCells = [];
+      var minX = Infinity, minY = Infinity, minZ = Infinity;
+      var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+
+      for (var t = 0; t < triangleCount; t++) {
+        var material = materials[triangleMaterialIndex(mesh, t, materials.length)];
+        var tMinX = Infinity, tMinY = Infinity, tMinZ = Infinity;
+        var tMaxX = -Infinity, tMaxY = -Infinity, tMaxZ = -Infinity;
+        for (var k = 0; k < 3; k++) {
+          var vertex = index ? index[t * 3 + k] : t * 3 + k;
+          vec.set(position.getX(vertex), position.getY(vertex), position.getZ(vertex)).applyMatrix4(matrix);
+          tri[k][0] = vec.x;
+          tri[k][1] = vec.y;
+          tri[k][2] = vec.z;
+          if (vec.x < tMinX) tMinX = vec.x;
+          if (vec.x > tMaxX) tMaxX = vec.x;
+          if (vec.y < tMinY) tMinY = vec.y;
+          if (vec.y > tMaxY) tMaxY = vec.y;
+          if (vec.z < tMinZ) tMinZ = vec.z;
+          if (vec.z > tMaxZ) tMaxZ = vec.z;
+        }
+        var x0 = Math.floor(tMinX - thickness);
+        var x1 = Math.ceil(tMaxX + thickness);
+        var y0 = Math.floor(tMinY - thickness);
+        var y1 = Math.ceil(tMaxY + thickness);
+        var z0 = Math.floor(tMinZ - thickness);
+        var z1 = Math.ceil(tMaxZ + thickness);
+        var triangleCells = (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1);
+        if (triangleCells > maxCells) {
+          throw new Error('mesh triangle is too large to voxelize; lower the geometry scale or split the mesh');
+        }
+        for (var x = x0; x <= x1; x++) {
+          for (var y = y0; y <= y1; y++) {
+            for (var z = z0; z <= z1; z++) {
+              if (pointTriangleDistanceSq(x + 0.5, y + 0.5, z + 0.5, tri[0], tri[1], tri[2]) <= threshold) {
+                var key = x + ',' + y + ',' + z;
+                var existing = surface[key];
+                if (existing) {
+                  existing.material = material;
+                } else {
+                  surface[key] = { x: x, y: y, z: z, material: material };
+                  surfaceCells.push(surface[key]);
+                  if (x < minX) minX = x;
+                  if (x > maxX) maxX = x;
+                  if (y < minY) minY = y;
+                  if (y > maxY) maxY = y;
+                  if (z < minZ) minZ = z;
+                  if (z > maxZ) maxZ = z;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      var interior = null;
+      if (mode === 'solid' && surfaceCells.length > 0) {
+        interior = solidInterior(surfaceCells, minX, minY, minZ, maxX, maxY, maxZ, maxGridCells, opts, mesh, materials);
+        if (interior.length === 0 && !warnedOpen) {
+          logs.push('warn: mesh solid fill found no interior; the mesh may be open');
+          warnedOpen = true;
+        }
+      }
+      var addCount = surfaceCells.length + (interior ? interior.length : 0);
+      if (totalCells + addCount > maxCells) {
+        throw new Error('mesh voxelization exceeded maxCells (' + maxCells + '); raise maxCells or reduce detail');
+      }
+      for (var si = 0; si < surfaceCells.length; si++) {
+        var surfaceCell = surfaceCells[si];
+        put(new Vec(surfaceCell.x, surfaceCell.y, surfaceCell.z), surfaceCell.material);
+      }
+      if (interior) {
+        for (var ii = 0; ii < interior.length; ii++) {
+          var interiorCell = interior[ii];
+          put(new Vec(interiorCell.x, interiorCell.y, interiorCell.z), interiorCell.material);
+        }
+      }
+      totalCells += addCount;
+    }
+    return totalCells;
+  }
+
+  function stairSpec(value, facing, half) {
+    var stair = materialForm(value, 'stairs');
+    if (!stair) return materialBlock(value);
+    return withProps(stair, { facing: facing, half: half || 'bottom' });
+  }
+
+  function roof(arg) {
+    if (!arg || typeof arg !== 'object') {
+      throw new Error('roof expects { base, size:[w,d], height, type, material }');
+    }
+    var base = toVec(arg.base !== undefined ? arg.base : arg.from);
+    var width, depth, to;
+    if (arg.size) {
+      width = Math.max(1, num(arg.size[0], 'roof width'));
+      depth = Math.max(1, num(arg.size[1], 'roof depth'));
+    } else if (arg.to !== undefined) {
+      to = toVec(arg.to);
+      width = Math.abs(to.x - base.x) + 1;
+      depth = Math.abs(to.z - base.z) + 1;
+      base = new Vec(Math.min(base.x, to.x), base.y, Math.min(base.z, to.z));
+    } else {
+      throw new Error('roof requires size [width, depth] or from/to');
+    }
+    var material = arg.material || arg.block;
+    if (!material) throw new Error('roof requires material');
+    var type = String(arg.type || 'gable').toLowerCase();
+    if (['gable', 'hip', 'shed', 'pyramid', 'flat'].indexOf(type) < 0) {
+      throw new Error("roof type must be 'gable', 'hip', 'shed', 'pyramid' or 'flat'");
+    }
+    var overhang = Math.max(0, num(arg.overhang === undefined ? 0 : arg.overhang, 'roof overhang'));
+    var x1 = base.x - overhang, z1 = base.z - overhang;
+    var x2 = base.x + width - 1 + overhang, z2 = base.z + depth - 1 + overhang;
+    var full = materialBlock(material);
+    if (type === 'flat') {
+      for (var fx = x1; fx <= x2; fx++) {
+        for (var fz = z1; fz <= z2; fz++) put(new Vec(fx, base.y, fz), material);
+      }
+      return b;
+    }
+    var axis = arg.axis ? String(arg.axis).toLowerCase() : (width >= depth ? 'x' : 'z');
+    if (axis !== 'x' && axis !== 'z') throw new Error("roof axis must be 'x' or 'z'");
+    var half = arg.half === 'top' ? 'top' : 'bottom';
+    var stair = materialForm(material, 'stairs');
+    var rangeX = x2 - x1 + 1;
+    var rangeZ = z2 - z1 + 1;
+    var maxLayers = type === 'gable'
+      ? Math.ceil((axis === 'x' ? rangeZ : rangeX) / 2)
+      : type === 'shed' ? (axis === 'x' ? rangeZ : rangeX)
+        : Math.ceil(Math.min(rangeX, rangeZ) / 2);
+    var height = Math.max(1, num(arg.height === undefined ? maxLayers : arg.height, 'roof height'));
+    if (height > maxLayers) height = maxLayers;
+
+    for (var h = 0; h < height; h++) {
+      var y = base.y + h;
+      var r = { x1: x1, x2: x2, z1: z1, z2: z2 };
+      if (type === 'gable') {
+        if (axis === 'x') { r.z1 += h; r.z2 -= h; }
+        else { r.x1 += h; r.x2 -= h; }
+      } else if (type === 'hip' || type === 'pyramid') {
+        r.x1 += h; r.x2 -= h; r.z1 += h; r.z2 -= h;
+      } else if (type === 'shed') {
+        if (axis === 'x') r.z1 += h;
+        else r.x1 += h;
+      }
+      if (r.x1 > r.x2 || r.z1 > r.z2) break;
+
+      for (var x = r.x1; x <= r.x2; x++) {
+        for (var z = r.z1; z <= r.z2; z++) put(new Vec(x, y, z), material);
+      }
+      if (!stair) continue;
+
+      if (type === 'gable') {
+        if (axis === 'x') {
+          if (r.z1 === r.z2) continue;
+          for (var gx = r.x1; gx <= r.x2; gx++) {
+            put(new Vec(gx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+            put(new Vec(gx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
+          }
+        } else {
+          if (r.x1 === r.x2) continue;
+          for (var gz = r.z1; gz <= r.z2; gz++) {
+            put(new Vec(r.x1, y, gz), withProps(stair, { facing: 'west', half: half }));
+            put(new Vec(r.x2, y, gz), withProps(stair, { facing: 'east', half: half }));
+          }
+        }
+      } else if (type === 'hip' || type === 'pyramid') {
+        for (var hx = r.x1; hx <= r.x2; hx++) {
+          if (hx !== r.x1 && hx !== r.x2) {
+            put(new Vec(hx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+            put(new Vec(hx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
+          }
+        }
+        for (var hz = r.z1 + 1; hz <= r.z2 - 1; hz++) {
+          put(new Vec(r.x1, y, hz), withProps(stair, { facing: 'west', half: half }));
+          put(new Vec(r.x2, y, hz), withProps(stair, { facing: 'east', half: half }));
+        }
+      } else if (type === 'shed') {
+        if (axis === 'x') {
+          for (var sx = r.x1; sx <= r.x2; sx++) {
+            put(new Vec(sx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+          }
+        } else {
+          for (var sz = r.z1; sz <= r.z2; sz++) {
+            put(new Vec(r.x1, y, sz), withProps(stair, { facing: 'west', half: half }));
+          }
+        }
+      }
+    }
+    return b;
+  }
+
+  function windowComponent(arg) {
+    if (!arg || typeof arg !== 'object') {
+      throw new Error('window expects { at, facing, width, height, glass, frame }');
+    }
+    if (arg.at === undefined && arg.from === undefined) throw new Error('window requires at');
+    var at = toVec(arg.at !== undefined ? arg.at : arg.from);
+    var facing = String(arg.facing || 'south').toLowerCase();
+    if (DIRS.indexOf(facing) < 0) throw new Error("window facing must be north, east, south or west");
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'window width'));
+    var height = Math.max(1, num(arg.height === undefined ? 1 : arg.height, 'window height'));
+    var horizontal = facing === 'north' || facing === 'south';
+    var dirX = horizontal ? 1 : 0;
+    var dirZ = horizontal ? 0 : 1;
+    var glass = arg.glass || 'glass';
+    var glassBlock = materialBlock(glass);
+    var pane = materialForm(glass, 'pane');
+    var isPane = !!pane || /_pane$/.test(glassBlock);
+    var glassSpec = pane || glassBlock;
+
+    for (var i = 0; i < width; i++) {
+      for (var j = 0; j < height; j++) {
+        var cx = at.x + dirX * i;
+        var cy = at.y + j;
+        var cz = at.z + dirZ * i;
+        put(new Vec(cx, cy, cz), 'minecraft:air');
+        if (isPane) {
+          var props = { north: 'false', south: 'false', east: 'false', west: 'false' };
+          if (horizontal) { props.east = 'true'; props.west = 'true'; }
+          else { props.north = 'true'; props.south = 'true'; }
+          put(new Vec(cx, cy, cz), withProps(glassSpec, props));
+        } else {
+          put(new Vec(cx, cy, cz), glassSpec);
+        }
+      }
+    }
+
+    if (arg.frame) {
+      var frame = materialBlock(arg.frame);
+      for (var fi = -1; fi <= width; fi++) {
+        for (var fj = -1; fj <= height; fj++) {
+          var border = fi === -1 || fi === width || fj === -1 || fj === height;
+          if (!border) continue;
+          put(new Vec(at.x + dirX * fi, at.y + fj, at.z + dirZ * fi), frame);
+        }
+      }
+    }
+    return b;
+  }
+
+  function stairsRun(arg) {
+    if (!arg || typeof arg !== 'object') throw new Error('stairsRun expects { from, to, width, material }');
+    var from = toVec(arg.from);
+    var to = toVec(arg.to);
+    var material = arg.material || arg.block;
+    if (!material) throw new Error('stairsRun requires material');
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'stairsRun width'));
+    var dx = Math.sign(to.x - from.x);
+    var dz = Math.sign(to.z - from.z);
+    if (Math.abs(dx) + Math.abs(dz) !== 1) throw new Error('stairsRun supports an axis-aligned x or z run');
+    var steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
+    if (steps === 0) return b;
+    var descending = to.y < from.y;
+    var facing;
+    if (dx === 1) facing = descending ? 'east' : 'west';
+    else if (dx === -1) facing = descending ? 'west' : 'east';
+    else if (dz === 1) facing = descending ? 'south' : 'north';
+    else facing = descending ? 'north' : 'south';
+    var perpX = dz !== 0 ? 1 : 0;
+    var perpZ = dx !== 0 ? 1 : 0;
+    for (var i = 0; i <= steps; i++) {
+      var x = from.x + (to.x - from.x) * i / steps;
+      var y = from.y + (to.y - from.y) * i / steps;
+      var z = from.z + (to.z - from.z) * i / steps;
+      for (var w = 0; w < width; w++) {
+        put(new Vec(x + perpX * w, y, z + perpZ * w), stairSpec(material, facing, arg.half));
+      }
+    }
+    return b;
+  }
+
+  function railingComponent(arg) {
+    if (!arg || typeof arg !== 'object') throw new Error('railing expects { from, to, material }');
+    var from = toVec(arg.from);
+    var to = toVec(arg.to);
+    var material = arg.material || arg.block;
+    if (!material) throw new Error('railing requires material');
+    var dx = Math.sign(to.x - from.x);
+    var dz = Math.sign(to.z - from.z);
+    if (Math.abs(dx) + Math.abs(dz) !== 1) throw new Error('railing supports an axis-aligned x or z run');
+    var steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
+    var fence = materialForm(material, 'fence');
+    var wall = materialForm(material, 'wall');
+    var pane = materialForm(material, 'pane');
+    var block = fence || wall || pane || materialBlock(material);
+    var kind = fence ? 'fence' : wall ? 'wall' : pane ? 'pane' : null;
+    for (var i = 0; i <= steps; i++) {
+      var x = from.x + dx * i;
+      var z = from.z + dz * i;
+      var props = {};
+      if (kind === 'wall') {
+        props.north = 'none'; props.south = 'none'; props.east = 'none'; props.west = 'none';
+        if (dx !== 0) {
+          props.east = i < steps ? 'low' : 'none';
+          props.west = i > 0 ? 'low' : 'none';
+        } else {
+          props.south = i < steps ? 'low' : 'none';
+          props.north = i > 0 ? 'low' : 'none';
+        }
+        props.up = 'false';
+      } else if (kind === 'fence' || kind === 'pane') {
+        props.north = 'false'; props.south = 'false'; props.east = 'false'; props.west = 'false';
+        if (dx !== 0) {
+          props.east = i < steps ? 'true' : 'false';
+          props.west = i > 0 ? 'true' : 'false';
+        } else {
+          props.south = i < steps ? 'true' : 'false';
+          props.north = i > 0 ? 'true' : 'false';
+        }
+      }
+      put(new Vec(x, from.y, z), withProps(block, props));
+    }
+    return b;
+  }
+
+  function columnComponent(arg) {
+    if (!arg || typeof arg !== 'object') throw new Error('column expects { base, height, material }');
+    var base = toVec(arg.base !== undefined ? arg.base : arg.at);
+    var height = Math.max(1, num(arg.height === undefined ? 4 : arg.height, 'column height'));
+    var material = arg.material || arg.block;
+    if (!material) throw new Error('column requires material');
+    var full = materialBlock(material);
+    if (String(arg.shape || 'square').toLowerCase() === 'round') {
+      var radius = Math.max(1, num(arg.radius === undefined ? 1 : arg.radius, 'column radius'));
+      cylinder({ base: base, radius: radius, height: height, block: full });
+    } else {
+      var size = Math.max(1, num(arg.size === undefined ? 1 : arg.size, 'column size'));
+      for (var y = 0; y < height; y++) {
+        for (var x = 0; x < size; x++) {
+          for (var z = 0; z < size; z++) {
+            put(new Vec(base.x + x, base.y + y, base.z + z), full);
+          }
+        }
+      }
+    }
+    return b;
+  }
+
+  function each(from, to, fn) {
+    if (typeof fn !== 'function') throw new Error('each expects a callback');
+    var r = region(from, to);
+    for (var y = r.y1; y <= r.y2; y++) {
+      for (var x = r.x1; x <= r.x2; x++) {
+        for (var z = r.z1; z <= r.z2; z++) {
+          var spec = fn(new Vec(x, y, z), x - r.x1, y - r.y1, z - r.z1);
+          if (spec !== undefined && spec !== null && spec !== false) {
+            put(new Vec(x, y, z), spec);
+          }
+        }
+      }
+    }
+    return b;
+  }
+
   function unpack(arg, b, c) {
     if (arg && typeof arg === 'object' && arg.from !== undefined) {
       return { from: arg.from, to: arg.to, block: arg.block };
@@ -309,7 +1358,7 @@ export const DSL_BOOTSTRAP = String.raw`
     },
     origin: function () { return origin.clone(); },
     set: function (pos, block) {
-      put(toVec(pos), blockSpec(block));
+      put(toVec(pos), blockValue(block));
       return b;
     },
     box: function (a, c, d) {
@@ -339,6 +1388,33 @@ export const DSL_BOOTSTRAP = String.raw`
     },
     cone: function (arg) {
       return cone(arg);
+    },
+    mesh: function (root, options) {
+      return meshToOps(root, options);
+    },
+    roof: function (arg) {
+      return roof(arg);
+    },
+    window: function (arg) {
+      return windowComponent(arg);
+    },
+    stairsRun: function (arg) {
+      return stairsRun(arg);
+    },
+    railing: function (arg) {
+      return railingComponent(arg);
+    },
+    column: function (arg) {
+      return columnComponent(arg);
+    },
+    each: function (from, to, fn) {
+      return each(from, to, fn);
+    },
+    group: function (options, fn) {
+      return group(options, fn);
+    },
+    array: function (options, fn) {
+      return group(options, fn);
     },
     replaceRecorded: function (a, c, d, e) {
       replaceRecorded(a, c, d, e);
@@ -470,8 +1546,14 @@ export const DSL_BOOTSTRAP = String.raw`
   Object.defineProperty(globalThis, 'palette', { value: palette, writable: false, configurable: false });
   Object.defineProperty(globalThis, 'player', { value: player, writable: false, configurable: false });
   Object.defineProperty(globalThis, 'console', { value: consoleObject, writable: false, configurable: false });
+  Object.defineProperty(globalThis, 'mat', { value: Object.freeze(mat), writable: false, configurable: false });
+  Object.defineProperty(globalThis, 'rng', { value: rng, writable: false, configurable: false });
+  Object.defineProperty(globalThis, 'noise2', { value: noise2, writable: false, configurable: false });
+  Object.defineProperty(globalThis, 'noise3', { value: noise3, writable: false, configurable: false });
+  Object.defineProperty(globalThis, 'fbm2', { value: fbm2, writable: false, configurable: false });
   Object.defineProperty(globalThis, '__mcpExtract', {
     value: function () {
+      finalizeConnections();
       var list = Array.from(ops.values());
       list.sort(function (a, c) { return a.y - c.y || a.x - c.x || a.z - c.z; });
       var bbox = null;

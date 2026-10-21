@@ -5,6 +5,7 @@ import { labDistance, parseHex } from "./color.js";
 import { dryRunWarnings, playerOverlap, reachEstimate, summarizeOps } from "./diagnostics.js";
 import { computeFraming, type FramingResult, type ViewDirection } from "./framing.js";
 import type { ModClient } from "./modClient.js";
+import { renderIsometric } from "./preview.js";
 import { runBuildScript } from "./sandbox.js";
 import type {
   BlockQueryResult,
@@ -15,7 +16,7 @@ import type {
   PlayerState,
 } from "./types.js";
 
-const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), palette, player, console.
+const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, rng/noise2/noise3/fbm2, THREE (three.js core).
 
 Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
 player's block position at script start when no anchor is given. player.block is always the player's
@@ -36,7 +37,41 @@ Builder:
   b.cone({base, height, radius, topRadius?, block, hollow?})  vertical cone/frustum
   b.replaceRecorded(from, to, match, block)          recolour already-recorded blocks only; match = block id, "prefix:*", array, or true
   b.clear(from, to)                                  fill with air
+  b.each(from, to, (pos, ix, iy, iz) => blockSpec)   pattern callback; return null to skip
+  b.group({at, rotate, mirror, repeat:{count, step}}, fn)  transform + repeat a whole build; b.array is an alias
   b.count(); b.log("...")
+
+Building components (use material forms automatically):
+  b.roof({base, size:[w,d], height, type:"gable"|"hip"|"shed"|"pyramid"|"flat", axis:"x"|"z", overhang, material})
+  b.window({at, facing, width, height, glass, frame})   carves a 1-block-thick opening and adds glass/frame
+  b.stairsRun({from, to, width, material})
+  b.railing({from, to, material})
+  b.column({base, height, shape:"square"|"round", radius|size, material})
+  Wall/fence/pane connection states (north/east/south/west/up) are filled in automatically at the end.
+
+Materials:
+  const stone = mat.family("stone_bricks");   // {block, stairs, slab, wall, fence, pane}
+  const m = mat({block:"stone_bricks", variants:[["mossy_stone_bricks",0.08]], stairs:"stone_brick_stairs", seed:7});
+  mat.family finds matching stairs/slab/wall/fence/pane ids by name where they exist.
+  Variants are deterministic per coordinate; use a fixed seed for reproducible builds.
+
+Transforms:
+  b.group({at:o, rotate:90, mirror:"x", repeat:{count:3, step:[10,0,0]}}, () => { ... })
+  rotate must be a multiple of 90. Coordinates are local to the group origin, and block states
+  (facing/axis/shape/hinge/connections) are remapped automatically. Mirror is around the group origin.
+
+Noise:
+  noise2(x,z,{scale,seed}), noise3(x,y,z,{scale,seed}), fbm2(x,z,{octaves,scale,seed}), rng(seed)
+
+three.js meshes (optional, real THREE core is loaded in the sandbox):
+  const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {depth:12}), new THREE.MeshStandardMaterial({color:0x8b5a2b}));
+  mesh.position.set(x, y, z);
+  b.mesh(root, {mode:"shell"|"solid", thickness:0.75, material?, interiorMaterial?, maxCells?, maxGridCells?})
+  THREE.Group transforms are honored. 1 unit = 1 block. Arbitrary rotations are voxelized.
+  THREE material colors map to the nearest palette block; material arrays + geometry groups use per-group materials.
+  mode "shell" (default) produces a hollow surface; "solid" flood-fills closed meshes and logs a warning if the mesh is open.
+  interiorMaterial defaults to the first material. b.mesh returns the number of voxel cells.
+  b.mesh uses the mesh's own world transform; avoid nesting it in b.group unless you want the group transform on top.
 
 Blocks: "oak_planks" or "minecraft:oak_planks"; properties allowed: "oak_stairs[facing=north,half=bottom]".
 Unknown base block ids throw immediately. Property values are validated by the game when the job is submitted
@@ -52,11 +87,12 @@ strategy: "direct" (singleplayer), "command" (op /fill), "emulated" (creative pl
 
 Example (anchor [x, groundY, z] is passed to run_build_script):
   const o = b.origin();
-  const wall = palette.nearest("#d8c8a8", {category:"planks"});
-  b.box(o, o.add(11, 0, 11), "stone_bricks");
-  b.walls(o.add(2,1,2), o.add(9,4,9), wall);
-  b.clear(o.add(3,1,3), o.add(8,3,8));
-  b.cone({base:o.add(6,0,6), height:8, radius:3, topRadius:0, block:"glass", hollow:true});`;
+  const stone = mat.family("stone_bricks");
+  const roofMat = mat.family("dark_oak_planks");
+  b.box(o, o.add(11, 4, 9), stone);
+  b.clear(o.add(2, 1, 2), o.add(9, 3, 8));
+  b.window({at:o.add(3, 1, 0), facing:"south", width:2, height:2, glass:"glass_pane", frame:"dark_oak_planks"});
+  b.roof({base:o.add(-1, 5, -1), size:[13, 11], height:4, type:"hip", material:roofMat});`;
 
 const textResult = (value: unknown): CallToolResult => ({
   content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
@@ -161,7 +197,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         "Build in Minecraft by writing JavaScript. The script records blocks with the b builder and the game places them " +
         "(directly in singleplayer, /fill when opped, emulated creative placement otherwise). " +
         "Blocks outside the player's reach are skipped in emulated mode. Use query_blocks for authoritative verification " +
-        "and capture_view for visuals.\n\n" +
+        "and capture_view for visuals. Set preview:true to compile and return an isometric PNG without placing blocks " +
+        "(previewView: iso/back/top); set dryRun:true for statistics only.\n\n" +
         SCRIPTING_GUIDE,
       inputSchema: {
         script: z.string().describe("JavaScript source using b, palette and player"),
@@ -175,6 +212,23 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .boolean()
           .optional()
           .describe("Only execute the script and return statistics, do not place blocks (works without creative/op)"),
+        preview: z
+          .boolean()
+          .optional()
+          .describe(
+            "Render an isometric PNG preview of the compiled blocks instead of placing them (works without creative/op)",
+          ),
+        previewSize: z
+          .number()
+          .int()
+          .min(128)
+          .max(2048)
+          .optional()
+          .describe("Preview image size in pixels (default 768)"),
+        previewView: z
+          .enum(["iso", "back", "top"])
+          .optional()
+          .describe("Preview camera: iso (default), back (opposite side) or top (floor plan)"),
         scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 5)"),
         jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 120)"),
         maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
@@ -186,7 +240,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult(notReady);
           }
           const player = await mod.getPlayerState();
-          const worldError = args.dryRun ? requireInWorld(player) : requireWorld(player);
+          const worldError = args.dryRun || args.preview ? requireInWorld(player) : requireWorld(player);
           if (worldError) {
             return errorResult(worldError);
           }
@@ -249,6 +303,57 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               stats: result.stats,
               logs: result.logs,
             });
+          }
+          if (args.preview) {
+            const previewView = args.previewView ?? "iso";
+            const preview = renderIsometric(result.ops, palette, {
+              size: args.previewSize ?? 768,
+              view: previewView,
+            });
+            const response: Record<string, unknown> = {
+              preview: true,
+              blocks: summary.blocks,
+              nonAir: summary.nonAir,
+              air: summary.air,
+              counts: summary.counts,
+              distinct: summary.distinct,
+              duplicateWrites: summary.duplicateWrites,
+              strategy: player.strategy,
+              origin: result.origin,
+              anchorApplied: result.anchorApplied,
+              bbox: result.bbox,
+              playerBlock: result.playerBlock,
+              playerOverlap: overlap,
+              emulatedReach: reach,
+              warnings,
+              image: {
+                view: previewView,
+                width: preview.width,
+                height: preview.height,
+                scale: preview.scale,
+                visibleBlocks: preview.visibleBlocks,
+                totalBlocks: preview.totalBlocks,
+              },
+              logs: result.logs,
+            };
+            const hints: string[] = [
+              "This is a preview; no blocks were placed. Remove preview:true to build.",
+            ];
+            if (!result.anchorApplied) {
+              hints.push(
+                "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
+                  "Pass anchor for reproducible builds.",
+              );
+            }
+            if (hints.length > 0) {
+              response.hint = hints.join(" ");
+            }
+            return {
+              content: [
+                { type: "image" as const, data: preview.png.toString("base64"), mimeType: "image/png" },
+                { type: "text" as const, text: JSON.stringify(response, null, 2) },
+              ],
+            };
           }
           if (args.dryRun) {
             const response: Record<string, unknown> = {
