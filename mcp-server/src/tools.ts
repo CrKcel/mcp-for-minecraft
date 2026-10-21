@@ -356,22 +356,30 @@ const OFFLINE_HINT =
   "Minecraft is not reachable. Start the game with the mcp-for-minecraft mod, enter a world, " +
   "then call get_status again.";
 
-export function registerStatusTool(server: McpServer, mod: ModClient, enableWorldTools: () => void): void {
+export function registerStatusTool(
+  server: McpServer,
+  mod: ModClient,
+  enableWorldTools: () => void,
+  eagerTools = false,
+): void {
   server.registerTool(
     "get_status",
     {
       title: "Get bridge status",
-      description:
-        "Call this first. Checks whether Minecraft is running and whether a world is loaded. " +
-        "Once both are true it enables the remaining tools and returns their full definitions. " +
-        "Otherwise it says what the user needs to do; the other tools stay hidden until then.",
+      description: eagerTools
+        ? "Checks whether Minecraft is running and whether a world is loaded. " +
+          "All tools are registered at startup, so no unlocking step is needed; this only reports readiness."
+        : "Call this first. Checks whether Minecraft is running and whether a world is loaded. " +
+          "Once both are true it enables the remaining tools and returns their full definitions. " +
+          "Otherwise it says what the user needs to do; the other tools stay hidden until then.",
       inputSchema: {},
     },
     async () => {
       const status: Record<string, unknown> = {
         connected: false,
         inWorld: false,
-        toolsEnabled: false,
+        toolsEnabled: eagerTools,
+        toolMode: eagerTools ? "eager" : "progressive",
       };
       try {
         await mod.ensureConnected();

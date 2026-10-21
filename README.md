@@ -41,13 +41,32 @@ npm run build
 }
 ```
 
-可选环境变量：`MCP_MC_PORT`（默认 25585）。
+可选环境变量：
 
-3. 进入创造模式世界（单人、联机均可），让 AI 先调用 `get_status`，再调用解锁后的工具。
+- `MCP_MC_PORT`（默认 25585）
+- `MCP_MC_EAGER`：设为 `1`/`true` 时在启动时注册全部工具，关闭渐进式披露。适用于不转发 `notifications/tools/list_changed` 的客户端（例如经 HTTP 代理接入的客户端）。
+
+3. 进入创造模式世界（单人、联机均可）。默认模式下让 AI 先调用 `get_status`，再调用解锁后的工具；设置 `MCP_MC_EAGER=1` 时工具已全部注册，可直接调用。
 
 ### 渐进式披露
 
-MCP server 启动时只暴露 `get_status`，其余工具在需要时才注册，避免把大量工具定义一次性塞进模型上下文：
+默认情况下，MCP server 启动时只暴露 `get_status`，其余工具在需要时才注册，避免把大量工具定义一次性塞进模型上下文。如果客户端收不到工具列表变更通知，设置 `MCP_MC_EAGER=1` 可改为启动即全量注册：
+
+```json
+{
+  "mcpServers": {
+    "minecraft": {
+      "command": "node",
+      "args": ["/绝对路径/mcp-for-minecraft/mcp-server/dist/index.js"],
+      "env": { "MCP_MC_EAGER": "1" }
+    }
+  }
+}
+```
+
+eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_status` 仍可用于检查游戏是否可达，返回值中 `toolMode` 为 `"eager"`。
+
+渐进式披露的解锁行为：
 
 | 调用 `get_status` 时的状态 | 行为 |
 |---|---|
