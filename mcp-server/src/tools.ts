@@ -1,4 +1,5 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { labDistance, parseHex } from "./color.js";
 import type { ModClient } from "./modClient.js";
@@ -40,13 +41,13 @@ Example:
   b.clear(o.add(3,1,3), o.add(8,3,8));
   b.sphere(o.add(6,7,6), 2, "glass");`;
 
-const textResult = (value: unknown) => ({
-  content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
+const textResult = (value: unknown): CallToolResult => ({
+  content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
 });
 
-const errorResult = (message: string) => ({
+const errorResult = (message: string): CallToolResult => ({
   isError: true,
-  content: [{ type: "text" as const, text: message }],
+  content: [{ type: "text", text: message }],
 });
 
 function requireWorld(player: PlayerState): string | null {
@@ -76,10 +77,35 @@ function categorySummary(palette: Palette): Array<{ name: string; count: number 
     .sort((a, b) => b.count - a.count);
 }
 
-export function registerTools(server: McpServer, mod: ModClient): void {
-  server.registerTool(
-    "run_build_script",
-    {
+interface ToolDefinition {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: z.ZodRawShape;
+  handler: (args: any) => Promise<CallToolResult>;
+}
+
+interface ToolSummary {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+function defineTool<S extends z.ZodRawShape>(definition: {
+  name: string;
+  title: string;
+  description: string;
+  inputSchema: S;
+  handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>;
+}): ToolDefinition {
+  return definition as ToolDefinition;
+}
+
+function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
+  return [
+    defineTool({
+      name: "run_build_script",
       title: "Run building script",
       description:
         "Build in Minecraft by writing JavaScript. The script records blocks with the b builder and the game places them " +
@@ -93,62 +119,60 @@ export function registerTools(server: McpServer, mod: ModClient): void {
         jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 120)"),
         maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
       },
-    },
-    async (args) => {
-      try {
-        await mod.ensureConnected();
-        const player = await mod.getPlayerState();
-        const worldError = requireWorld(player);
-        if (worldError) {
-          return errorResult(worldError);
-        }
-        const palette = await mod.getPalette();
-        let result;
+      async handler(args) {
         try {
-          result = runBuildScript(args.script, {
-            player,
-            palette,
-            timeoutMs: (args.scriptTimeoutSeconds ?? 5) * 1000,
-            maxOps: args.maxOps ?? 500_000,
-          });
-        } catch (error) {
-          return errorResult(`Script failed: ${(error as Error).message}`);
-        }
-        if (result.ops.length === 0) {
-          return textResult({ message: "The script produced no blocks.", logs: result.logs });
-        }
-        if (args.dryRun) {
-          return textResult({
-            dryRun: true,
-            blocks: result.ops.length,
-            strategy: player.strategy,
-            sample: result.ops.slice(0, 10),
+          await mod.ensureConnected();
+          const player = await mod.getPlayerState();
+          const worldError = requireWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          const palette = await mod.getPalette();
+          let result;
+          try {
+            result = runBuildScript(args.script, {
+              player,
+              palette,
+              timeoutMs: (args.scriptTimeoutSeconds ?? 5) * 1000,
+              maxOps: args.maxOps ?? 500_000,
+            });
+          } catch (error) {
+            return errorResult(`Script failed: ${(error as Error).message}`);
+          }
+          if (result.ops.length === 0) {
+            return textResult({ message: "The script produced no blocks.", logs: result.logs });
+          }
+          if (args.dryRun) {
+            return textResult({
+              dryRun: true,
+              blocks: result.ops.length,
+              strategy: player.strategy,
+              sample: result.ops.slice(0, 10),
+              logs: result.logs,
+            });
+          }
+          const job = await mod.runJob(result.ops, (args.jobTimeoutSeconds ?? 120) * 1000);
+          const response: Record<string, unknown> = {
+            ...job,
+            requestedBlocks: result.ops.length,
             logs: result.logs,
-          });
+          };
+          if (job.status === "running") {
+            response.hint = "Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.";
+          } else if (job.strategy === "emulated" && (job.skipped ?? 0) > 0) {
+            response.hint =
+              "Emulated placement is limited to the player's reach; skipped blocks were too far away. " +
+              "Move closer, or build in sections.";
+          }
+          return textResult(response);
+        } catch (error) {
+          return errorResult((error as Error).message);
         }
-        const job = await mod.runJob(result.ops, (args.jobTimeoutSeconds ?? 120) * 1000);
-        const response: Record<string, unknown> = {
-          ...job,
-          requestedBlocks: result.ops.length,
-          logs: result.logs,
-        };
-        if (job.status === "running") {
-          response.hint = "Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.";
-        } else if (job.strategy === "emulated" && (job.skipped ?? 0) > 0) {
-          response.hint =
-            "Emulated placement is limited to the player's reach; skipped blocks were too far away. " +
-            "Move closer, or build in sections.";
-        }
-        return textResult(response);
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      },
+    }),
 
-  server.registerTool(
-    "get_palette",
-    {
+    defineTool({
+      name: "get_palette",
       title: "Get block palette",
       description:
         "Returns blocks with their average texture colour, category and tags, extracted at runtime from vanilla + installed mods + resource packs. " +
@@ -158,26 +182,24 @@ export function registerTools(server: McpServer, mod: ModClient): void {
         tag: z.string().optional().describe("Block tag, e.g. minecraft:wool"),
         limit: z.number().int().min(1).max(1000).optional().describe("Max entries (default 100)"),
       },
-    },
-    async (args) => {
-      try {
-        const palette = await mod.getPalette();
-        const filtered = filterPalette(palette, args.category, args.tag).sort((a, b) => a.id.localeCompare(b.id));
-        return textResult({
-          totalBlocks: palette.blocks.length,
-          matched: filtered.length,
-          categories: categorySummary(palette),
-          blocks: filtered.slice(0, args.limit ?? 100),
-        });
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      async handler(args) {
+        try {
+          const palette = await mod.getPalette();
+          const filtered = filterPalette(palette, args.category, args.tag).sort((a, b) => a.id.localeCompare(b.id));
+          return textResult({
+            totalBlocks: palette.blocks.length,
+            matched: filtered.length,
+            categories: categorySummary(palette),
+            blocks: filtered.slice(0, args.limit ?? 100),
+          });
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
 
-  server.registerTool(
-    "find_blocks_by_color",
-    {
+    defineTool({
+      name: "find_blocks_by_color",
       title: "Find blocks by color",
       description: "Finds the blocks whose average texture colour is closest to a hex colour (CIELAB distance).",
       inputSchema: {
@@ -186,47 +208,43 @@ export function registerTools(server: McpServer, mod: ModClient): void {
         category: z.string().optional(),
         tag: z.string().optional(),
       },
-    },
-    async (args) => {
-      try {
-        const target = parseHex(args.hex);
-        const palette = await mod.getPalette();
-        const scored = filterPalette(palette, args.category, args.tag)
-          .map((entry) => ({ ...entry, distance: labDistance(target, parseHex(entry.hex)) }))
-          .sort((a, b) => a.distance - b.distance)
-          .slice(0, args.k ?? 8)
-          .map((entry) => ({
-            id: entry.id,
-            hex: entry.hex,
-            category: entry.category,
-            distance: Number(entry.distance.toFixed(2)),
-          }));
-        return textResult({ target: args.hex, results: scored });
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      async handler(args) {
+        try {
+          const target = parseHex(args.hex);
+          const palette = await mod.getPalette();
+          const scored = filterPalette(palette, args.category, args.tag)
+            .map((entry) => ({ ...entry, distance: labDistance(target, parseHex(entry.hex)) }))
+            .sort((a, b) => a.distance - b.distance)
+            .slice(0, args.k ?? 8)
+            .map((entry) => ({
+              id: entry.id,
+              hex: entry.hex,
+              category: entry.category,
+              distance: Number(entry.distance.toFixed(2)),
+            }));
+          return textResult({ target: args.hex, results: scored });
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
 
-  server.registerTool(
-    "get_player_state",
-    {
+    defineTool({
+      name: "get_player_state",
       title: "Get player state",
       description: "Position, dimension, view angles, game mode, permission level and the active placement strategy.",
       inputSchema: {},
-    },
-    async () => {
-      try {
-        return textResult(await mod.getPlayerState());
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      async handler() {
+        try {
+          return textResult(await mod.getPlayerState());
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
 
-  server.registerTool(
-    "capture_view",
-    {
+    defineTool({
+      name: "capture_view",
       title: "Capture a view",
       description:
         "Takes a screenshot through a detached freecam (the player's position and view are NOT changed). " +
@@ -238,106 +256,149 @@ export function registerTools(server: McpServer, mod: ModClient): void {
         yaw: z.number().optional().describe("Camera yaw in degrees (0 = +Z, 90 = -X)"),
         pitch: z.number().optional().describe("Camera pitch in degrees"),
       },
-    },
-    async (args) => {
-      try {
-        const player = await mod.getPlayerState();
-        if (!player.inWorld) {
-          return errorResult("Not in a world.");
+      async handler(args) {
+        try {
+          const player = await mod.getPlayerState();
+          if (!player.inWorld) {
+            return errorResult("Not in a world.");
+          }
+          const eye: [number, number, number] = args.pos ?? [player.x ?? 0, player.eyeY ?? (player.y ?? 0) + 1.6, player.z ?? 0];
+          let yaw = args.yaw ?? player.yaw ?? 0;
+          let pitch = args.pitch ?? player.pitch ?? 0;
+          if (args.lookAt) {
+            const dx = args.lookAt[0] - eye[0];
+            const dy = args.lookAt[1] - eye[1];
+            const dz = args.lookAt[2] - eye[2];
+            const horizontal = Math.sqrt(dx * dx + dz * dz);
+            yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+            pitch = (-Math.atan2(dy, horizontal) * 180) / Math.PI;
+          }
+          const shot = await mod.screenshot({ pos: eye, yaw, pitch });
+          return {
+            content: [
+              { type: "image" as const, data: shot.pngBase64, mimeType: "image/png" },
+              {
+                type: "text" as const,
+                text: JSON.stringify({
+                  width: shot.width,
+                  height: shot.height,
+                  position: eye.map((value) => Number(value.toFixed(2))),
+                  yaw: Number(yaw.toFixed(2)),
+                  pitch: Number(pitch.toFixed(2)),
+                }),
+              },
+            ],
+          };
+        } catch (error) {
+          return errorResult((error as Error).message);
         }
-        const eye: [number, number, number] = args.pos ?? [player.x ?? 0, player.eyeY ?? (player.y ?? 0) + 1.6, player.z ?? 0];
-        let yaw = args.yaw ?? player.yaw ?? 0;
-        let pitch = args.pitch ?? player.pitch ?? 0;
-        if (args.lookAt) {
-          const dx = args.lookAt[0] - eye[0];
-          const dy = args.lookAt[1] - eye[1];
-          const dz = args.lookAt[2] - eye[2];
-          const horizontal = Math.sqrt(dx * dx + dz * dz);
-          yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
-          pitch = (-Math.atan2(dy, horizontal) * 180) / Math.PI;
-        }
-        const shot = await mod.screenshot({ pos: eye, yaw, pitch });
-        return {
-          content: [
-            { type: "image" as const, data: shot.pngBase64, mimeType: "image/png" },
-            {
-              type: "text" as const,
-              text: JSON.stringify({
-                width: shot.width,
-                height: shot.height,
-                position: eye.map((value) => Number(value.toFixed(2))),
-                yaw: Number(yaw.toFixed(2)),
-                pitch: Number(pitch.toFixed(2)),
-              }),
-            },
-          ],
-        };
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      },
+    }),
 
-  server.registerTool(
-    "undo_last_job",
-    {
+    defineTool({
+      name: "undo_last_job",
       title: "Undo last build",
       description:
         "Restores the block states captured before the most recent build job (best effort on servers; reach-limited in emulated mode).",
       inputSchema: {},
-    },
-    async () => {
-      try {
-        const result = await mod.undo(180000);
-        return textResult(result);
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      async handler() {
+        try {
+          const result = await mod.undo(180000);
+          return textResult(result);
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
 
-  server.registerTool(
-    "cancel_job",
-    {
+    defineTool({
+      name: "cancel_job",
       title: "Cancel build job",
       description: "Stops the active build job (and clears queued jobs). Omit jobId to cancel whatever is running.",
       inputSchema: {
         jobId: z.string().optional(),
       },
-    },
-    async (args) => {
-      try {
-        const ok = await mod.cancel(args.jobId);
-        return textResult({ cancelled: ok });
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  );
+      async handler(args) {
+        try {
+          const ok = await mod.cancel(args.jobId);
+          return textResult({ cancelled: ok });
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
+  ];
+}
 
+export function registerWorldTools(server: McpServer, mod: ModClient): RegisteredTool[] {
+  return worldToolDefinitions(mod).map((tool) =>
+    server.registerTool(
+      tool.name,
+      { title: tool.title, description: tool.description, inputSchema: tool.inputSchema },
+      (args) => tool.handler(args),
+    ),
+  );
+}
+
+function describeWorldTools(mod: ModClient): ToolSummary[] {
+  return worldToolDefinitions(mod).map((tool) => {
+    const { $schema, ...inputSchema } = z.toJSONSchema(z.object(tool.inputSchema));
+    return {
+      name: tool.name,
+      title: tool.title,
+      description: tool.description,
+      inputSchema: inputSchema as Record<string, unknown>,
+    };
+  });
+}
+
+const OFFLINE_HINT =
+  "Minecraft is not reachable. Start the game with the mcp-for-minecraft mod, enter a world, " +
+  "then call get_status again.";
+
+export function registerStatusTool(server: McpServer, mod: ModClient, enableWorldTools: () => void): void {
   server.registerTool(
     "get_status",
     {
       title: "Get bridge status",
-      description: "Connection state, mod info, current job progress and the player state.",
+      description:
+        "Call this first. Checks whether Minecraft is running and whether a world is loaded. " +
+        "Once both are true it enables the remaining tools and returns their full definitions. " +
+        "Otherwise it says what the user needs to do; the other tools stay hidden until then.",
       inputSchema: {},
     },
     async () => {
       const status: Record<string, unknown> = {
-        connected: mod.connected,
-        bridge: mod.info,
-        lastError: mod.error,
+        connected: false,
+        inWorld: false,
+        toolsEnabled: false,
       };
       try {
         await mod.ensureConnected();
         status.connected = true;
         status.bridge = mod.info;
-        status.player = await mod.getPlayerState();
+        const player = await mod.getPlayerState();
+        status.player = player;
+        status.inWorld = player.inWorld;
+        if (!player.inWorld) {
+          status.hint =
+            "Minecraft is running, but no world is loaded. Join a singleplayer world or a server, " +
+            "then call get_status again.";
+          return textResult(status);
+        }
+        enableWorldTools();
+        status.toolsEnabled = true;
+        if (!player.creative && (player.opLevel ?? 0) < 2) {
+          status.warning = "Building requires creative mode or op level 2.";
+        }
+        status.tools = describeWorldTools(mod);
+        status.hint = "The tools listed above are now enabled.";
+        return textResult(status);
       } catch (error) {
-        status.connected = false;
         status.error = (error as Error).message;
+        status.hint = OFFLINE_HINT;
+        return textResult(status);
       }
-      return textResult(status);
     },
   );
 }

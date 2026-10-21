@@ -43,12 +43,26 @@ npm run build
 
 可选环境变量：`MCP_MC_PORT`（默认 25585）。
 
-3. 进入创造模式世界（单人、联机均可），让 AI 调用工具。
+3. 进入创造模式世界（单人、联机均可），让 AI 先调用 `get_status`，再调用解锁后的工具。
+
+### 渐进式披露
+
+MCP server 启动时只暴露 `get_status`，其余工具在需要时才注册，避免把大量工具定义一次性塞进模型上下文：
+
+| 调用 `get_status` 时的状态 | 行为 |
+|---|---|
+| 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
+| 游戏已启动但未进入世界 | 返回提示：加入单人世界或服务器；工具保持隐藏 |
+| 已进入世界 | 动态注册其余工具（自动发送 `notifications/tools/list_changed`），并在结果中返回全部工具定义 |
+| 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；下次 `get_status` 检测到在线后重新解锁 |
+
+客户端支持 tool list changed 通知时会立即看到新工具；不支持时重新连接 MCP server 也能获取解锁后的工具列表。
 
 ## MCP 工具
 
 | 工具 | 说明 |
 |---|---|
+| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
 | `run_build_script` | 执行 JS 建筑脚本并放置方块；`dryRun` 只统计不放置 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
@@ -56,7 +70,6 @@ npm run build
 | `capture_view` | Freecam 截图，支持 `lookAt`/`pos`/`yaw`/`pitch` |
 | `undo_last_job` | 撤销最近一次构建（best effort） |
 | `cancel_job` | 取消当前/排队任务 |
-| `get_status` | 连接与任务状态 |
 
 ## 脚本 DSL
 

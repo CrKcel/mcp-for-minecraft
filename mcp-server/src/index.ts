@@ -1,20 +1,46 @@
 #!/usr/bin/env node
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ModClient } from "./modClient.js";
-import { registerTools } from "./tools.js";
+import { registerStatusTool, registerWorldTools } from "./tools.js";
 
 const mod = new ModClient();
 const server = new McpServer(
   { name: "mcp-for-minecraft", version: "0.1.0" },
   {
     instructions:
-      "Build structures in Minecraft creative mode by writing JavaScript with run_build_script. " +
-      "Query blocks with get_palette / find_blocks_by_color, check the world with get_player_state, " +
-      "and verify results with capture_view (freecam screenshots that do not move the player).",
+      "Call get_status first. When Minecraft is running and a world is loaded, it unlocks the remaining tools " +
+      "and returns their definitions. If it reports that the game is offline or no world is loaded, ask the user to " +
+      "start the game and enter a world, then call get_status again. After that, build structures in creative mode " +
+      "by writing JavaScript with run_build_script, query blocks with get_palette / find_blocks_by_color, " +
+      "check the world with get_player_state, and verify results with capture_view.",
   },
 );
-registerTools(server, mod);
+
+let worldTools: RegisteredTool[] | null = null;
+
+const setWorldToolsEnabled = (enabled: boolean): void => {
+  if (!worldTools) {
+    if (!enabled) {
+      return;
+    }
+    worldTools = registerWorldTools(server, mod);
+    return;
+  }
+  for (const tool of worldTools) {
+    if (tool.enabled === enabled) {
+      continue;
+    }
+    if (enabled) {
+      tool.enable();
+    } else {
+      tool.disable();
+    }
+  }
+};
+
+registerStatusTool(server, mod, () => setWorldToolsEnabled(true));
+mod.onDisconnect(() => setWorldToolsEnabled(false));
 
 const transport = new StdioServerTransport();
 await server.connect(transport);

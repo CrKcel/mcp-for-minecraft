@@ -36,6 +36,7 @@ export class ModClient {
   private undoWaiter: UndoWaiter | null = null;
   private paletteCache: { palette: Palette; at: number } | null = null;
   private lastError: string | null = null;
+  private readonly disconnectListeners = new Set<() => void>();
 
   get connected(): boolean {
     return this.ready && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
@@ -47,6 +48,21 @@ export class ModClient {
 
   get error(): string | null {
     return this.lastError;
+  }
+
+  onDisconnect(listener: () => void): () => void {
+    this.disconnectListeners.add(listener);
+    return () => this.disconnectListeners.delete(listener);
+  }
+
+  private notifyDisconnect(): void {
+    for (const listener of this.disconnectListeners) {
+      try {
+        listener();
+      } catch {
+        // a failing listener must not break cleanup
+      }
+    }
   }
 
   async ensureConnected(): Promise<void> {
@@ -98,13 +114,17 @@ export class ModClient {
         finishErr(new Error(`could not connect to the game: ${error.message}`));
       });
       ws.on("close", () => {
-        if (this.ws === ws) {
+        const wasActive = this.ws === ws;
+        if (wasActive) {
           this.ws = null;
           this.ready = false;
           this.helloInfo = null;
         }
         this.rejectAll("connection to the game closed");
         finishErr(new Error("connection closed before handshake"));
+        if (wasActive) {
+          this.notifyDisconnect();
+        }
       });
     });
   }
