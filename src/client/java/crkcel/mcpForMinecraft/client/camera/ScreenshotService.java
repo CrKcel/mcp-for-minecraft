@@ -9,6 +9,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
+import crkcel.mcpForMinecraft.mixin.client.SectionOcclusionGraphAccessor;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -27,6 +28,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Renders one frame through a detached camera and returns it as PNG without
@@ -49,7 +54,8 @@ public final class ScreenshotService {
     private static final int MIN_CAPTURE_FRAMES = 3;
     private static final int MAX_CAPTURE_FRAMES = 20;
     private static final long SECTION_POLL_MS = 10L;
-    private static final long CAPTURE_DEADLINE_MS = 2000L;
+    private static final long CAPTURE_DEADLINE_MS = 4000L;
+    private static final long OCCLUSION_TIMEOUT_MS = 1500L;
 
     private final Minecraft mc;
     private final McpWebSocketServer server;
@@ -368,6 +374,23 @@ public final class ScreenshotService {
             this.camera = camera;
         }
 
+        private void awaitSectionOcclusionUpdate() {
+            Future<?> task = ((SectionOcclusionGraphAccessor) mc.levelRenderer.sectionOcclusionGraph())
+                    .mcpForMinecraft$fullUpdateTask();
+            if (task == null) {
+                return;
+            }
+            try {
+                task.get(OCCLUSION_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                LOGGER.warn("timed out waiting for the freecam section-visibility rebuild");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException e) {
+                LOGGER.warn("freecam section-visibility rebuild failed", e.getCause());
+            }
+        }
+
         void run() {
             Screen previousScreen = mc.gui.screen();
             boolean previousActive = FreecamController.isActive();
@@ -396,12 +419,24 @@ public final class ScreenshotService {
                 GpuFormat format = mc.gameRenderer.mainRenderTarget().getColorTexture().getFormat();
                 captureTarget = new TextureTarget("mcp-screenshot", width, height, false, format);
 
+                // Force the chunk-visibility graph to rebuild around the freecam; otherwise
+                // sections only visible from the requested pose are culled and the shot
+                // shows holes / the player's surroundings.
+                mc.levelRenderer.sectionOcclusionGraph().invalidate();
+
                 long deadline = Util.getMillis() + CAPTURE_DEADLINE_MS;
                 for (int frame = 0; frame < framesBudget; frame++) {
                     mc.gameRenderer.update(DeltaTracker.ONE);
                     mc.gameRenderer.extract(DeltaTracker.ONE, true);
+                    ((GlobalSettingsAccess) mc.gameRenderer).mcpForMinecraft$updateGlobalSettings(DeltaTracker.ONE);
                     mc.gameRenderer.renderLevel(DeltaTracker.ONE);
                     framesRendered++;
+                    if (frame == 0) {
+                        awaitSectionOcclusionUpdate();
+                        // The first frame only scheduled the rebuild; render again with the new graph.
+                        mc.gameRenderer.renderLevel(DeltaTracker.ONE);
+                        framesRendered++;
+                    }
                     allSectionsRendered = mc.levelRenderer.hasRenderedAllSections();
                     if (framesRendered >= MIN_CAPTURE_FRAMES && allSectionsRendered) {
                         break;
