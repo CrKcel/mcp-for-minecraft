@@ -184,6 +184,8 @@ export interface ScreenshotResult {
   serverPaused: boolean;
   pauseSuppressed: boolean;
   settleTicks: number;
+  framesRendered?: number;
+  allSectionsRendered?: boolean;
   repaused: boolean;
   stalePossible: boolean;
   camera: ScreenshotCamera;
@@ -196,6 +198,8 @@ export interface ScreenshotOptions {
   yaw?: number;
   pitch?: number;
   settleTicks?: number;
+  width?: number;
+  height?: number;
   maxWidth?: number;
   fov?: number;
 }

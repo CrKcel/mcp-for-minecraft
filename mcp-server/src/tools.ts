@@ -580,11 +580,13 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       name: "capture_view",
       title: "Capture a view",
       description:
-        "Takes a screenshot through a detached freecam (the player's position and view are NOT changed). " +
-        "Defaults to the player's eye position and view. Provide lookAt to aim at a point, or pos+yaw/pitch explicitly. " +
+        "Takes a screenshot through a detached freecam (the player's position and view are NOT changed, " +
+        "and the free camera view is not shown on screen). Defaults to the player's eye position and view. " +
+        "Provide lookAt to aim at a point, or pos+yaw/pitch explicitly. " +
         "Provide bbox plus view to auto-frame a build (view: south/north/east/west/top/iso, padding). " +
-        "Images are downscaled to maxWidth (default 1280; 0 = native) and the result reports FOV, camera safety " +
-        "and whether the game was paused or stale. Use query_blocks for authoritative verification.",
+        "The frame is rendered offscreen at width x height (default 1280x720), independent of the window size; " +
+        "maxWidth can optionally downscale the final image. The result reports FOV, camera safety and whether " +
+        "all chunk sections finished compiling. Use query_blocks for authoritative verification.",
       inputSchema: {
         pos: z.tuple([z.number(), z.number(), z.number()]).optional().describe("Camera position [x,y,z]"),
         lookAt: z.tuple([z.number(), z.number(), z.number()]).optional().describe("Point to look at [x,y,z]"),
@@ -598,8 +600,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         view: z.enum(["south", "north", "east", "west", "top", "iso"]).optional().describe("View direction for bbox framing"),
         padding: z.number().min(1).max(3).optional().describe("Framing distance multiplier (default 1.15)"),
         fov: z.number().int().min(30).max(110).optional().describe("Temporary vertical FOV for the capture"),
-        maxWidth: z.number().int().min(0).max(8192).optional().describe("Downscale output to this width (default 1280; 0 = native)"),
-        settleTicks: z.number().int().min(1).max(20).optional().describe("Ticks to wait before capturing (default 4, or 8 when paused)"),
+        width: z.number().int().min(64).max(8192).optional().describe("Render width in pixels (default 1280)"),
+        height: z.number().int().min(64).max(8192).optional().describe("Render height in pixels (default 720)"),
+        maxWidth: z.number().int().min(0).max(8192).optional().describe("Optional final downscale cap (0 or omitted = no additional downscale)"),
+        settleTicks: z.number().int().min(1).max(20).optional().describe("Minimum offscreen render passes before grabbing (default 4, or 8 when paused)"),
         yaw: z.number().optional().describe("Camera yaw in degrees (0 = +Z, 90 = -X)"),
         pitch: z.number().optional().describe("Camera pitch in degrees"),
       },
@@ -625,8 +629,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult("view requires bbox.");
           }
 
+          const width = args.width ?? 1280;
+          const height = args.height ?? 720;
           const fov = args.fov ?? player.fov ?? 70;
-          const aspect = player.aspect ?? 16 / 9;
+          const aspect = width / height;
           let framing: FramingResult | undefined;
           let eye: [number, number, number];
           let yaw: number;
@@ -663,7 +669,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             yaw,
             pitch,
             fov: args.fov,
-            maxWidth: args.maxWidth ?? 1280,
+            width,
+            height,
+            maxWidth: args.maxWidth ?? 0,
             settleTicks: args.settleTicks,
           });
           const meta: Record<string, unknown> = {
@@ -676,12 +684,16 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             yaw: Number(yaw.toFixed(2)),
             pitch: Number(pitch.toFixed(2)),
             fov: shot.fov,
+            renderWidth: shot.originalWidth,
+            renderHeight: shot.originalHeight,
             maxWidth: shot.maxWidth,
             wasPaused: shot.wasPaused,
             windowActive: shot.windowActive,
             serverPaused: shot.serverPaused,
             pauseSuppressed: shot.pauseSuppressed,
             settleTicks: shot.settleTicks,
+            framesRendered: shot.framesRendered,
+            allSectionsRendered: shot.allSectionsRendered,
             repaused: shot.repaused,
             stalePossible: shot.stalePossible,
             camera: shot.camera,
@@ -692,6 +704,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             meta.framing = framing;
           }
           const hints: string[] = [];
+          if (shot.allSectionsRendered === false) {
+            hints.push("Some chunk sections were still compiling; retry with a larger settleTicks if the image has gaps.");
+          }
           if (shot.stalePossible) {
             hints.push(
               "The view may lag behind recent block changes. Verify with query_blocks or focus the game window and retry.",

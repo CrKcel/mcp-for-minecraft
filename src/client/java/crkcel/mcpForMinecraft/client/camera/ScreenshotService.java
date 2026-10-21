@@ -2,15 +2,20 @@ package crkcel.mcpForMinecraft.client.camera;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
+import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Util;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import org.java_websocket.WebSocket;
@@ -25,14 +30,26 @@ import java.util.List;
 
 /**
  * Renders one frame through a detached camera and returns it as PNG without
- * moving the player or their view.
+ * moving the player or presenting the free camera view to the screen.
+ * <p>
+ * The capture follows vanilla's panorama screenshot approach: temporarily
+ * override the logical framebuffer size and resize the main render target,
+ * render a few frames synchronously, grab the target, then restore everything.
+ * Frames rendered this way are never presented, so the player's view stays put
+ * and the output resolution is independent of the game window size.
  */
 public final class ScreenshotService {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/screenshot");
-    private static final int MIN_MAX_WIDTH = 64;
-    private static final int MAX_MAX_WIDTH = 8192;
+    private static final int MIN_SIZE = 64;
+    private static final int MAX_SIZE = 8192;
     private static final int MIN_FOV = 30;
     private static final int MAX_FOV = 110;
+    private static final int DEFAULT_WIDTH = 1280;
+    private static final int DEFAULT_HEIGHT = 720;
+    private static final int MIN_CAPTURE_FRAMES = 3;
+    private static final int MAX_CAPTURE_FRAMES = 20;
+    private static final long SECTION_POLL_MS = 10L;
+    private static final long CAPTURE_DEADLINE_MS = 2000L;
 
     private final Minecraft mc;
     private final McpWebSocketServer server;
@@ -61,26 +78,12 @@ public final class ScreenshotService {
             boolean wasPaused = mc.isPaused();
             boolean windowActive = mc.isWindowActive();
             boolean serverPaused = isServerPaused();
-            int settleTicks = wasPaused ? 8 : 4;
-            if (message.has("settleTicks")) {
-                try {
-                    settleTicks = Math.max(1, Math.min(20, message.get("settleTicks").getAsInt()));
-                } catch (RuntimeException ignored) {
-                    // keep the default
-                }
-            }
+            int settleTicks = readInt(message, "settleTicks", wasPaused ? 8 : 4, 1, MAX_CAPTURE_FRAMES);
+            int width = readInt(message, "width", DEFAULT_WIDTH, MIN_SIZE, MAX_SIZE);
+            int height = readInt(message, "height", DEFAULT_HEIGHT, MIN_SIZE, MAX_SIZE);
             int maxWidth = 0;
             if (message.has("maxWidth")) {
-                try {
-                    maxWidth = message.get("maxWidth").getAsInt();
-                    if (maxWidth > 0) {
-                        maxWidth = Math.max(MIN_MAX_WIDTH, Math.min(MAX_MAX_WIDTH, maxWidth));
-                    } else {
-                        maxWidth = 0;
-                    }
-                } catch (RuntimeException ignored) {
-                    maxWidth = 0;
-                }
+                maxWidth = readInt(message, "maxWidth", 0, 0, MAX_SIZE);
             }
 
             Vec3 position = player.getEyePosition();
@@ -104,94 +107,64 @@ public final class ScreenshotService {
 
             int previousFov = mc.options.fov().get();
             int appliedFov = previousFov;
-            boolean fovChanged = false;
             if (message.has("fov")) {
-                try {
-                    int requested = Math.max(MIN_FOV, Math.min(MAX_FOV, message.get("fov").getAsInt()));
-                    appliedFov = requested;
-                    if (requested != previousFov) {
-                        mc.options.fov().set(requested);
-                        fovChanged = true;
-                    }
-                } catch (RuntimeException ignored) {
-                    // keep the current FOV
-                }
+                appliedFov = readInt(message, "fov", previousFov, MIN_FOV, MAX_FOV);
             }
 
             CameraSafety camera;
             try {
                 camera = checkCamera(position);
             } catch (RuntimeException e) {
-                if (fovChanged) {
-                    mc.options.fov().set(previousFov);
-                }
                 server.send(connection, error(requestId, "camera check failed: " + e.getMessage()));
                 return;
             }
 
-            pauseGuard.acquire();
+            Pending capture = new Pending(
+                    connection,
+                    requestId,
+                    position,
+                    yaw,
+                    pitch,
+                    appliedFov,
+                    previousFov,
+                    width,
+                    height,
+                    maxWidth,
+                    settleTicks,
+                    wasPaused,
+                    windowActive,
+                    serverPaused,
+                    camera);
+            pending = capture;
             try {
-                Screen previousScreen = mc.gui.screen();
-                if (previousScreen != null) {
-                    mc.gui.setScreen(null);
+                capture.run();
+            } catch (Throwable t) {
+                if (pending == capture) {
+                    pending = null;
                 }
-                pending = new Pending(
-                        connection,
-                        requestId,
-                        position,
-                        yaw,
-                        pitch,
-                        settleTicks,
-                        maxWidth,
-                        appliedFov,
-                        previousFov,
-                        fovChanged,
-                        previousScreen,
-                        wasPaused,
-                        windowActive,
-                        serverPaused,
-                        camera);
-            } catch (RuntimeException e) {
-                if (fovChanged) {
-                    mc.options.fov().set(previousFov);
-                }
-                pauseGuard.release();
-                server.send(connection, error(requestId, "failed to start capture: " + e.getMessage()));
+                LOGGER.error("screenshot failed", t);
+                server.send(connection, error(requestId, "screenshot failed: " + t.getMessage()));
             }
         });
     }
 
     public void tick() {
-        Pending current = pending;
-        if (current == null || current.capturing) {
-            return;
-        }
-        if (current.wasPaused && mc.isPaused()) {
-            current.repaused = true;
-        }
-        if (--current.ticks > 0) {
-            return;
-        }
-        current.capturing = true;
-        try {
-            Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget(), image -> onImage(current, image));
-        } catch (Throwable t) {
-            LOGGER.error("screenshot failed", t);
-            finish(current);
-            server.send(current.connection, error(current.requestId, "screenshot failed: " + t.getMessage()));
-        }
+        // Captures are rendered synchronously; nothing to advance per tick.
     }
 
     public void abort() {
-        Pending current = pending;
-        if (current == null) {
-            return;
-        }
         pending = null;
-        restore(current);
     }
 
     private void onImage(Pending request, NativeImage image) {
+        if (pending != request) {
+            image.close();
+            if (request.captureTarget != null) {
+                request.captureTarget.destroyBuffers();
+                request.captureTarget = null;
+            }
+            return;
+        }
         NativeImage resized = null;
         try {
             NativeImage output = image;
@@ -222,13 +195,14 @@ public final class ScreenshotService {
                 result.addProperty("fov", request.appliedFov);
                 result.addProperty("maxWidth", request.maxWidth);
                 result.addProperty("wasPaused", request.wasPaused);
-                result.addProperty("windowActive", mc.isWindowActive());
-                result.addProperty("serverPaused", isServerPaused());
-                result.addProperty("pauseSuppressed", pauseGuard.isSuppressed());
-                result.addProperty("settleTicks", request.settleTicks);
-                result.addProperty("repaused", request.repaused);
-                boolean stalePossible = request.repaused || (!request.windowActive && !pauseGuard.isSuppressed());
-                result.addProperty("stalePossible", stalePossible);
+                result.addProperty("windowActive", request.windowActive);
+                result.addProperty("serverPaused", request.serverPaused);
+                result.addProperty("pauseSuppressed", request.pauseSuppressed);
+                result.addProperty("settleTicks", request.framesBudget);
+                result.addProperty("framesRendered", request.framesRendered);
+                result.addProperty("allSectionsRendered", request.allSectionsRendered);
+                result.addProperty("repaused", false);
+                result.addProperty("stalePossible", request.wasPaused);
 
                 JsonObject camera = new JsonObject();
                 camera.addProperty("chunkLoaded", request.camera.chunkLoaded);
@@ -248,12 +222,17 @@ public final class ScreenshotService {
                     warnings.add("The game was paused when this view was requested; it was resumed for the capture. "
                             + "If recent block changes are missing, focus the game window and retry.");
                 } else if (!request.windowActive) {
-                    warnings.add("The game window was not focused; rendering may be throttled and the view may lag behind.");
+                    warnings.add("The game window was not focused during the capture; rendering may have been throttled.");
+                }
+                if (!request.allSectionsRendered) {
+                    warnings.add("Some chunk sections were still compiling when the frame was grabbed; "
+                            + "retry with a larger settleTicks if the image contains gaps.");
                 }
                 warnings.addAll(request.camera.warnings);
                 if (!warnings.isEmpty()) {
                     result.addProperty("warning", String.join(" ", warnings));
                 }
+                pending = null;
                 server.send(request.connection, result);
             } finally {
                 Files.deleteIfExists(file);
@@ -266,30 +245,14 @@ public final class ScreenshotService {
                 resized.close();
             }
             image.close();
-            finish(request);
+            if (request.captureTarget != null) {
+                request.captureTarget.destroyBuffers();
+                request.captureTarget = null;
+            }
+            if (pending == request) {
+                pending = null;
+            }
         }
-    }
-
-    private void finish(Pending request) {
-        if (pending != request) {
-            return;
-        }
-        pending = null;
-        restore(request);
-    }
-
-    private void restore(Pending request) {
-        if (request.fovChanged) {
-            mc.options.fov().set(request.previousFov);
-        }
-        FreecamController.setActive(request.previousActive);
-        if (request.previousActive) {
-            FreecamController.setPose(request.previousPosition, request.previousYaw, request.previousPitch);
-        }
-        if (request.previousScreen != null && mc.gui.screen() == null) {
-            mc.gui.setScreen(request.previousScreen);
-        }
-        pauseGuard.release();
     }
 
     private CameraSafety checkCamera(Vec3 position) {
@@ -323,6 +286,17 @@ public final class ScreenshotService {
         return mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
     }
 
+    private static int readInt(JsonObject message, String key, int fallback, int min, int max) {
+        if (!message.has(key)) {
+            return fallback;
+        }
+        try {
+            return Math.max(min, Math.min(max, message.get(key).getAsInt()));
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
+    }
+
     private static JsonObject error(String requestId, String message) {
         JsonObject error = new JsonObject();
         error.addProperty("type", "screenshotError");
@@ -345,23 +319,21 @@ public final class ScreenshotService {
         final Vec3 position;
         final float yaw;
         final float pitch;
-        final int settleTicks;
-        final int maxWidth;
         final int appliedFov;
         final int previousFov;
-        final boolean fovChanged;
-        final boolean previousActive;
-        final Vec3 previousPosition;
-        final float previousYaw;
-        final float previousPitch;
+        final int width;
+        final int height;
+        final int maxWidth;
+        final int framesBudget;
         final boolean wasPaused;
         final boolean windowActive;
         final boolean serverPaused;
         final CameraSafety camera;
-        int ticks;
-        boolean capturing;
-        boolean repaused;
-        final Screen previousScreen;
+        int framesRendered;
+        boolean allSectionsRendered;
+        boolean pauseSuppressed;
+        TextureTarget captureTarget;
+        boolean scheduled;
 
         Pending(
                 WebSocket connection,
@@ -369,12 +341,12 @@ public final class ScreenshotService {
                 Vec3 position,
                 float yaw,
                 float pitch,
-                int ticks,
-                int maxWidth,
                 int appliedFov,
                 int previousFov,
-                boolean fovChanged,
-                Screen previousScreen,
+                int width,
+                int height,
+                int maxWidth,
+                int framesBudget,
                 boolean wasPaused,
                 boolean windowActive,
                 boolean serverPaused,
@@ -384,23 +356,99 @@ public final class ScreenshotService {
             this.position = position;
             this.yaw = yaw;
             this.pitch = pitch;
-            this.ticks = ticks;
-            this.settleTicks = ticks;
-            this.maxWidth = maxWidth;
             this.appliedFov = appliedFov;
             this.previousFov = previousFov;
-            this.fovChanged = fovChanged;
-            this.previousScreen = previousScreen;
+            this.width = width;
+            this.height = height;
+            this.maxWidth = maxWidth;
+            this.framesBudget = Math.max(MIN_CAPTURE_FRAMES, Math.min(MAX_CAPTURE_FRAMES, framesBudget));
             this.wasPaused = wasPaused;
             this.windowActive = windowActive;
             this.serverPaused = serverPaused;
             this.camera = camera;
-            this.previousActive = FreecamController.isActive();
-            this.previousPosition = FreecamController.position();
-            this.previousYaw = FreecamController.yaw();
-            this.previousPitch = FreecamController.pitch();
-            FreecamController.setPose(position, yaw, pitch);
-            FreecamController.setActive(true);
+        }
+
+        void run() {
+            Screen previousScreen = mc.gui.screen();
+            boolean previousActive = FreecamController.isActive();
+            Vec3 previousPosition = FreecamController.position();
+            float previousYaw = FreecamController.yaw();
+            float previousPitch = FreecamController.pitch();
+            int windowWidth = mc.getWindow().getWidth();
+            int windowHeight = mc.getWindow().getHeight();
+            boolean fovChanged = appliedFov != previousFov;
+
+            pauseGuard.acquire();
+            try {
+                if (previousScreen != null) {
+                    mc.gui.setScreen(null);
+                }
+                if (fovChanged) {
+                    mc.options.fov().set(appliedFov);
+                }
+                FreecamController.setPose(position, yaw, pitch);
+                FreecamController.setActive(true);
+
+                mc.getWindow().setWidth(width);
+                mc.getWindow().setHeight(height);
+                mc.gameRenderer.mainRenderTarget().resize(width, height);
+
+                GpuFormat format = mc.gameRenderer.mainRenderTarget().getColorTexture().getFormat();
+                captureTarget = new TextureTarget("mcp-screenshot", width, height, false, format);
+
+                long deadline = Util.getMillis() + CAPTURE_DEADLINE_MS;
+                for (int frame = 0; frame < framesBudget; frame++) {
+                    mc.gameRenderer.update(DeltaTracker.ONE);
+                    mc.gameRenderer.extract(DeltaTracker.ONE, true);
+                    mc.gameRenderer.renderLevel(DeltaTracker.ONE);
+                    framesRendered++;
+                    allSectionsRendered = mc.levelRenderer.hasRenderedAllSections();
+                    if (framesRendered >= MIN_CAPTURE_FRAMES && allSectionsRendered) {
+                        break;
+                    }
+                    if (Util.getMillis() >= deadline) {
+                        break;
+                    }
+                    try {
+                        Thread.sleep(SECTION_POLL_MS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                pauseSuppressed = pauseGuard.isSuppressed();
+
+                RenderSystem.getDevice().createCommandEncoder().copyTextureToTexture(
+                        mc.gameRenderer.mainRenderTarget().getColorTexture(),
+                        captureTarget.getColorTexture(),
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        width,
+                        height);
+                Screenshot.takeScreenshot(captureTarget, image -> onImage(this, image));
+                scheduled = true;
+            } finally {
+                mc.getWindow().setWidth(windowWidth);
+                mc.getWindow().setHeight(windowHeight);
+                mc.gameRenderer.mainRenderTarget().resize(windowWidth, windowHeight);
+                if (fovChanged) {
+                    mc.options.fov().set(previousFov);
+                }
+                FreecamController.setActive(previousActive);
+                if (previousActive) {
+                    FreecamController.setPose(previousPosition, previousYaw, previousPitch);
+                }
+                if (previousScreen != null && mc.gui.screen() == null) {
+                    mc.gui.setScreen(previousScreen);
+                }
+                pauseGuard.release();
+                if (!scheduled && captureTarget != null) {
+                    captureTarget.destroyBuffers();
+                }
+            }
         }
     }
 }

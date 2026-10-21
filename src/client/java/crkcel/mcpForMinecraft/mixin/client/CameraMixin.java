@@ -19,8 +19,18 @@ public abstract class CameraMixin {
     @Shadow
     protected abstract void setRotation(float yaw, float pitch);
 
-    @Inject(method = "update", at = @At("TAIL"))
-    private void mcpForMinecraft$applyFreecam(DeltaTracker deltaTracker, CallbackInfo ci) {
+    /**
+     * Applies the detached pose before the cull frustum is prepared. Injecting at
+     * the end of update() would leave that frustum built from the player's view,
+     * so chunks surrounding the freecam would be culled away.
+     */
+    @Inject(
+            method = "update",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/Camera;getViewRotationMatrix(Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;",
+                    shift = At.Shift.BEFORE))
+    private void mcpForMinecraft$applyFreecamBeforeCullFrustum(DeltaTracker deltaTracker, CallbackInfo ci) {
         if (FreecamController.isActive()) {
             setPosition(FreecamController.position());
             setRotation(FreecamController.yaw(), FreecamController.pitch());

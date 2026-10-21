@@ -89,7 +89,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
 | `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
-| `capture_view` | Freecam 截图；支持 `bbox`+`view` 自动取景、`maxWidth` 降采样、`fov`、`settleTicks`；返回相机/陈旧警告 |
+| `capture_view` | Freecam 离屏截图（不改变可见视角）；支持 `bbox`+`view` 自动取景、`width`/`height`（默认 1280×720）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
@@ -156,8 +156,8 @@ console.log(b.count());                     // 已记录方块数
 
 - 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告；`skipReasons` 会区分超距、无支撑、无物品形态、目标已存在、被拒绝等原因。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。
-- 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`viewMayBeStale` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
-- 截图默认缩放到 `maxWidth=1280`（`0` 为原尺寸），支持临时 `fov`、`settleTicks` 和 `bbox`+`view` 自动取景；相机位于固体、流体或未加载区块时会返回 `cameraWarnings`。
+- 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
+- 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景；相机位于固体、流体或未加载区块时会返回 `cameraWarnings`。
 - 撤销基于修改前的客户端世界状态，最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。联机模式为 best effort。
 - MCP 连接断开后会自动重连（1s→30s 指数退避，仅重连不重放请求）；`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开保留撤销/任务历史，离开世界才清空。
 - 调色板在进入世界后构建（tag 需要世界数据），结果缓存到 `config/mcp-for-minecraft/palette.json`。
@@ -174,6 +174,6 @@ cd mcp-server && npm run check   # 类型检查
 
 ## TODO
 
-- 截图默认下采样到 `maxWidth=1280`；未做自定义分辨率渲染与世界空间/屏幕空间 overlay。
+- 截图使用 `renderLevel` 离屏路径，不包含屏幕空间后处理/overlay；需要 HUD 或后处理效果的场景请用游戏内截图。
 - 几何 DSL 暂无 mirror/rotate。
 - 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。
