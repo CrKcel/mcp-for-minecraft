@@ -23,6 +23,7 @@ run
 # MCP server
 mcp-server/node_modules
 mcp-server/dist
+mcp-server/logs
 
 AGENTS.md
 CLAUDE.md

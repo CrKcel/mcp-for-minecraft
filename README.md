@@ -82,33 +82,67 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | 工具 | 说明 |
 |---|---|
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块；`dryRun` 只统计不放置 |
+| `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数 |
+| `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`，`dryRun` 输出方块构成/玩家重叠/触及范围等统计（无需创造/OP） |
+| `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
-| `get_player_state` | 坐标、维度、朝向、权限、当前放置策略、任务进度 |
-| `capture_view` | Freecam 截图，支持 `lookAt`/`pos`/`yaw`/`pitch` |
-| `undo_last_job` | 撤销最近一次构建（best effort） |
+| `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
+| `capture_view` | Freecam 截图；支持 `bbox`+`view` 自动取景、`maxWidth` 降采样、`fov`、`settleTicks`；返回相机/陈旧警告 |
+| `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
+
+> mod 与 MCP server 使用 **protocol 3**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
+
+## 查询与落地
+
+推荐先查询再建造：
+
+1. `get_heightmap` 获取目标区域每列地表：`ys` 是最上层方块的 Y，地面建筑从 `ys + 1` 开始；未加载列为 `null`。
+2. `query_blocks` 检查区域内已有方块或结构。
+3. 调用 `run_build_script` 时传 `anchor: [x, y, z]`，脚本里的 `b.origin()` 就是该坐标；`player.block` 始终是玩家的真实脚下方块。未传 `anchor` 时，`b.origin()` 退化为脚本开始时的玩家位置快照。
+
+单人时查询直接读整合服务端，即使客户端画面暂停/失焦也返回权威数据；联机时回退到客户端世界，并在结果中标记 `source: "client"`。查询不会强制加载或生成区块，未加载区块会被跳过并报告。
+
+## dry-run 与诊断
+
+`run_build_script` 的 `dryRun` 不要求创造/OP，返回：
+
+- `blocks / nonAir / air / distinct / duplicateWrites` 与按 base id 的 `counts`；
+- `maxOps / opsUsed / opsHeadroom`；
+- `playerOverlap`（bbox 是否与玩家相交、盒内空气 op 数）与 `emulatedReach`；
+- `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear、emulated 超距等）。
+
+dry-run 只检查 base id；方块属性是否合法由游戏在提交任务时确认，非法项会出现在 `jobQueued.invalidSamples`。未知 base id 会直接抛错。正式任务结果还会给出：
+
+- `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`out_of_reach`、`no_support`、`no_item_form`、`rejected` 等；
+- `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
+- `warnings`：玩家/附近实体位于建造区内的安全提醒；
+- `get_job_history` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
 
 ## 脚本 DSL
 
 全局对象：`b`（builder）、`palette`、`player`、`console`。坐标均为绝对方块整数。
 
 ```js
-const o = b.origin();                       // 玩家脚下方块坐标
+const o = b.origin();                       // run_build_script 传入的 anchor；未传时为脚本开始时的玩家位置
 const wall = palette.nearest('#d8c8a8', { category: 'planks' });
 
 b.box(o, o.add(11, 0, 11), 'stone_bricks'); // 实心长方体
 b.walls(o.add(2, 1, 2), o.add(9, 4, 9), wall); // 四周墙
 b.clear(o.add(3, 1, 3), o.add(8, 3, 8));    // 掏空
 b.sphere(o.add(6, 8, 6), 2, 'glass');       // 球体
+b.cone({ base: o.add(6, 0, 6), height: 8, radius: 3, block: 'glass', hollow: true }); // 锥形/收分
 b.set(o.add(6, 9, 6), 'minecraft:glowstone');
 console.log(b.count());                     // 已记录方块数
 ```
 
 - 区域/向量：`b.at(x,y,z)`、`.add(dx,dy,dz)`、`.above(n)`、`.below(n)`、`.north/south/east/west(n)`
-- 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.clear`
-- 重着色：`b.replace(from, to, match, block)`，`match` 支持方块 id、`"minecraft:oak_*"`、数组或 `true`
+- 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.cone / b.clear`
+- 锥体：`b.cone({base, height, radius, topRadius?, block, hollow?})`，`topRadius` 缺省 0 形成尖端，`hollow` 为 1 块厚壳
+- 重着色：`b.replaceRecorded(from, to, match, block)` **只修改已记录的方块**；`match` 支持 base id、完整状态（属性顺序无关）、`"minecraft:oak_*"`、数组或 `true`
+- 未知 base 方块 id 会直接抛错；属性错误在提交任务后通过 `invalidSamples` 报告
 - 带属性方块：`"oak_stairs[facing=north,half=bottom]"`
 - 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`
 
@@ -120,8 +154,12 @@ console.log(b.count());                     // 已记录方块数
 | `command` | 权限等级 ≥ 2 | 256 方块/tick | 合并为 `/fill` 区间，单条上限 32768 |
 | `emulated` | 创造模式、无 OP | ~5 方块/s | 切手持物品 + 发 use-on-block 包；仅限触及范围内；目标需有相邻支撑方块 |
 
-- 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告。
-- 撤销基于修改前的客户端世界状态，联机模式为 best effort。
+- 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告；`skipReasons` 会区分超距、无支撑、无物品形态、目标已存在、被拒绝等原因。
+- `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。
+- 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`viewMayBeStale` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
+- 截图默认缩放到 `maxWidth=1280`（`0` 为原尺寸），支持临时 `fov`、`settleTicks` 和 `bbox`+`view` 自动取景；相机位于固体、流体或未加载区块时会返回 `cameraWarnings`。
+- 撤销基于修改前的客户端世界状态，最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。联机模式为 best effort。
+- MCP 连接断开后会自动重连（1s→30s 指数退避，仅重连不重放请求）；`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开保留撤销/任务历史，离开世界才清空。
 - 调色板在进入世界后构建（tag 需要世界数据），结果缓存到 `config/mcp-for-minecraft/palette.json`。
 
 ## 开发
@@ -136,5 +174,6 @@ cd mcp-server && npm run check   # 类型检查
 
 ## TODO
 
-- 截图分辨率跟随窗口，未做自定义分辨率渲染。
+- 截图默认下采样到 `maxWidth=1280`；未做自定义分辨率渲染与世界空间/屏幕空间 overlay。
+- 几何 DSL 暂无 mirror/rotate。
 - 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。

@@ -1,6 +1,7 @@
 package crkcel.mcpForMinecraft.client.jobs.placement;
 
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
+import crkcel.mcpForMinecraft.client.jobs.SkipReason;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -8,6 +9,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /** Uses /setblock and /fill; requires command permission (op level >= 2). */
@@ -39,7 +41,12 @@ public final class CommandFillStrategy implements PlacementStrategy {
     public void execute(List<ResolvedOp> batch, Consumer<BatchResult> done) {
         ClientPacketListener connection = mc.getConnection();
         if (connection == null) {
-            done.accept(new BatchResult(batch.size(), "not connected"));
+            done.accept(new BatchResult(
+                    batch.size(),
+                    "not connected",
+                    0,
+                    Map.of(SkipReason.NOT_IN_WORLD, batch.size()),
+                    List.of()));
             return;
         }
         List<ResolvedOp> sorted = new ArrayList<>(batch);
@@ -72,6 +79,6 @@ public final class CommandFillStrategy implements PlacementStrategy {
             }
             i = j;
         }
-        done.accept(BatchResult.OK);
+        done.accept(new BatchResult(0, null, batch.size(), Map.of(), List.of()));
     }
 }

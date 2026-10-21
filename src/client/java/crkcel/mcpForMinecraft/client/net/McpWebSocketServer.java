@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class McpWebSocketServer extends WebSocketServer {
     public static final int DEFAULT_PORT = 25585;
+    public static final int PROTOCOL = 3;
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/ws");
 
     private final Set<WebSocket> authenticated = ConcurrentHashMap.newKeySet();
@@ -45,7 +46,7 @@ public final class McpWebSocketServer extends WebSocketServer {
         authenticated.remove(connection);
         MessageRouter current = router;
         if (current != null && authenticated.isEmpty()) {
-            current.onDisconnect();
+            current.onBridgeDisconnect();
         }
     }
 
@@ -67,6 +68,7 @@ public final class McpWebSocketServer extends WebSocketServer {
             authenticated.add(connection);
             JsonObject ack = new JsonObject();
             ack.addProperty("type", "helloAck");
+            ack.addProperty("protocol", PROTOCOL);
             ack.addProperty("mod", "mcp-for-minecraft");
             ack.addProperty("mc", SharedConstants.getCurrentVersion().name());
             ack.addProperty("port", DEFAULT_PORT);
@@ -108,10 +110,17 @@ public final class McpWebSocketServer extends WebSocketServer {
     }
 
     public static JsonObject error(String requestId, String message) {
+        return error(requestId, null, message);
+    }
+
+    public static JsonObject error(String requestId, String code, String message) {
         JsonObject error = new JsonObject();
         error.addProperty("type", "error");
         if (requestId != null) {
             error.addProperty("requestId", requestId);
+        }
+        if (code != null) {
+            error.addProperty("code", code);
         }
         error.addProperty("message", message);
         return error;

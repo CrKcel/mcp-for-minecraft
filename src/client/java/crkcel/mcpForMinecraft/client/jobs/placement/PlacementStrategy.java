@@ -1,8 +1,10 @@
 package crkcel.mcpForMinecraft.client.jobs.placement;
 
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
+import crkcel.mcpForMinecraft.client.jobs.SkipSample;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 public interface PlacementStrategy {
@@ -20,7 +22,12 @@ public interface PlacementStrategy {
 
     void execute(List<ResolvedOp> batch, Consumer<BatchResult> done);
 
-    record BatchResult(int skipped, String note) {
-        public static final BatchResult OK = new BatchResult(0, null);
+    record BatchResult(
+            int skipped,
+            String note,
+            int unverified,
+            Map<String, Integer> reasons,
+            List<SkipSample> samples) {
+        public static final BatchResult OK = new BatchResult(0, null, 0, Map.of(), List.of());
     }
 }

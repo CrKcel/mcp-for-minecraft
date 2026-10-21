@@ -5,6 +5,15 @@ export interface Op {
   block: string;
 }
 
+export interface Bounds {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+}
+
 export interface PaletteEntry {
   id: string;
   hex: string;
@@ -16,6 +25,14 @@ export interface Palette {
   mc: string;
   hash: string;
   blocks: PaletteEntry[];
+  allBlocks: string[];
+}
+
+export interface UndoNext {
+  jobId: string;
+  dimension: string;
+  bbox: Bounds;
+  entries: number;
 }
 
 export interface PlayerState {
@@ -33,12 +50,42 @@ export interface PlayerState {
   reach?: number;
   singleplayer?: boolean;
   strategy?: string;
+  paused?: boolean;
+  windowActive?: boolean;
+  serverPaused?: boolean;
+  pauseSuppressed?: boolean;
+  pauseOnLostFocus?: boolean;
+  minY?: number;
+  maxY?: number;
+  fov?: number;
+  aspect?: number;
+  windowWidth?: number;
+  windowHeight?: number;
   jobActive?: boolean;
   jobId?: string | null;
   jobDone?: number;
   jobTotal?: number;
   queuedJobs?: number;
   undoAvailable?: boolean;
+  undoDepth?: number;
+  undoNext?: UndoNext | null;
+}
+
+export interface SkipSample {
+  reason: string;
+  x: number;
+  y: number;
+  z: number;
+  block?: string;
+  detail?: string;
+}
+
+export interface JobSafety {
+  playerOverlap: boolean;
+  opsInPlayerBox: number;
+  airOpsInPlayerBox: number;
+  nearbyEntities: number;
+  warnings: string[];
 }
 
 export interface JobResult {
@@ -50,6 +97,182 @@ export interface JobResult {
   skipped?: number;
   millis?: number;
   undoAvailable?: boolean;
+  undoDepth?: number;
+  undoBbox?: Bounds | null;
+  origin?: [number, number, number] | null;
+  bbox?: Bounds | null;
+  skipReasons?: Record<string, number>;
+  skippedSamples?: SkipSample[];
+  unverified?: number;
+  warnings?: string[];
+  invalid?: number;
+  invalidSamples?: string[];
+  safety?: JobSafety | null;
+  pausedDuringJob?: boolean;
+  windowActive?: boolean;
+  serverPaused?: boolean;
+  pauseSuppressed?: boolean;
+  viewMayBeStale?: boolean;
   note?: string;
   done?: number;
 }
+
+export interface UndoResult {
+  undoneJobId: string;
+  restored: number;
+  skipped: number;
+  note?: string;
+  bbox?: Bounds | null;
+  depthRemaining: number;
+  nextUndoBbox?: Bounds | null;
+  partial: boolean;
+  popped?: boolean;
+  skipReasons?: Record<string, number>;
+  skippedSamples?: SkipSample[];
+  unverified?: number;
+}
+
+export interface JobHistoryEntry {
+  jobId: string;
+  kind: "build" | "undo";
+  dimension: string;
+  strategy: string | null;
+  origin: [number, number, number] | null;
+  bbox: Bounds | null;
+  total: number;
+  placed: number;
+  skipped: number;
+  skipReasons: Record<string, number>;
+  skippedSamples: SkipSample[];
+  unverified: number;
+  millis: number;
+  note: string | null;
+  status: string;
+  undoable: boolean;
+  undoDepth: number;
+  createdAt: number;
+  paused: boolean;
+  pausedDuringJob: boolean;
+  windowActive: boolean;
+  serverPaused: boolean;
+  pauseSuppressed: boolean;
+  warnings: string[];
+}
+
+export interface JobHistoryResult {
+  entries: JobHistoryEntry[];
+}
+
+export interface ScreenshotCamera {
+  chunkLoaded: boolean;
+  inSolid: boolean;
+  inFluid: boolean;
+  block?: string;
+}
+
+export interface ScreenshotResult {
+  pngBase64: string;
+  originalWidth: number;
+  originalHeight: number;
+  width: number;
+  height: number;
+  scale: number;
+  fov: number;
+  maxWidth: number;
+  wasPaused: boolean;
+  windowActive: boolean;
+  serverPaused: boolean;
+  pauseSuppressed: boolean;
+  settleTicks: number;
+  repaused: boolean;
+  stalePossible: boolean;
+  camera: ScreenshotCamera;
+  cameraWarnings: string[];
+  warning?: string | null;
+}
+
+export interface ScreenshotOptions {
+  pos?: [number, number, number];
+  yaw?: number;
+  pitch?: number;
+  settleTicks?: number;
+  maxWidth?: number;
+  fov?: number;
+}
+
+export interface OpSummary {
+  blocks: number;
+  nonAir: number;
+  air: number;
+  counts: Array<{ block: string; count: number }>;
+  distinct: number;
+  duplicateWrites: number;
+}
+
+export interface PlayerOverlap {
+  intersects: boolean;
+  opsInBox: number;
+  airOpsInBox: number;
+}
+
+export interface ReachEstimate {
+  reach: number;
+  within: number;
+  outside: number;
+  maxDistance: number;
+}
+
+export interface BlockHit {
+  x: number;
+  y: number;
+  z: number;
+  block: string;
+}
+
+export interface WorldQueryBase {
+  dimension: string;
+  source: "server" | "client";
+  authoritative: boolean;
+  paused: boolean;
+  windowActive: boolean;
+  serverPaused: boolean;
+  jobActive: boolean;
+  jobId: string | null;
+  jobDone: number;
+  jobTotal: number;
+  minY: number;
+  maxY: number;
+  loadedChunks: number;
+  unloadedChunks: number;
+  unloaded: Array<{ x: number; z: number }>;
+  warning?: string | null;
+}
+
+export interface BlockQueryResult extends WorldQueryBase {
+  kind: "blocks";
+  from: [number, number, number];
+  to: [number, number, number];
+  clampedY: boolean;
+  scanned: number;
+  matched: number;
+  returned: number;
+  truncated: boolean;
+  blocks: BlockHit[];
+  counts: Array<{ block: string; count: number }>;
+  distinct: number;
+}
+
+export interface HeightmapQueryResult extends WorldQueryBase {
+  kind: "heightmap";
+  heightmap: string;
+  from: [number, number];
+  to: [number, number];
+  width: number;
+  depth: number;
+  minTopY: number | null;
+  maxTopY: number | null;
+  ys: Array<number | null>;
+  blocks?: Array<string | null>;
+}
+
+export type WorldQueryResult = BlockQueryResult | HeightmapQueryResult;

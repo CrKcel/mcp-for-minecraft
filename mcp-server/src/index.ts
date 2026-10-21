@@ -12,18 +12,21 @@ const server = new McpServer(
   {
     instructions: eagerTools
       ? "All tools are registered at startup. Ask the user to start Minecraft and load a world before building; " +
-        "get_status reports whether the game is reachable. Build structures in creative mode by writing " +
-        "JavaScript with run_build_script, query blocks with get_palette / find_blocks_by_color, " +
-        "check the world with get_player_state, and verify results with capture_view."
+        "get_status reports whether the game is reachable. Inspect terrain with get_heightmap and query_blocks, " +
+        "then build in creative mode with run_build_script and an explicit anchor, query blocks with get_palette / " +
+        "find_blocks_by_color, check the world with get_player_state, verify with query_blocks or capture_view, and " +
+        "use undo_last_job repeatedly to roll back up to 10 recent builds."
       : "Call get_status first. When Minecraft is running and a world is loaded, it unlocks the remaining tools " +
         "and returns their definitions. If it reports that the game is offline or no world is loaded, ask the user to " +
-        "start the game and enter a world, then call get_status again. After that, build structures in creative mode " +
-        "by writing JavaScript with run_build_script, query blocks with get_palette / find_blocks_by_color, " +
-        "check the world with get_player_state, and verify results with capture_view.",
+        "start the game and enter a world, then call get_status again. After that, inspect terrain with get_heightmap " +
+        "and query_blocks, build in creative mode with run_build_script and an explicit anchor, query blocks with " +
+        "get_palette / find_blocks_by_color, check the world with get_player_state, verify with query_blocks or " +
+        "capture_view, and use undo_last_job repeatedly to roll back up to 10 recent builds.",
   },
 );
 
 let worldTools: RegisteredTool[] | null = null;
+let worldToolsUnlocked = false;
 
 const setWorldToolsEnabled = (enabled: boolean): void => {
   if (!worldTools) {
@@ -45,7 +48,10 @@ const setWorldToolsEnabled = (enabled: boolean): void => {
   }
 };
 
-registerStatusTool(server, mod, () => setWorldToolsEnabled(true), eagerTools);
+registerStatusTool(server, mod, () => {
+  worldToolsUnlocked = true;
+  setWorldToolsEnabled(true);
+}, eagerTools);
 
 if (eagerTools) {
   setWorldToolsEnabled(true);
@@ -55,10 +61,31 @@ mod.onDisconnect(() => {
     setWorldToolsEnabled(false);
   }
 });
+mod.onReconnect(() => {
+  if (!eagerTools && worldToolsUnlocked) {
+    setWorldToolsEnabled(true);
+  }
+});
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
-
+process.on("uncaughtException", (error) => {
+  console.error("[mcp-for-minecraft] uncaught exception", error);
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("[mcp-for-minecraft] unhandled rejection", reason);
+});
 process.on("SIGINT", () => {
+  mod.stop();
   process.exit(0);
 });
+process.on("SIGTERM", () => {
+  mod.stop();
+  process.exit(0);
+});
+
+const transport = new StdioServerTransport();
+try {
+  await server.connect(transport);
+} catch (error) {
+  console.error("[mcp-for-minecraft] failed to start MCP server", error);
+  process.exit(1);
+}

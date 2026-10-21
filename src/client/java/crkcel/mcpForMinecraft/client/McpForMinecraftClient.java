@@ -5,6 +5,7 @@ import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.MessageRouter;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
+import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -22,8 +23,9 @@ public class McpForMinecraftClient implements ClientModInitializer {
 
         McpWebSocketServer server = new McpWebSocketServer();
         PaletteService palette = new PaletteService(mc, configDir);
-        ScreenshotService screenshots = new ScreenshotService(mc, server, configDir);
-        MessageRouter router = new MessageRouter(mc, server, palette, screenshots);
+        GamePauseGuard pauseGuard = new GamePauseGuard(mc);
+        ScreenshotService screenshots = new ScreenshotService(mc, server, pauseGuard, configDir);
+        MessageRouter router = new MessageRouter(mc, server, palette, screenshots, pauseGuard);
         server.setRouter(router);
         server.start();
 
@@ -32,9 +34,12 @@ public class McpForMinecraftClient implements ClientModInitializer {
             palette.reset();
             palette.startIfNeeded();
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> router.onDisconnect());
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> router.onGameDisconnect());
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            screenshots.abort();
+            router.onGameDisconnect();
             FreecamController.setActive(false);
+            pauseGuard.forceRelease();
             palette.shutdown();
             try {
                 server.stop(1000);

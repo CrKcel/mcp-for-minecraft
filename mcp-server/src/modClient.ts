@@ -1,6 +1,18 @@
 import WebSocket from "ws";
 import { randomUUID } from "node:crypto";
-import type { JobResult, Op, Palette, PlayerState } from "./types.js";
+import type {
+  Bounds,
+  JobHistoryResult,
+  JobResult,
+  JobSafety,
+  Op,
+  Palette,
+  PlayerState,
+  ScreenshotOptions,
+  ScreenshotResult,
+  UndoResult,
+  WorldQueryResult,
+} from "./types.js";
 
 interface PendingRequest {
   resolve: (value: any) => void;
@@ -14,16 +26,36 @@ interface JobState {
   done: number;
   total: number;
   strategy?: string;
+  origin: [number, number, number] | null;
+  bbox: Bounds | null;
+  invalid?: number;
+  invalidSamples?: string[];
+  warnings?: string[];
+  safety?: JobSafety | null;
 }
 
 interface UndoWaiter {
-  resolve: (value: { restored: number; skipped: number; note?: string }) => void;
+  requestId: string;
+  resolve: (value: UndoResult) => void;
   reject: (error: Error) => void;
   timer: NodeJS.Timeout;
 }
 
+export interface JobMeta {
+  origin?: [number, number, number] | null;
+  bbox?: Bounds | null;
+}
+
+export interface ReconnectInfo {
+  attempt: number;
+  inProgress: boolean;
+  scheduled: boolean;
+}
+
+const PROTOCOL = 3;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
+const RECONNECT_MAX_DELAY_MS = 30_000;
 
 export class ModClient {
   private ws: WebSocket | null = null;
@@ -36,7 +68,14 @@ export class ModClient {
   private undoWaiter: UndoWaiter | null = null;
   private paletteCache: { palette: Palette; at: number } | null = null;
   private lastError: string | null = null;
+  private versionError: string | null = null;
+  private hasConnectedOnce = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnecting = false;
+  private stopping = false;
   private readonly disconnectListeners = new Set<() => void>();
+  private readonly reconnectListeners = new Set<() => void>();
 
   get connected(): boolean {
     return this.ready && this.ws !== null && this.ws.readyState === WebSocket.OPEN;
@@ -46,13 +85,38 @@ export class ModClient {
     return this.helloInfo;
   }
 
+  get protocol(): number {
+    return Number(this.helloInfo?.protocol ?? 0);
+  }
+
+  get compatibilityError(): string | null {
+    return this.versionError;
+  }
+
   get error(): string | null {
     return this.lastError;
+  }
+
+  get reconnectInfo(): ReconnectInfo {
+    return {
+      attempt: this.reconnectAttempt,
+      inProgress: this.reconnecting,
+      scheduled: this.reconnectTimer !== null,
+    };
+  }
+
+  private get undoInProgress(): boolean {
+    return this.undoWaiter !== null;
   }
 
   onDisconnect(listener: () => void): () => void {
     this.disconnectListeners.add(listener);
     return () => this.disconnectListeners.delete(listener);
+  }
+
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
   }
 
   private notifyDisconnect(): void {
@@ -65,9 +129,22 @@ export class ModClient {
     }
   }
 
+  private notifyReconnect(): void {
+    for (const listener of this.reconnectListeners) {
+      try {
+        listener();
+      } catch {
+        // a failing listener must not break cleanup
+      }
+    }
+  }
+
   async ensureConnected(): Promise<void> {
     if (this.connected) {
       return;
+    }
+    if (this.stopping) {
+      throw new Error("MCP bridge is shutting down");
     }
     if (!this.connecting) {
       this.connecting = this.connectInternal().finally(() => {
@@ -119,17 +196,27 @@ export class ModClient {
           this.ws = null;
           this.ready = false;
           this.helloInfo = null;
-        }
-        this.rejectAll("connection to the game closed");
-        finishErr(new Error("connection closed before handshake"));
-        if (wasActive) {
+          this.versionError = null;
+          this.lastError = "connection to the game closed";
+          this.rejectAll("connection to the game closed");
           this.notifyDisconnect();
+          this.scheduleReconnect();
         }
+        finishErr(new Error("connection closed before handshake"));
       });
     });
   }
 
   private onMessage(raw: string, handshakeResolve?: () => void): void {
+    try {
+      this.handleMessage(raw, handshakeResolve);
+    } catch (error) {
+      this.lastError = (error as Error).message;
+      console.error("[mcp-for-minecraft] failed to handle message", error);
+    }
+  }
+
+  private handleMessage(raw: string, handshakeResolve?: () => void): void {
     let message: any;
     try {
       message = JSON.parse(raw);
@@ -137,16 +224,51 @@ export class ModClient {
       return;
     }
     switch (message.type) {
-      case "helloAck":
+      case "helloAck": {
+        const isReconnect = this.hasConnectedOnce;
         this.ready = true;
         this.helloInfo = message;
+        this.versionError =
+          message.protocol === PROTOCOL
+            ? null
+            : `mod protocol ${message.protocol ?? "unknown"} does not match MCP server protocol ${PROTOCOL}; rebuild and reinstall both the mod and the server.`;
+        this.lastError = null;
+        this.hasConnectedOnce = true;
+        this.reconnectAttempt = 0;
+        this.reconnecting = false;
         handshakeResolve?.();
+        if (isReconnect) {
+          this.notifyReconnect();
+        }
         return;
+      }
+      case "jobQueued": {
+        const job = this.jobs.get(message.jobId);
+        if (job) {
+          job.invalid = message.invalid ?? 0;
+          job.invalidSamples = Array.isArray(message.invalidSamples) ? message.invalidSamples : [];
+          job.warnings = Array.isArray(message.warnings) ? message.warnings : [];
+          job.safety = message.safety ?? null;
+        }
+        return;
+      }
       case "jobAccepted": {
         const job = this.jobs.get(message.jobId);
         if (job) {
           job.total = message.total ?? job.total;
           job.strategy = message.strategy;
+          if (message.origin) {
+            job.origin = message.origin;
+          }
+          if (message.bbox) {
+            job.bbox = message.bbox;
+          }
+          if (Array.isArray(message.warnings)) {
+            job.warnings = message.warnings;
+          }
+          if (message.safety) {
+            job.safety = message.safety;
+          }
         }
         return;
       }
@@ -171,26 +293,64 @@ export class ModClient {
             skipped: message.skipped,
             millis: message.millis,
             undoAvailable: message.undoAvailable,
+            undoDepth: message.undoDepth,
+            undoBbox: message.undoBbox ?? null,
+            origin: message.origin ?? job.origin ?? null,
+            bbox: message.bbox ?? job.bbox ?? null,
+            skipReasons: message.skipReasons ?? {},
+            skippedSamples: Array.isArray(message.skippedSamples) ? message.skippedSamples : [],
+            unverified: message.unverified ?? 0,
+            warnings: Array.isArray(message.warnings) ? message.warnings : job.warnings ?? [],
+            invalid: job.invalid,
+            invalidSamples: job.invalidSamples,
+            safety: job.safety ?? null,
+            pausedDuringJob: message.pausedDuringJob,
+            windowActive: message.windowActive,
+            serverPaused: message.serverPaused,
+            pauseSuppressed: message.pauseSuppressed,
+            viewMayBeStale: message.viewMayBeStale,
             note: message.note,
           });
         }
         return;
       }
       case "jobError": {
+        const error = this.errorWithCode(message.message, message.code);
         const job = this.jobs.get(message.jobId);
         if (job) {
           this.jobs.delete(message.jobId);
-          job.reject?.(new Error(message.message));
+          job.reject?.(error);
         }
+        if (
+          this.undoWaiter &&
+          (message.requestId === this.undoWaiter.requestId || String(message.jobId ?? "").startsWith("undo-"))
+        ) {
+          this.rejectUndoWaiter(error);
+        }
+        this.lastError = message.message;
         return;
       }
       case "undoDone": {
         const waiter = this.undoWaiter;
-        this.undoWaiter = null;
-        if (waiter) {
-          clearTimeout(waiter.timer);
-          waiter.resolve({ restored: message.restored, skipped: message.skipped, note: message.note });
+        if (!waiter || (message.requestId && message.requestId !== waiter.requestId)) {
+          return;
         }
+        this.undoWaiter = null;
+        clearTimeout(waiter.timer);
+        waiter.resolve({
+          undoneJobId: message.jobId,
+          restored: message.restored,
+          skipped: message.skipped,
+          note: message.note,
+          bbox: message.bbox ?? null,
+          depthRemaining: message.undoDepth ?? 0,
+          nextUndoBbox: message.undoBbox ?? null,
+          partial: Boolean(message.partial),
+          popped: Boolean(message.popped),
+          skipReasons: message.skipReasons ?? {},
+          skippedSamples: Array.isArray(message.skippedSamples) ? message.skippedSamples : [],
+          unverified: message.unverified ?? 0,
+        });
         return;
       }
       case "paletteError":
@@ -199,23 +359,34 @@ export class ModClient {
         if (pending) {
           this.pending.delete(message.requestId);
           clearTimeout(pending.timer);
-          pending.reject(new Error(message.message));
+          pending.reject(this.errorWithCode(message.message, message.code));
         }
+        this.lastError = message.message;
         return;
       }
       case "error": {
+        const error = this.errorWithCode(message.message, message.code);
         if (message.requestId && this.pending.has(message.requestId)) {
           const pending = this.pending.get(message.requestId)!;
           this.pending.delete(message.requestId);
           clearTimeout(pending.timer);
-          pending.reject(new Error(message.message));
+          pending.reject(error);
           return;
         }
-        if (this.undoWaiter) {
-          const waiter = this.undoWaiter;
-          this.undoWaiter = null;
-          clearTimeout(waiter.timer);
-          waiter.reject(new Error(message.message));
+        if (this.undoWaiter && message.requestId === this.undoWaiter.requestId) {
+          this.rejectUndoWaiter(error);
+          return;
+        }
+        if (message.jobId) {
+          const job = this.jobs.get(message.jobId);
+          if (job) {
+            this.jobs.delete(message.jobId);
+            job.reject?.(error);
+            return;
+          }
+        }
+        if (this.undoWaiter && !message.requestId) {
+          this.rejectUndoWaiter(error);
         }
         return;
       }
@@ -230,6 +401,24 @@ export class ModClient {
     }
   }
 
+  private errorWithCode(message: string, code?: string): Error {
+    const error = new Error(code ? `${message} (${code})` : message);
+    if (code) {
+      (error as Error & { code?: string }).code = code;
+    }
+    return error;
+  }
+
+  private rejectUndoWaiter(error: Error): void {
+    const waiter = this.undoWaiter;
+    if (!waiter) {
+      return;
+    }
+    this.undoWaiter = null;
+    clearTimeout(waiter.timer);
+    waiter.reject(error);
+  }
+
   private rejectAll(reason: string): void {
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
@@ -241,10 +430,54 @@ export class ModClient {
       this.jobs.delete(id);
     }
     if (this.undoWaiter) {
-      clearTimeout(this.undoWaiter.timer);
-      this.undoWaiter.reject(new Error(reason));
+      const waiter = this.undoWaiter;
       this.undoWaiter = null;
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(reason));
     }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopping || !this.hasConnectedOnce || this.reconnectTimer) {
+      return;
+    }
+    const delay = Math.min(
+      RECONNECT_MAX_DELAY_MS,
+      1000 * 2 ** Math.min(this.reconnectAttempt, 5),
+    );
+    this.reconnectAttempt++;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.stopping || this.connected) {
+        return;
+      }
+      this.reconnecting = true;
+      this.ensureConnected()
+        .catch((error) => {
+          this.lastError = (error as Error).message;
+        })
+        .finally(() => {
+          this.reconnecting = false;
+          if (!this.connected) {
+            this.scheduleReconnect();
+          }
+        });
+    }, delay);
+  }
+
+  stop(): void {
+    this.stopping = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    try {
+      this.ws?.close();
+    } catch {
+      // ignore
+    }
+    this.ws = null;
+    this.ready = false;
   }
 
   private sendRaw(payload: unknown): Promise<void> {
@@ -287,10 +520,20 @@ export class ModClient {
     return response.palette;
   }
 
-  async runJob(ops: Op[], timeoutMs: number): Promise<JobResult> {
+  async worldQuery(payload: Record<string, unknown>, timeoutMs = 30000): Promise<WorldQueryResult> {
+    return this.request<WorldQueryResult>({ type: "worldQuery", ...payload }, timeoutMs);
+  }
+
+  async getJobHistory(limit = 20): Promise<JobHistoryResult> {
+    return this.request<JobHistoryResult>({ type: "jobHistory", limit }, 15000);
+  }
+
+  async runJob(ops: Op[], timeoutMs: number, meta?: JobMeta): Promise<JobResult> {
     await this.ensureConnected();
     const jobId = `j_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
-    const job: JobState = { done: 0, total: ops.length };
+    const origin = meta?.origin ?? null;
+    const bbox = meta?.bbox ?? null;
+    const job: JobState = { done: 0, total: ops.length, origin, bbox };
     const completion = new Promise<JobResult>((resolve, reject) => {
       job.resolve = resolve;
       job.reject = reject;
@@ -304,38 +547,70 @@ export class ModClient {
           jobId,
           seq,
           last: offset + CHUNK_SIZE >= ops.length,
+          origin,
           ops: chunk,
         });
       }
     } catch (error) {
       this.jobs.delete(jobId);
+      this.cancel(jobId).catch(() => {
+        // best effort: the connection may already be gone
+      });
       throw error;
     }
-    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    const timeout = new Promise<null>((resolve) => {
+      timeoutHandle = setTimeout(() => resolve(null), timeoutMs);
+    });
     const result = await Promise.race([completion, timeout]);
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+    }
     if (result) {
       return result;
     }
     const state = this.jobs.get(jobId);
+    this.jobs.delete(jobId);
     return {
       status: "running",
       jobId,
       done: state?.done ?? 0,
       total: state?.total ?? ops.length,
       strategy: state?.strategy,
+      origin,
+      bbox,
+      invalid: job.invalid,
+      invalidSamples: job.invalidSamples,
+      warnings: job.warnings,
+      safety: job.safety ?? null,
     };
   }
 
-  async undo(timeoutMs = 120000): Promise<{ restored: number; skipped: number; note?: string }> {
+  async undo(timeoutMs = 120000): Promise<UndoResult> {
     await this.ensureConnected();
-    const completion = new Promise<{ restored: number; skipped: number; note?: string }>((resolve, reject) => {
+    if (this.undoInProgress) {
+      throw new Error("another undo is already in progress");
+    }
+    const requestId = `u${++this.requestSeq}`;
+    const completion = new Promise<UndoResult>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.undoWaiter = null;
+        if (this.undoWaiter?.requestId === requestId) {
+          this.undoWaiter = null;
+        }
         reject(new Error("undo timed out"));
       }, timeoutMs);
-      this.undoWaiter = { resolve, reject, timer };
+      this.undoWaiter = { requestId, resolve, reject, timer };
     });
-    await this.sendRaw({ type: "undo" });
+    try {
+      await this.sendRaw({ type: "undo", requestId });
+    } catch (error) {
+      const waiter = this.undoWaiter;
+      if (waiter?.requestId === requestId) {
+        clearTimeout(waiter.timer);
+        this.undoWaiter = null;
+      }
+      throw error;
+    }
     return completion;
   }
 
@@ -344,11 +619,7 @@ export class ModClient {
     return response.ok;
   }
 
-  async screenshot(options: { pos?: [number, number, number]; yaw?: number; pitch?: number }): Promise<{
-    pngBase64: string;
-    width: number;
-    height: number;
-  }> {
-    return this.request({ type: "screenshot", ...options }, 30000);
+  async screenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {
+    return this.request<ScreenshotResult>({ type: "screenshot", ...options }, 30000);
   }
 }

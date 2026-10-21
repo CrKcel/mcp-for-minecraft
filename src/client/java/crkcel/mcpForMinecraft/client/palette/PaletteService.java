@@ -112,7 +112,7 @@ public final class PaletteService {
             String hash = computeHash();
             if (Files.exists(cachePath)) {
                 JsonObject cached = JsonParser.parseString(Files.readString(cachePath)).getAsJsonObject();
-                if (hash.equals(cached.get("hash").getAsString())) {
+                if (hash.equals(cached.get("hash").getAsString()) && cached.has("allBlocks")) {
                     return cached;
                 }
             }
@@ -189,7 +189,12 @@ public final class PaletteService {
         root.addProperty("mc", "26.2");
         root.addProperty("hash", hash);
         root.add("blocks", blocks);
-        LOGGER.info("Built palette with {} blocks", blocks.size());
+        JsonArray allBlocks = new JsonArray();
+        for (Identifier id : ids) {
+            allBlocks.add(id.toString());
+        }
+        root.add("allBlocks", allBlocks);
+        LOGGER.info("Built palette with {} blocks ({} registry ids)", blocks.size(), allBlocks.size());
         return root;
     }
 

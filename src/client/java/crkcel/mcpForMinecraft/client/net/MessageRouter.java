@@ -1,15 +1,23 @@
 package crkcel.mcpForMinecraft.client.net;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.camera.FreecamController;
 import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
 import crkcel.mcpForMinecraft.client.jobs.BuildJob;
+import crkcel.mcpForMinecraft.client.jobs.JobBounds;
 import crkcel.mcpForMinecraft.client.jobs.JobExecutor;
+import crkcel.mcpForMinecraft.client.jobs.JobSafety;
+import crkcel.mcpForMinecraft.client.jobs.RecentJobs;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
+import crkcel.mcpForMinecraft.client.jobs.SkipSample;
+import crkcel.mcpForMinecraft.client.jobs.UndoRecord;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
 import crkcel.mcpForMinecraft.client.util.Blocks;
+import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
+import crkcel.mcpForMinecraft.client.world.WorldQueryService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -27,30 +35,61 @@ import java.util.concurrent.TimeUnit;
 public final class MessageRouter {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/router");
     private static final int MAX_INVALID_REPORTED = 5;
+    private static final int PENDING_SWEEP_TICKS = 100;
+    private static final long PENDING_STALE_MILLIS = 30_000L;
 
     private final Minecraft mc;
     private final McpWebSocketServer server;
     private final PaletteService palette;
     private final ScreenshotService screenshots;
+    private final GamePauseGuard pauseGuard;
     private final JobExecutor executor;
+    private final WorldQueryService worldQuery;
     private final Map<String, PendingJob> pendingJobs = new ConcurrentHashMap<>();
+    private int pendingSweep;
 
-    public MessageRouter(Minecraft mc, McpWebSocketServer server, PaletteService palette, ScreenshotService screenshots) {
+    public MessageRouter(
+            Minecraft mc,
+            McpWebSocketServer server,
+            PaletteService palette,
+            ScreenshotService screenshots,
+            GamePauseGuard pauseGuard) {
         this.mc = mc;
         this.server = server;
         this.palette = palette;
         this.screenshots = screenshots;
-        this.executor = new JobExecutor(mc, new JobListener());
+        this.pauseGuard = pauseGuard;
+        this.executor = new JobExecutor(mc, pauseGuard, new JobListener());
+        this.worldQuery = new WorldQueryService(mc, server, executor);
     }
 
     public void tick() {
+        pauseGuard.tick();
         executor.tick();
         screenshots.tick();
+        if (++pendingSweep >= PENDING_SWEEP_TICKS) {
+            pendingSweep = 0;
+            long cutoff = System.currentTimeMillis() - PENDING_STALE_MILLIS;
+            pendingJobs.entrySet().removeIf(entry -> entry.getValue().isStale(cutoff));
+        }
     }
 
-    public void onDisconnect() {
+    /** The MCP bridge disconnected: stop work, keep undo/recent history. */
+    public void onBridgeDisconnect() {
         mc.execute(() -> {
-            executor.cancel(null);
+            pendingJobs.clear();
+            executor.abortForBridge();
+            screenshots.abort();
+            FreecamController.setActive(false);
+        });
+    }
+
+    /** The game left the world or the client is stopping: full reset. */
+    public void onGameDisconnect() {
+        mc.execute(() -> {
+            pendingJobs.clear();
+            executor.resetAll();
+            screenshots.abort();
             FreecamController.setActive(false);
         });
     }
@@ -62,30 +101,43 @@ public final class MessageRouter {
             case "status" -> playerState(connection, requestId(message));
             case "buildJob" -> onBuildChunk(connection, message);
             case "cancelJob" -> {
-                String jobId = message.has("jobId") ? message.get("jobId").getAsString() : null;
+                String requestId = requestId(message);
+                String jobId = message.has("jobId") && !message.get("jobId").isJsonNull()
+                        ? message.get("jobId").getAsString()
+                        : null;
+                if (jobId == null) {
+                    pendingJobs.clear();
+                } else {
+                    pendingJobs.remove(jobId);
+                }
                 mc.execute(() -> {
                     boolean ok = executor.cancel(jobId);
                     JsonObject result = new JsonObject();
                     result.addProperty("type", "cancelResult");
+                    if (requestId != null) {
+                        result.addProperty("requestId", requestId);
+                    }
                     result.addProperty("ok", ok);
                     server.send(connection, result);
                 });
             }
             case "undo" -> mc.execute(() -> {
-                boolean ok = executor.undo();
-                if (!ok) {
-                    server.send(connection, McpWebSocketServer.error(requestId(message),
-                            executor.isBusy() ? "a job is still running" : "nothing to undo"));
+                JobExecutor.UndoStart start = executor.undo(requestId(message));
+                if (!start.ok()) {
+                    server.send(connection, McpWebSocketServer.error(requestId(message), start.reason()));
                 }
             });
             case "paletteQuery" -> paletteQuery(connection, message);
             case "screenshot" -> screenshots.request(connection, requestId(message), message);
+            case "worldQuery" -> worldQuery.handle(connection, message);
+            case "jobHistory" -> jobHistory(connection, message);
             case "ping" -> {
                 JsonObject pong = new JsonObject();
                 pong.addProperty("type", "pong");
                 server.send(connection, pong);
             }
-            default -> server.send(connection, McpWebSocketServer.error(requestId(message), "unknown message type: " + type));
+            default -> server.send(connection, McpWebSocketServer.error(
+                    requestId(message), "unknown message type: " + type));
         }
     }
 
@@ -122,13 +174,40 @@ public final class MessageRouter {
             result.addProperty("reach", player.blockInteractionRange());
             result.addProperty("singleplayer", mc.hasSingleplayerServer());
             result.addProperty("strategy", StrategyDetector.describe(mc));
+            result.addProperty("minY", mc.level.getMinY());
+            result.addProperty("maxY", mc.level.getMaxY());
+            int windowWidth = mc.getWindow().getWidth();
+            int windowHeight = mc.getWindow().getHeight();
+            result.addProperty("fov", mc.options.fov().get());
+            result.addProperty("windowWidth", windowWidth);
+            result.addProperty("windowHeight", windowHeight);
+            result.addProperty("aspect", windowHeight <= 0 ? 16.0 / 9.0 : (double) windowWidth / windowHeight);
         }
+        result.addProperty("paused", mc.isPaused());
+        result.addProperty("windowActive", mc.isWindowActive());
+        result.addProperty("serverPaused", isServerPaused());
+        result.addProperty("pauseSuppressed", pauseGuard.isSuppressed());
+        result.addProperty("pauseOnLostFocus", pauseGuard.currentPauseOnLostFocus());
         result.addProperty("jobActive", executor.isBusy());
         result.addProperty("jobId", executor.currentJobId());
         result.addProperty("jobDone", executor.currentDone());
         result.addProperty("jobTotal", executor.currentTotal());
         result.addProperty("queuedJobs", executor.queued());
         result.addProperty("undoAvailable", executor.hasUndo());
+        result.addProperty("undoDepth", executor.undoDepth());
+        UndoRecord next = executor.undoNext();
+        if (next == null) {
+            result.add("undoNext", JsonNull.INSTANCE);
+        } else {
+            JsonObject undoNext = new JsonObject();
+            undoNext.addProperty("jobId", next.jobId());
+            undoNext.addProperty("dimension", next.dimension());
+            undoNext.addProperty("entries", next.entries().size());
+            if (next.bounds() != null) {
+                undoNext.add("bbox", next.bounds().toJson());
+            }
+            result.add("undoNext", undoNext);
+        }
         return result;
     }
 
@@ -139,23 +218,49 @@ public final class MessageRouter {
             return;
         }
         PendingJob pending = pendingJobs.computeIfAbsent(jobId, id -> new PendingJob());
-        if (message.has("ops")) {
-            JsonArray ops = message.getAsJsonArray("ops");
-            for (int i = 0; i < ops.size(); i++) {
-                pending.ops.add(ops.get(i).getAsJsonObject());
+        int seq = -1;
+        if (message.has("seq")) {
+            try {
+                seq = message.get("seq").getAsInt();
+            } catch (RuntimeException ignored) {
+                // keep -1
             }
         }
+        if (seq == 0) {
+            pending.reset();
+        }
+        if (message.has("origin") && !message.get("origin").isJsonNull()) {
+            try {
+                JsonArray originArray = message.getAsJsonArray("origin");
+                if (originArray.size() == 3) {
+                    pending.setOriginIfAbsent(new BlockPos(
+                            originArray.get(0).getAsInt(),
+                            originArray.get(1).getAsInt(),
+                            originArray.get(2).getAsInt()));
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warn("ignoring invalid job origin", e);
+            }
+        }
+        if (message.has("ops")) {
+            pending.addOps(message.getAsJsonArray("ops"));
+        }
+        pending.touch();
         boolean last = message.has("last") && message.get("last").getAsBoolean();
         if (!last) {
             return;
         }
+        PendingJob.Snapshot snapshot = pending.snapshotAndClear();
         pendingJobs.remove(jobId);
         String commandRequestId = requestId(message);
-        if (pending.ops.isEmpty()) {
-            server.send(connection, McpWebSocketServer.error(commandRequestId, "empty job"));
+        if (snapshot.ops().isEmpty()) {
+            JsonObject error = McpWebSocketServer.error(commandRequestId, "empty_job", "empty job");
+            error.addProperty("jobId", jobId);
+            server.send(connection, error);
             return;
         }
-        List<JsonObject> rawOps = List.copyOf(pending.ops);
+        List<JsonObject> rawOps = snapshot.ops();
+        BlockPos origin = snapshot.origin();
         mc.execute(() -> {
             List<ResolvedOp> ops = new ArrayList<>(rawOps.size());
             List<String> invalidSamples = new ArrayList<>();
@@ -183,9 +288,13 @@ public final class MessageRouter {
                 }
             }
             if (ops.isEmpty()) {
-                server.send(connection, McpWebSocketServer.error(commandRequestId, "no valid blocks in job"));
+                JsonObject error = McpWebSocketServer.error(commandRequestId, "invalid_job", "no valid blocks in job");
+                error.addProperty("jobId", jobId);
+                server.send(connection, error);
                 return;
             }
+            JobBounds bounds = JobBounds.ofOps(ops);
+            JobSafety safety = JobSafety.inspect(mc, ops, bounds);
             JsonObject queued = new JsonObject();
             queued.addProperty("type", "jobQueued");
             queued.addProperty("jobId", jobId);
@@ -194,8 +303,38 @@ public final class MessageRouter {
             JsonArray samples = new JsonArray();
             invalidSamples.forEach(samples::add);
             queued.add("invalidSamples", samples);
+            addOrigin(queued, origin);
+            addBounds(queued, bounds);
+            addWarnings(queued, safety.warnings());
+            queued.add("safety", safety.toJson());
             server.send(connection, queued);
-            executor.submit(new BuildJob(jobId, ops, false));
+            executor.submit(new BuildJob(jobId, ops, false, origin, bounds, safety, System.currentTimeMillis()));
+        });
+    }
+
+    private void jobHistory(WebSocket connection, JsonObject message) {
+        String requestId = requestId(message);
+        int limit = 20;
+        if (message.has("limit")) {
+            try {
+                limit = Math.max(1, Math.min(100, message.get("limit").getAsInt()));
+            } catch (RuntimeException ignored) {
+                // keep default
+            }
+        }
+        int finalLimit = limit;
+        mc.execute(() -> {
+            JsonObject result = new JsonObject();
+            result.addProperty("type", "jobHistoryResult");
+            if (requestId != null) {
+                result.addProperty("requestId", requestId);
+            }
+            JsonArray entries = new JsonArray();
+            for (RecentJobs.Entry entry : executor.recentJobs().recent(finalLimit)) {
+                entries.add(entry.toJson());
+            }
+            result.add("entries", entries);
+            server.send(connection, result);
         });
     }
 
@@ -222,16 +361,82 @@ public final class MessageRouter {
         }
     }
 
+    private boolean isServerPaused() {
+        return mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
+    }
+
+    private static void addOrigin(JsonObject target, BlockPos origin) {
+        if (origin == null) {
+            target.add("origin", JsonNull.INSTANCE);
+            return;
+        }
+        JsonArray array = new JsonArray();
+        array.add(origin.getX());
+        array.add(origin.getY());
+        array.add(origin.getZ());
+        target.add("origin", array);
+    }
+
+    private static void addBounds(JsonObject target, JobBounds bounds) {
+        if (bounds == null) {
+            target.add("bbox", JsonNull.INSTANCE);
+        } else {
+            target.add("bbox", bounds.toJson());
+        }
+    }
+
+    private static void addBounds(JsonObject target, String key, JobBounds bounds) {
+        if (bounds == null) {
+            target.add(key, JsonNull.INSTANCE);
+        } else {
+            target.add(key, bounds.toJson());
+        }
+    }
+
+    private static void addWarnings(JsonObject target, List<String> warnings) {
+        JsonArray array = new JsonArray();
+        if (warnings != null) {
+            warnings.forEach(array::add);
+        }
+        target.add("warnings", array);
+    }
+
+    private static void addSkipStats(
+            JsonObject target,
+            Map<String, Integer> reasons,
+            List<SkipSample> samples,
+            int unverified) {
+        JsonObject reasonObject = new JsonObject();
+        if (reasons != null) {
+            reasons.entrySet().stream()
+                    .sorted(Map.Entry.comparingByKey())
+                    .forEach(entry -> reasonObject.addProperty(entry.getKey(), entry.getValue()));
+        }
+        target.add("skipReasons", reasonObject);
+        JsonArray sampleArray = new JsonArray();
+        if (samples != null) {
+            samples.forEach(sample -> sampleArray.add(sample.toJson()));
+        }
+        target.add("skippedSamples", sampleArray);
+        target.addProperty("unverified", unverified);
+    }
+
     private final class JobListener implements JobExecutor.Listener {
         @Override
-        public void accepted(BuildJob job, String strategy, int invalidOps) {
-            JsonObject accepted = new JsonObject();
-            accepted.addProperty("type", "jobAccepted");
-            accepted.addProperty("jobId", job.id);
-            accepted.addProperty("strategy", strategy);
-            accepted.addProperty("total", job.ops.size());
-            accepted.addProperty("undo", job.undo);
-            server.broadcast(accepted);
+        public void accepted(JobExecutor.JobAccepted accepted) {
+            JsonObject json = new JsonObject();
+            json.addProperty("type", "jobAccepted");
+            json.addProperty("jobId", accepted.jobId());
+            json.addProperty("strategy", accepted.strategy());
+            json.addProperty("total", accepted.total());
+            json.addProperty("undo", accepted.undo());
+            addOrigin(json, accepted.origin());
+            addBounds(json, accepted.bounds());
+            addWarnings(json, accepted.warnings());
+            if (accepted.safety() != null) {
+                json.add("safety", accepted.safety().toJson());
+            }
+            server.broadcast(json);
         }
 
         @Override
@@ -245,43 +450,124 @@ public final class MessageRouter {
         }
 
         @Override
-        public void completed(String jobId, int placed, int skipped, long millis, boolean undoAvailable, String note) {
+        public void completed(JobExecutor.JobOutcome outcome) {
             JsonObject done = new JsonObject();
             done.addProperty("type", "jobDone");
-            done.addProperty("jobId", jobId);
-            done.addProperty("placed", placed);
-            done.addProperty("skipped", skipped);
-            done.addProperty("millis", millis);
-            done.addProperty("undoAvailable", undoAvailable);
-            if (note != null) {
-                done.addProperty("note", note);
+            done.addProperty("jobId", outcome.jobId());
+            done.addProperty("strategy", outcome.strategy());
+            done.addProperty("total", outcome.total());
+            done.addProperty("placed", outcome.placed());
+            done.addProperty("skipped", outcome.skipped());
+            done.addProperty("millis", outcome.millis());
+            if (outcome.note() != null) {
+                done.addProperty("note", outcome.note());
             }
+            addSkipStats(done, outcome.skipReasons(), outcome.skippedSamples(), outcome.unverified());
+            addWarnings(done, outcome.warnings());
+            done.addProperty("undoAvailable", outcome.undoAvailable());
+            done.addProperty("undoDepth", outcome.undoDepth());
+            addBounds(done, "undoBbox", outcome.undoBbox());
+            addOrigin(done, outcome.origin());
+            addBounds(done, outcome.bounds());
+            done.addProperty("paused", outcome.paused());
+            done.addProperty("pausedDuringJob", outcome.pausedDuringJob());
+            done.addProperty("windowActive", outcome.windowActive());
+            done.addProperty("serverPaused", outcome.serverPaused());
+            done.addProperty("pauseSuppressed", outcome.pauseSuppressed());
+            done.addProperty("viewMayBeStale", outcome.viewMayBeStale());
             server.broadcast(done);
         }
 
         @Override
-        public void failed(String jobId, String message) {
+        public void failed(JobExecutor.JobFailure failure) {
             JsonObject error = new JsonObject();
             error.addProperty("type", "jobError");
-            error.addProperty("jobId", jobId);
-            error.addProperty("message", message);
+            error.addProperty("jobId", failure.jobId());
+            error.addProperty("message", failure.message());
+            error.addProperty("code", failure.code());
+            if (failure.requestId() != null) {
+                error.addProperty("requestId", failure.requestId());
+            }
+            addOrigin(error, failure.origin());
+            addBounds(error, failure.bounds());
+            error.addProperty("placed", failure.placed());
+            error.addProperty("skipped", failure.skipped());
+            addSkipStats(error, failure.skipReasons(), failure.skippedSamples(), failure.unverified());
+            addWarnings(error, failure.warnings());
+            error.addProperty("undoAvailable", failure.undoAvailable());
+            error.addProperty("undoDepth", failure.undoDepth());
             server.broadcast(error);
         }
 
         @Override
-        public void undoCompleted(int restored, int skipped, String note) {
+        public void undoCompleted(JobExecutor.UndoOutcome outcome) {
             JsonObject done = new JsonObject();
             done.addProperty("type", "undoDone");
-            done.addProperty("restored", restored);
-            done.addProperty("skipped", skipped);
-            if (note != null) {
-                done.addProperty("note", note);
+            if (outcome.undoneJobId() != null) {
+                done.addProperty("jobId", outcome.undoneJobId());
             }
+            if (outcome.requestId() != null) {
+                done.addProperty("requestId", outcome.requestId());
+            }
+            done.addProperty("restored", outcome.restored());
+            done.addProperty("skipped", outcome.skipped());
+            if (outcome.note() != null) {
+                done.addProperty("note", outcome.note());
+            }
+            addSkipStats(done, outcome.skipReasons(), outcome.skippedSamples(), outcome.unverified());
+            addBounds(done, outcome.bbox());
+            done.addProperty("undoDepth", outcome.undoDepth());
+            addBounds(done, "undoBbox", outcome.undoBbox());
+            done.addProperty("partial", outcome.partial());
+            done.addProperty("popped", outcome.popped());
+            done.addProperty("paused", outcome.paused());
+            done.addProperty("windowActive", outcome.windowActive());
+            done.addProperty("serverPaused", outcome.serverPaused());
+            done.addProperty("pauseSuppressed", outcome.pauseSuppressed());
             server.broadcast(done);
         }
     }
 
     private static final class PendingJob {
-        final List<JsonObject> ops = new ArrayList<>();
+        record Snapshot(List<JsonObject> ops, BlockPos origin) {
+        }
+
+        private final List<JsonObject> ops = new ArrayList<>();
+        private BlockPos origin;
+        private long lastSeen = System.currentTimeMillis();
+
+        synchronized void reset() {
+            ops.clear();
+            origin = null;
+            lastSeen = System.currentTimeMillis();
+        }
+
+        synchronized void addOps(JsonArray array) {
+            for (int i = 0; i < array.size(); i++) {
+                ops.add(array.get(i).getAsJsonObject());
+            }
+            lastSeen = System.currentTimeMillis();
+        }
+
+        synchronized void setOriginIfAbsent(BlockPos pos) {
+            if (origin == null) {
+                origin = pos;
+            }
+        }
+
+        synchronized void touch() {
+            lastSeen = System.currentTimeMillis();
+        }
+
+        synchronized boolean isStale(long cutoff) {
+            return lastSeen < cutoff;
+        }
+
+        synchronized Snapshot snapshotAndClear() {
+            Snapshot snapshot = new Snapshot(List.copyOf(ops), origin);
+            ops.clear();
+            origin = null;
+            return snapshot;
+        }
     }
 }

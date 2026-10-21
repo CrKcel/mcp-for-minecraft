@@ -2,13 +2,27 @@ import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { labDistance, parseHex } from "./color.js";
+import { dryRunWarnings, playerOverlap, reachEstimate, summarizeOps } from "./diagnostics.js";
+import { computeFraming, type FramingResult, type ViewDirection } from "./framing.js";
 import type { ModClient } from "./modClient.js";
 import { runBuildScript } from "./sandbox.js";
-import type { Palette, PaletteEntry, PlayerState } from "./types.js";
+import type {
+  BlockQueryResult,
+  Bounds,
+  HeightmapQueryResult,
+  Palette,
+  PaletteEntry,
+  PlayerState,
+} from "./types.js";
 
 const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), palette, player, console.
 
-Coordinates are absolute block integers. Start from b.origin() (player's block position) or b.at(x, y, z).
+Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
+player's block position at script start when no anchor is given. player.block is always the player's
+real block position. World queries (get_heightmap / query_blocks) are separate tools; the sandbox is
+synchronous and cannot read the world. Query first, then pass an explicit anchor for reproducible,
+ground-aligned builds.
+
 Vectors: b.at(x,y,z), .add(dx,dy,dz), .above(n), .below(n), .north/.south/.east/.west(n).
 
 Builder:
@@ -19,11 +33,14 @@ Builder:
   b.line(from, to, block)                            3D line
   b.sphere(center, radius, block) or b.sphere({center, radius, block, hollow:true})
   b.cylinder({base, radius, height, block, axis:"y", hollow:false})
-  b.replace(from, to, match, block)                  recolour already-recorded blocks in a region; match = block string, "prefix:*", array, or true
+  b.cone({base, height, radius, topRadius?, block, hollow?})  vertical cone/frustum
+  b.replaceRecorded(from, to, match, block)          recolour already-recorded blocks only; match = block id, "prefix:*", array, or true
   b.clear(from, to)                                  fill with air
   b.count(); b.log("...")
 
 Blocks: "oak_planks" or "minecraft:oak_planks"; properties allowed: "oak_stairs[facing=north,half=bottom]".
+Unknown base block ids throw immediately. Property values are validated by the game when the job is submitted
+(invalid entries appear in invalidSamples); dry-run cannot validate properties.
 
 Palette (nearest colour uses CIELAB):
   palette.nearest("#c8b28a", {category:"planks"}) -> block id
@@ -33,13 +50,13 @@ Palette (nearest colour uses CIELAB):
 player: {x,y,z,eyeY,yaw,pitch,dimension,creative,opLevel,strategy,reach,block:{x,y,z}}
 strategy: "direct" (singleplayer), "command" (op /fill), "emulated" (creative placement, only within reach).
 
-Example:
+Example (anchor [x, groundY, z] is passed to run_build_script):
   const o = b.origin();
   const wall = palette.nearest("#d8c8a8", {category:"planks"});
   b.box(o, o.add(11, 0, 11), "stone_bricks");
   b.walls(o.add(2,1,2), o.add(9,4,9), wall);
   b.clear(o.add(3,1,3), o.add(8,3,8));
-  b.sphere(o.add(6,7,6), 2, "glass");`;
+  b.cone({base:o.add(6,0,6), height:8, radius:3, topRadius:0, block:"glass", hollow:true});`;
 
 const textResult = (value: unknown): CallToolResult => ({
   content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
@@ -60,6 +77,18 @@ function requireWorld(player: PlayerState): string | null {
   return null;
 }
 
+function requireInWorld(player: PlayerState): string | null {
+  if (!player.inWorld) {
+    return "Not in a world. Join a world first.";
+  }
+  return null;
+}
+
+async function ensureUsable(mod: ModClient): Promise<string | null> {
+  await mod.ensureConnected();
+  return mod.compatibilityError;
+}
+
 function filterPalette(palette: Palette, category?: string, tag?: string): PaletteEntry[] {
   const normalizedTag = tag && !tag.includes(":") ? `minecraft:${tag}` : tag;
   return palette.blocks.filter(
@@ -76,6 +105,27 @@ function categorySummary(palette: Palette): Array<{ name: string; count: number 
     .map(([name, count]) => ({ name, count }))
     .sort((a, b) => b.count - a.count);
 }
+
+function boundsFromCorners(a: [number, number, number], b: [number, number, number]): Bounds {
+  return {
+    minX: Math.min(a[0], b[0]),
+    minY: Math.min(a[1], b[1]),
+    minZ: Math.min(a[2], b[2]),
+    maxX: Math.max(a[0], b[0]),
+    maxY: Math.max(a[1], b[1]),
+    maxZ: Math.max(a[2], b[2]),
+  };
+}
+
+const SKIP_HINTS: Record<string, string> = {
+  out_of_reach: "Blocks were out of emulated reach; move closer or split the build.",
+  no_support: "Blocks had no supporting neighbour; build bottom-up or use direct placement.",
+  no_item_form: "Some blocks have no item form and cannot be placed in emulated mode.",
+  out_of_world: "Some blocks were outside the world height range.",
+  noop: "Some blocks were already in the target state.",
+  rejected: "Some placements were rejected by the game (collision, protection, or invalid state).",
+  not_in_world: "Placement is not available in the current world/state.",
+};
 
 interface ToolDefinition {
   name: string;
@@ -110,22 +160,44 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       description:
         "Build in Minecraft by writing JavaScript. The script records blocks with the b builder and the game places them " +
         "(directly in singleplayer, /fill when opped, emulated creative placement otherwise). " +
-        "Blocks outside the player's reach are skipped in emulated mode. Use capture_view afterwards to verify visually.\n\n" +
+        "Blocks outside the player's reach are skipped in emulated mode. Use query_blocks for authoritative verification " +
+        "and capture_view for visuals.\n\n" +
         SCRIPTING_GUIDE,
       inputSchema: {
         script: z.string().describe("JavaScript source using b, palette and player"),
-        dryRun: z.boolean().optional().describe("Only execute the script and return statistics, do not place blocks"),
+        anchor: z
+          .tuple([z.number().int(), z.number().int(), z.number().int()])
+          .optional()
+          .describe(
+            "Deterministic origin for b.origin() and b.at() with no arguments. Defaults to the player's block position at script start.",
+          ),
+        dryRun: z
+          .boolean()
+          .optional()
+          .describe("Only execute the script and return statistics, do not place blocks (works without creative/op)"),
         scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 5)"),
         jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 120)"),
         maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
       },
       async handler(args) {
         try {
-          await mod.ensureConnected();
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           const player = await mod.getPlayerState();
-          const worldError = requireWorld(player);
+          const worldError = args.dryRun ? requireInWorld(player) : requireWorld(player);
           if (worldError) {
             return errorResult(worldError);
+          }
+          if (args.anchor) {
+            const minY = player.minY ?? -64;
+            const maxY = player.maxY ?? 319;
+            if (args.anchor[1] < minY || args.anchor[1] > maxY) {
+              return errorResult(
+                `anchor Y ${args.anchor[1]} is outside the world height range ${minY}..${maxY}.`,
+              );
+            }
           }
           const palette = await mod.getPalette();
           let result;
@@ -133,37 +205,283 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             result = runBuildScript(args.script, {
               player,
               palette,
+              anchor: args.anchor,
               timeoutMs: (args.scriptTimeoutSeconds ?? 5) * 1000,
               maxOps: args.maxOps ?? 500_000,
             });
           } catch (error) {
             return errorResult(`Script failed: ${(error as Error).message}`);
           }
-          if (result.ops.length === 0) {
-            return textResult({ message: "The script produced no blocks.", logs: result.logs });
-          }
-          if (args.dryRun) {
+
+          const summary = summarizeOps(result.ops, result.stats.duplicateWrites);
+          const overlap = playerOverlap(result.bbox, player, result.ops);
+          const reach = reachEstimate(result.ops, player);
+          const warnings = dryRunWarnings(summary, overlap, reach, player.strategy);
+
+          if (result.error) {
             return textResult({
-              dryRun: true,
-              blocks: result.ops.length,
-              strategy: player.strategy,
-              sample: result.ops.slice(0, 10),
+              dryRun: Boolean(args.dryRun),
+              error: result.error,
+              blocks: summary.blocks,
+              nonAir: summary.nonAir,
+              air: summary.air,
+              counts: summary.counts,
+              distinct: summary.distinct,
+              duplicateWrites: summary.duplicateWrites,
+              origin: result.origin,
+              anchorApplied: result.anchorApplied,
+              bbox: result.bbox,
+              playerBlock: result.playerBlock,
+              playerOverlap: overlap,
+              emulatedReach: reach,
+              warnings: [...warnings, "The script threw; no blocks were placed."],
+              logs: result.logs,
+              hint: "Fix the script error and retry.",
+            });
+          }
+          if (result.ops.length === 0) {
+            return textResult({
+              message: "The script produced no blocks.",
+              origin: result.origin,
+              anchorApplied: result.anchorApplied,
+              bbox: result.bbox,
+              playerBlock: result.playerBlock,
+              stats: result.stats,
               logs: result.logs,
             });
           }
-          const job = await mod.runJob(result.ops, (args.jobTimeoutSeconds ?? 120) * 1000);
+          if (args.dryRun) {
+            const response: Record<string, unknown> = {
+              dryRun: true,
+              blocks: summary.blocks,
+              nonAir: summary.nonAir,
+              air: summary.air,
+              counts: summary.counts,
+              distinct: summary.distinct,
+              duplicateWrites: summary.duplicateWrites,
+              maxOps: result.stats.maxOps,
+              opsUsed: result.stats.ops,
+              opsHeadroom: result.stats.maxOps - result.stats.ops,
+              strategy: player.strategy,
+              origin: result.origin,
+              anchorApplied: result.anchorApplied,
+              bbox: result.bbox,
+              playerBlock: result.playerBlock,
+              playerOverlap: overlap,
+              emulatedReach: reach,
+              warnings,
+              sample: result.ops.slice(0, 10),
+              logs: result.logs,
+            };
+            const hints: string[] = [];
+            if (!result.anchorApplied) {
+              hints.push(
+                "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
+                  "Pass anchor for reproducible builds.",
+              );
+            }
+            hints.push(
+              "Dry-run checks block ids only. Property validity is confirmed by the game on submission; " +
+                "use query_blocks first to inspect existing blocks.",
+            );
+            if (hints.length > 0) {
+              response.hint = hints.join(" ");
+            }
+            return textResult(response);
+          }
+
+          const job = await mod.runJob(result.ops, (args.jobTimeoutSeconds ?? 120) * 1000, {
+            origin: result.origin,
+            bbox: result.bbox,
+          });
+          const mergedWarnings = [...new Set([...warnings, ...(job.warnings ?? [])])];
           const response: Record<string, unknown> = {
             ...job,
             requestedBlocks: result.ops.length,
+            origin: job.origin ?? result.origin,
+            anchorApplied: result.anchorApplied,
+            bbox: job.bbox ?? result.bbox,
+            playerBlock: result.playerBlock,
+            warnings: mergedWarnings,
             logs: result.logs,
           };
+          const hints: string[] = [];
           if (job.status === "running") {
-            response.hint = "Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.";
-          } else if (job.strategy === "emulated" && (job.skipped ?? 0) > 0) {
-            response.hint =
-              "Emulated placement is limited to the player's reach; skipped blocks were too far away. " +
-              "Move closer, or build in sections.";
+            hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
           }
+          for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
+            const explanation = SKIP_HINTS[reason];
+            if (explanation && count > 0) {
+              hints.push(`${count} × ${reason}: ${explanation}`);
+            }
+          }
+          if ((job.unverified ?? 0) > 0) {
+            hints.push(
+              `${job.unverified} blocks were sent via commands and cannot be verified per-block; use query_blocks to confirm.`,
+            );
+          }
+          if ((job.invalid ?? 0) > 0) {
+            const samples = job.invalidSamples?.length ? ` (e.g. ${job.invalidSamples.join(", ")})` : "";
+            hints.push(`${job.invalid} invalid block entries were dropped${samples}.`);
+          }
+          if (job.strategy === "emulated" && args.anchor) {
+            const distance = Math.hypot(
+              args.anchor[0] - (player.x ?? 0),
+              args.anchor[1] - (player.y ?? 0),
+              args.anchor[2] - (player.z ?? 0),
+            );
+            if (distance > (player.reach ?? 4.5) + 1) {
+              hints.push(
+                `The anchor is ${distance.toFixed(1)} blocks from the player, beyond the emulated reach of ${player.reach ?? 4.5}. ` +
+                  "Move closer or use direct/command placement.",
+              );
+            }
+          }
+          if (job.viewMayBeStale) {
+            hints.push(
+              "Placement finished while the game was paused or unfocused and focus-loss pause suppression did not apply. " +
+                "Verify with query_blocks or focus the game window before capture_view.",
+            );
+          }
+          if (!result.anchorApplied) {
+            hints.push(
+              "No anchor was provided; b.origin() was the player position snapshot at script start. " +
+                "Pass anchor for reproducible builds.",
+            );
+          }
+          if (mergedWarnings.length > 0) {
+            hints.push(...mergedWarnings);
+          }
+          if (hints.length > 0) {
+            response.hint = hints.join(" ");
+          }
+          return textResult(response);
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
+
+    defineTool({
+      name: "get_job_history",
+      title: "Get job history",
+      description:
+        "Returns recent build and undo jobs (newest first) with status, origin, bbox, placed/skipped counts, " +
+        "skip-reason breakdown, warnings and undo depth. Kept in memory (up to 50 entries), cleared when leaving the world.",
+      inputSchema: {
+        limit: z.number().int().min(1).max(100).optional().describe("Maximum entries (default 20)"),
+      },
+      async handler(args) {
+        try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
+          const player = await mod.getPlayerState();
+          const worldError = requireInWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          return textResult(await mod.getJobHistory(args.limit ?? 20));
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
+
+    defineTool({
+      name: "query_blocks",
+      title: "Query blocks",
+      description:
+        "Read block states from an inclusive cuboid region. In singleplayer the integrated server is read (authoritative), " +
+        "so results stay correct even when the client view is paused or stale. Air is skipped by default. " +
+        "Returns matched/returned/truncated counts, per-block-id counts, and a list of hits capped by limit. " +
+        "Volumes above 1,000,000 blocks are rejected; unloaded chunks are reported and skipped.",
+      inputSchema: {
+        from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
+        to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Opposite corner [x,y,z]"),
+        filter: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe('Block id or prefix pattern ending in "*", e.g. "minecraft:oak_*"'),
+        skipAir: z.boolean().optional().describe("Skip air blocks (default true)"),
+        limit: z.number().int().min(1).max(10000).optional().describe("Maximum hits to return (default 1000)"),
+        summary: z.boolean().optional().describe("Include per-block-id counts (top 100)"),
+      },
+      async handler(args) {
+        try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
+          const player = await mod.getPlayerState();
+          const worldError = requireInWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          const result = (await mod.worldQuery({ kind: "blocks", ...args })) as BlockQueryResult;
+          const hints: string[] = [];
+          if (result.truncated) {
+            hints.push(
+              `Only ${result.returned} of ${result.matched} matches were returned; narrow the region or add filters.`,
+            );
+          }
+          if (result.unloadedChunks > 0) {
+            hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped.`);
+          }
+          if (result.jobActive) {
+            hints.push("A build job is running; the result may include a partial build.");
+          }
+          if (result.source === "client") {
+            hints.push("Read from the client world because the integrated server was unavailable.");
+          }
+          const response = hints.length > 0 ? { ...result, hint: hints.join(" ") } : result;
+          return textResult(response);
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
+
+    defineTool({
+      name: "get_heightmap",
+      title: "Get heightmap",
+      description:
+        "Read the topmost solid block Y for every column in an inclusive X/Z rectangle. " +
+        "In singleplayer the integrated server is read (authoritative). ys is the top block Y " +
+        "(place ground-level structures at ys + 1); unloaded columns are null. Areas above 16,384 columns are rejected.",
+      inputSchema: {
+        from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
+        to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+        heightmap: z
+          .enum(["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"])
+          .optional()
+          .describe("Heightmap type (default WORLD_SURFACE)"),
+        includeTopBlock: z.boolean().optional().describe("Include the top block id per column (default true)"),
+      },
+      async handler(args) {
+        try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
+          const player = await mod.getPlayerState();
+          const worldError = requireInWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          const result = (await mod.worldQuery({ kind: "heightmap", ...args })) as HeightmapQueryResult;
+          const hints: string[] = [];
+          if (result.unloadedChunks > 0) {
+            hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped; those columns are null.`);
+          }
+          if (result.jobActive) {
+            hints.push("A build job is running; the result may include a partial build.");
+          }
+          if (result.source === "client") {
+            hints.push("Read from the client world because the integrated server was unavailable.");
+          }
+          const response = hints.length > 0 ? { ...result, hint: hints.join(" ") } : result;
           return textResult(response);
         } catch (error) {
           return errorResult((error as Error).message);
@@ -184,10 +502,15 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       },
       async handler(args) {
         try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           const palette = await mod.getPalette();
           const filtered = filterPalette(palette, args.category, args.tag).sort((a, b) => a.id.localeCompare(b.id));
           return textResult({
             totalBlocks: palette.blocks.length,
+            totalRegistryBlocks: palette.allBlocks.length,
             matched: filtered.length,
             categories: categorySummary(palette),
             blocks: filtered.slice(0, args.limit ?? 100),
@@ -210,6 +533,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       },
       async handler(args) {
         try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           const target = parseHex(args.hex);
           const palette = await mod.getPalette();
           const scored = filterPalette(palette, args.category, args.tag)
@@ -232,10 +559,16 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "get_player_state",
       title: "Get player state",
-      description: "Position, dimension, view angles, game mode, permission level and the active placement strategy.",
+      description:
+        "Position, dimension, view angles, game mode, permission level, pause/focus state, FOV/aspect, " +
+        "active placement strategy, job progress and undo depth.",
       inputSchema: {},
       async handler() {
         try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           return textResult(await mod.getPlayerState());
         } catch (error) {
           return errorResult((error as Error).message);
@@ -249,44 +582,134 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       description:
         "Takes a screenshot through a detached freecam (the player's position and view are NOT changed). " +
         "Defaults to the player's eye position and view. Provide lookAt to aim at a point, or pos+yaw/pitch explicitly. " +
-        "Use this to visually verify a build.",
+        "Provide bbox plus view to auto-frame a build (view: south/north/east/west/top/iso, padding). " +
+        "Images are downscaled to maxWidth (default 1280; 0 = native) and the result reports FOV, camera safety " +
+        "and whether the game was paused or stale. Use query_blocks for authoritative verification.",
       inputSchema: {
         pos: z.tuple([z.number(), z.number(), z.number()]).optional().describe("Camera position [x,y,z]"),
         lookAt: z.tuple([z.number(), z.number(), z.number()]).optional().describe("Point to look at [x,y,z]"),
+        bbox: z
+          .tuple([
+            z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+            z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+          ])
+          .optional()
+          .describe("Build bounds as two opposite corners [[x,y,z],[x,y,z]] for auto-framing"),
+        view: z.enum(["south", "north", "east", "west", "top", "iso"]).optional().describe("View direction for bbox framing"),
+        padding: z.number().min(1).max(3).optional().describe("Framing distance multiplier (default 1.15)"),
+        fov: z.number().int().min(30).max(110).optional().describe("Temporary vertical FOV for the capture"),
+        maxWidth: z.number().int().min(0).max(8192).optional().describe("Downscale output to this width (default 1280; 0 = native)"),
+        settleTicks: z.number().int().min(1).max(20).optional().describe("Ticks to wait before capturing (default 4, or 8 when paused)"),
         yaw: z.number().optional().describe("Camera yaw in degrees (0 = +Z, 90 = -X)"),
         pitch: z.number().optional().describe("Camera pitch in degrees"),
       },
       async handler(args) {
         try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           const player = await mod.getPlayerState();
           if (!player.inWorld) {
             return errorResult("Not in a world.");
           }
-          const eye: [number, number, number] = args.pos ?? [player.x ?? 0, player.eyeY ?? (player.y ?? 0) + 1.6, player.z ?? 0];
-          let yaw = args.yaw ?? player.yaw ?? 0;
-          let pitch = args.pitch ?? player.pitch ?? 0;
-          if (args.lookAt) {
-            const dx = args.lookAt[0] - eye[0];
-            const dy = args.lookAt[1] - eye[1];
-            const dz = args.lookAt[2] - eye[2];
-            const horizontal = Math.sqrt(dx * dx + dz * dz);
-            yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
-            pitch = (-Math.atan2(dy, horizontal) * 180) / Math.PI;
+          const explicitCamera =
+            args.pos !== undefined ||
+            args.lookAt !== undefined ||
+            args.yaw !== undefined ||
+            args.pitch !== undefined;
+          if (args.bbox && explicitCamera) {
+            return errorResult("Use bbox alone, or pos/lookAt/yaw/pitch, not both.");
           }
-          const shot = await mod.screenshot({ pos: eye, yaw, pitch });
+          if (args.view && !args.bbox) {
+            return errorResult("view requires bbox.");
+          }
+
+          const fov = args.fov ?? player.fov ?? 70;
+          const aspect = player.aspect ?? 16 / 9;
+          let framing: FramingResult | undefined;
+          let eye: [number, number, number];
+          let yaw: number;
+          let pitch: number;
+
+          if (args.bbox) {
+            const bounds = boundsFromCorners(args.bbox[0], args.bbox[1]);
+            framing = computeFraming(
+              bounds,
+              (args.view ?? "iso") as ViewDirection,
+              args.padding ?? 1.15,
+              fov,
+              aspect,
+            );
+            eye = framing.pos;
+            yaw = framing.yaw;
+            pitch = framing.pitch;
+          } else {
+            eye = args.pos ?? [player.x ?? 0, player.eyeY ?? (player.y ?? 0) + 1.6, player.z ?? 0];
+            yaw = args.yaw ?? player.yaw ?? 0;
+            pitch = args.pitch ?? player.pitch ?? 0;
+            if (args.lookAt) {
+              const dx = args.lookAt[0] - eye[0];
+              const dy = args.lookAt[1] - eye[1];
+              const dz = args.lookAt[2] - eye[2];
+              const horizontal = Math.sqrt(dx * dx + dz * dz);
+              yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+              pitch = (-Math.atan2(dy, horizontal) * 180) / Math.PI;
+            }
+          }
+
+          const shot = await mod.screenshot({
+            pos: eye,
+            yaw,
+            pitch,
+            fov: args.fov,
+            maxWidth: args.maxWidth ?? 1280,
+            settleTicks: args.settleTicks,
+          });
+          const meta: Record<string, unknown> = {
+            width: shot.width,
+            height: shot.height,
+            originalWidth: shot.originalWidth,
+            originalHeight: shot.originalHeight,
+            scale: shot.scale,
+            position: eye.map((value) => Number(value.toFixed(2))),
+            yaw: Number(yaw.toFixed(2)),
+            pitch: Number(pitch.toFixed(2)),
+            fov: shot.fov,
+            maxWidth: shot.maxWidth,
+            wasPaused: shot.wasPaused,
+            windowActive: shot.windowActive,
+            serverPaused: shot.serverPaused,
+            pauseSuppressed: shot.pauseSuppressed,
+            settleTicks: shot.settleTicks,
+            repaused: shot.repaused,
+            stalePossible: shot.stalePossible,
+            camera: shot.camera,
+            cameraWarnings: shot.cameraWarnings,
+            warning: shot.warning ?? null,
+          };
+          if (framing) {
+            meta.framing = framing;
+          }
+          const hints: string[] = [];
+          if (shot.stalePossible) {
+            hints.push(
+              "The view may lag behind recent block changes. Verify with query_blocks or focus the game window and retry.",
+            );
+          }
+          if (shot.cameraWarnings.length > 0) {
+            hints.push(...shot.cameraWarnings);
+          }
+          if (framing && framing.distance > 256) {
+            hints.push("The fitted camera is far from the build; chunks may not be loaded around it.");
+          }
+          if (hints.length > 0) {
+            meta.hint = hints.join(" ");
+          }
           return {
             content: [
               { type: "image" as const, data: shot.pngBase64, mimeType: "image/png" },
-              {
-                type: "text" as const,
-                text: JSON.stringify({
-                  width: shot.width,
-                  height: shot.height,
-                  position: eye.map((value) => Number(value.toFixed(2))),
-                  yaw: Number(yaw.toFixed(2)),
-                  pitch: Number(pitch.toFixed(2)),
-                }),
-              },
+              { type: "text" as const, text: JSON.stringify(meta) },
             ],
           };
         } catch (error) {
@@ -299,12 +722,26 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       name: "undo_last_job",
       title: "Undo last build",
       description:
-        "Restores the block states captured before the most recent build job (best effort on servers; reach-limited in emulated mode).",
+        "Undo the most recent build. Each call pops one entry from the undo history (up to 10 jobs) and returns the " +
+        "undone job id, its bounding box, skip reasons, and the remaining depth. Refused while a job is running, when " +
+        "nothing is undoable, or when the recorded dimension differs from the current dimension. Best effort on servers " +
+        "and reach-limited in emulated mode.",
       inputSchema: {},
       async handler() {
         try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           const result = await mod.undo(180000);
-          return textResult(result);
+          const response: Record<string, unknown> = { ...result };
+          if (result.partial) {
+            response.hint =
+              "Some restores were skipped or the undo was cancelled; the record is retained. Retry undo_last_job or inspect get_job_history.";
+          } else if (Object.keys(result.skipReasons ?? {}).length > 0) {
+            response.hint = "No-op restores are counted as skipped and do not indicate a failure.";
+          }
+          return textResult(response);
         } catch (error) {
           return errorResult((error as Error).message);
         }
@@ -320,6 +757,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       },
       async handler(args) {
         try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
           const ok = await mod.cancel(args.jobId);
           return textResult({ cancelled: ok });
         } catch (error) {
@@ -384,7 +825,13 @@ export function registerStatusTool(
       try {
         await mod.ensureConnected();
         status.connected = true;
+        status.protocol = mod.protocol;
         status.bridge = mod.info;
+        status.lastError = mod.error;
+        status.reconnect = mod.reconnectInfo;
+        if (mod.compatibilityError) {
+          status.protocolError = mod.compatibilityError;
+        }
         const player = await mod.getPlayerState();
         status.player = player;
         status.inWorld = player.inWorld;
@@ -396,14 +843,41 @@ export function registerStatusTool(
         }
         enableWorldTools();
         status.toolsEnabled = true;
+        const warnings: string[] = [];
         if (!player.creative && (player.opLevel ?? 0) < 2) {
-          status.warning = "Building requires creative mode or op level 2.";
+          warnings.push("Building requires creative mode or op level 2.");
+        }
+        if (player.paused || player.serverPaused) {
+          warnings.push(
+            "Singleplayer is paused. Build jobs and screenshots temporarily resume the integrated server; " +
+              "world reads are server-authoritative.",
+          );
+        } else if (player.windowActive === false) {
+          warnings.push(
+            "The game window is not focused. MCP work keeps the server running, but rendering may be throttled.",
+          );
+        }
+        if (player.pauseSuppressed) {
+          warnings.push(
+            "Focus-loss pause is temporarily suppressed while MCP work is active; it will be restored automatically.",
+          );
+        }
+        if (mod.compatibilityError) {
+          warnings.push(mod.compatibilityError);
+        }
+        if (mod.error) {
+          warnings.push(`Last bridge error: ${mod.error}`);
+        }
+        if (warnings.length > 0) {
+          status.warning = warnings.join(" ");
         }
         status.tools = describeWorldTools(mod);
         status.hint = "The tools listed above are now enabled.";
         return textResult(status);
       } catch (error) {
         status.error = (error as Error).message;
+        status.lastError = mod.error;
+        status.reconnect = mod.reconnectInfo;
         status.hint = OFFLINE_HINT;
         return textResult(status);
       }

@@ -9,9 +9,12 @@ export const DSL_BOOTSTRAP = String.raw`
 
   var MAX_OPS = globalThis.__maxOps;
   var paletteEntries = globalThis.__palette.blocks;
+  var allBlockIds = globalThis.__palette.allBlocks || [];
   var playerData = globalThis.__player;
+  var anchorData = globalThis.__anchor;
   var logs = [];
   var ops = new Map();
+  var duplicateWrites = 0;
 
   function num(value, label) {
     var v = Number(value);
@@ -47,11 +50,13 @@ export const DSL_BOOTSTRAP = String.raw`
     return new Vec(a, b, c);
   }
 
-  var origin = new Vec(Math.floor(playerData.x), Math.floor(playerData.y), Math.floor(playerData.z));
+  var origin = anchorData
+    ? new Vec(anchorData[0], anchorData[1], anchorData[2])
+    : new Vec(Math.floor(playerData.x), Math.floor(playerData.y), Math.floor(playerData.z));
 
   var known = Object.create(null);
-  var warned = Object.create(null);
-  for (var ki = 0; ki < paletteEntries.length; ki++) known[paletteEntries[ki].id] = true;
+  for (var ki = 0; ki < allBlockIds.length; ki++) known[allBlockIds[ki]] = true;
+  for (var kj = 0; kj < paletteEntries.length; kj++) known[paletteEntries[kj].id] = true;
   known['minecraft:air'] = true;
 
   function blockSpec(value) {
@@ -60,9 +65,8 @@ export const DSL_BOOTSTRAP = String.raw`
     if (s.charAt(0) === '#') throw new Error('tags cannot be placed directly, use a concrete block id');
     if (s.indexOf(':') < 0) s = 'minecraft:' + s;
     var base = s.split('[')[0];
-    if (!known[base] && !warned[base]) {
-      warned[base] = true;
-      logs.push('warning: block not present in palette: ' + base);
+    if (!known[base]) {
+      throw new Error("unknown block id '" + base + "' (not in the block registry; use get_palette / palette.list(); tags are not allowed)");
     }
     return s;
   }
@@ -72,6 +76,7 @@ export const DSL_BOOTSTRAP = String.raw`
     if (!ops.has(key) && ops.size >= MAX_OPS) {
       throw new Error('operation limit exceeded (' + MAX_OPS + ' blocks); split the build into smaller jobs');
     }
+    if (ops.has(key)) duplicateWrites++;
     ops.set(key, { x: v.x, y: v.y, z: v.z, block: spec });
   }
 
@@ -197,14 +202,46 @@ export const DSL_BOOTSTRAP = String.raw`
     return b;
   }
 
-  function replace(from, to, match, block) {
+  function normalizePattern(pattern) {
+    var p = String(pattern).trim();
+    if (p.indexOf(':') < 0) p = 'minecraft:' + p;
+    return p;
+  }
+
+  function baseOf(spec) {
+    var bracket = spec.indexOf('[');
+    return bracket >= 0 ? spec.slice(0, bracket) : spec;
+  }
+
+  function propertyKey(spec) {
+    var bracket = spec.indexOf('[');
+    if (bracket < 0) return '';
+    var body = spec.slice(bracket + 1, spec.length - 1);
+    if (!body) return '';
+    return body.split(',').map(function (part) { return part.trim(); })
+      .filter(function (part) { return part.length > 0; })
+      .sort().join(',');
+  }
+
+  function matchesRecorded(block, pattern) {
+    var p = normalizePattern(pattern);
+    if (p.slice(-1) === '*') {
+      return block.indexOf(p.slice(0, -1)) === 0;
+    }
+    if (p.indexOf('[') >= 0) {
+      return baseOf(block) === baseOf(p) && propertyKey(block) === propertyKey(p);
+    }
+    return baseOf(block) === p;
+  }
+
+  function replaceRecorded(from, to, match, block) {
     var r = region(from, to);
     var spec = blockSpec(block);
     var patterns = null;
     if (match !== true && match !== null && match !== undefined) {
       var list = Array.isArray(match) ? match : [match];
       patterns = [];
-      for (var i = 0; i < list.length; i++) patterns.push(blockSpec(list[i]));
+      for (var i = 0; i < list.length; i++) patterns.push(list[i]);
     }
     var changed = 0;
     ops.forEach(function (op) {
@@ -212,13 +249,7 @@ export const DSL_BOOTSTRAP = String.raw`
       if (patterns) {
         var ok = false;
         for (var p = 0; p < patterns.length; p++) {
-          var pattern = patterns[p];
-          if (pattern.slice(-1) === '*') {
-            if (op.block.indexOf(pattern.slice(0, -1)) === 0) { ok = true; break; }
-          } else if (pattern === op.block) {
-            ok = true;
-            break;
-          }
+          if (matchesRecorded(op.block, patterns[p])) { ok = true; break; }
         }
         if (!ok) return;
       }
@@ -226,6 +257,41 @@ export const DSL_BOOTSTRAP = String.raw`
       changed++;
     });
     return changed;
+  }
+
+  function cone(arg) {
+    if (!arg || typeof arg !== 'object') {
+      throw new Error('cone expects {base, height, radius, topRadius?, block, hollow?}');
+    }
+    if (arg.base === undefined) throw new Error('cone base is required');
+    var base = toVec(arg.base);
+    var height = Math.floor(Number(arg.height));
+    var radius = Number(arg.radius);
+    var topRadius = arg.topRadius === undefined ? 0 : Number(arg.topRadius);
+    if (!isFinite(height) || height < 1) throw new Error('cone height must be an integer >= 1');
+    if (!isFinite(radius) || radius < 0) throw new Error('cone radius must be >= 0');
+    if (!isFinite(topRadius) || topRadius < 0) throw new Error('cone topRadius must be >= 0');
+    var spec = blockSpec(arg.block);
+    var hollow = !!arg.hollow;
+    for (var h = 0; h < height; h++) {
+      var t = height === 1 ? 0 : h / (height - 1);
+      var r = radius + (topRadius - radius) * t;
+      var y = base.y + h;
+      if (r < 0.5) {
+        put(new Vec(base.x, y, base.z), spec);
+        continue;
+      }
+      var R = Math.ceil(r);
+      for (var u = -R; u <= R; u++) {
+        for (var v = -R; v <= R; v++) {
+          var d2 = u * u + v * v;
+          if (d2 > r * r) continue;
+          if (hollow && r >= 1 && d2 < (r - 1) * (r - 1)) continue;
+          put(new Vec(base.x + u, y, base.z + v), spec);
+        }
+      }
+    }
+    return b;
   }
 
   function unpack(arg, b, c) {
@@ -271,8 +337,12 @@ export const DSL_BOOTSTRAP = String.raw`
     cylinder: function (arg) {
       return cylinder(arg);
     },
-    replace: function (a, c, d, e) {
-      return replace(a, c, d, e);
+    cone: function (arg) {
+      return cone(arg);
+    },
+    replaceRecorded: function (a, c, d, e) {
+      replaceRecorded(a, c, d, e);
+      return b;
     },
     clear: function (a, c) {
       var u = unpack(a, c);
@@ -389,7 +459,11 @@ export const DSL_BOOTSTRAP = String.raw`
     opLevel: playerData.opLevel,
     strategy: playerData.strategy,
     reach: playerData.reach,
-    block: Object.freeze({ x: origin.x, y: origin.y, z: origin.z })
+    block: Object.freeze({
+      x: Math.floor(playerData.x),
+      y: Math.floor(playerData.y),
+      z: Math.floor(playerData.z)
+    })
   });
 
   Object.defineProperty(globalThis, 'b', { value: b, writable: false, configurable: false });
@@ -400,7 +474,30 @@ export const DSL_BOOTSTRAP = String.raw`
     value: function () {
       var list = Array.from(ops.values());
       list.sort(function (a, c) { return a.y - c.y || a.x - c.x || a.z - c.z; });
-      return JSON.stringify({ ops: list, logs: logs });
+      var bbox = null;
+      if (list.length > 0) {
+        var minX = Infinity, minY = Infinity, minZ = Infinity;
+        var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (var i = 0; i < list.length; i++) {
+          var op = list[i];
+          if (op.x < minX) minX = op.x;
+          if (op.y < minY) minY = op.y;
+          if (op.z < minZ) minZ = op.z;
+          if (op.x > maxX) maxX = op.x;
+          if (op.y > maxY) maxY = op.y;
+          if (op.z > maxZ) maxZ = op.z;
+        }
+        bbox = { minX: minX, minY: minY, minZ: minZ, maxX: maxX, maxY: maxY, maxZ: maxZ };
+      }
+      return JSON.stringify({
+        ops: list,
+        logs: logs,
+        origin: [origin.x, origin.y, origin.z],
+        anchorApplied: !!anchorData,
+        bbox: bbox,
+        playerBlock: [Math.floor(playerData.x), Math.floor(playerData.y), Math.floor(playerData.z)],
+        stats: { duplicateWrites: duplicateWrites, ops: ops.size, maxOps: MAX_OPS }
+      });
     },
     writable: false,
     configurable: false
@@ -408,6 +505,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   delete globalThis.__palette;
   delete globalThis.__player;
+  delete globalThis.__anchor;
   delete globalThis.__maxOps;
 })();
 `;
