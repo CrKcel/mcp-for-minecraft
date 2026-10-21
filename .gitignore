@@ -20,6 +20,10 @@ hs_err_pid*
 # Common working directory
 run
 
+# MCP server
+mcp-server/node_modules
+mcp-server/dist
+
 AGENTS.md
 CLAUDE.md
 

@@ -1,0 +1,119 @@
+# mcp-for-minecraft
+ 
+Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 创造模式中生成建筑。
+
+- **代码驱动**：MCP server 在 `node:vm` 沙箱里执行脚本，DSL 把 `box/walls/sphere/line` 等展开成方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。
+- **三级放置策略**：单人直改整合服务端 → 有 OP 用批量 `/fill` → 无 OP 模拟创造模式玩家放置（仅限触及范围）。
+- **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
+- **Freecam 视觉验证**：独立相机渲染截图，HUD/菜单自动隐藏。
+
+## 环境要求
+
+- Minecraft **26.2** + Fabric Loader 0.19.5 / Fabric API 0.161.0+26.2
+- Java 25（编译与运行）
+- Node.js 20+（MCP server）
+
+## 构建
+
+```bash
+# mod（jar 输出到 build/libs/）
+./gradlew build
+
+# MCP server
+cd mcp-server
+npm install
+npm run build
+```
+
+## 使用
+
+1. 把 `build/libs/mcp-for-minecraft-1.0-SNAPSHOT.jar` 放进 `mods/`，或开发时直接 `./gradlew runClient`。
+2. 启动一次游戏，mod 会在配置目录生成连接 token：
+   - macOS：`~/Library/Application Support/minecraft/config/mcp-for-minecraft/token`
+   - Windows：`%APPDATA%\.minecraft\config\mcp-for-minecraft\token`
+   - Linux：`~/.minecraft/config/mcp-for-minecraft/token`
+   - 开发环境（Loom）：`run/config/mcp-for-minecraft/token`
+3. 在 MCP 客户端中注册 server：
+
+```json
+{
+  "mcpServers": {
+    "minecraft": {
+      "command": "node",
+      "args": ["/绝对路径/mcp-for-minecraft/mcp-server/dist/index.js"]
+    }
+  }
+}
+```
+
+开发环境用 `run/` 下的 token 时，给 MCP server 设置环境变量：
+
+```json
+"env": { "MCP_MC_CONFIG_DIR": "/绝对路径/mcp-for-minecraft/run/config/mcp-for-minecraft" }
+```
+
+可选环境变量：`MCP_MC_TOKEN`（直接指定 token）、`MCP_MC_PORT`（默认 25585）。
+
+4. 进入创造模式世界（单人、联机均可），让 AI 调用工具。
+
+## MCP 工具
+
+| 工具 | 说明 |
+|---|---|
+| `run_build_script` | 执行 JS 建筑脚本并放置方块；`dryRun` 只统计不放置 |
+| `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
+| `find_blocks_by_color` | CIELAB 最近色查找 |
+| `get_player_state` | 坐标、维度、朝向、权限、当前放置策略、任务进度 |
+| `capture_view` | Freecam 截图，支持 `lookAt`/`pos`/`yaw`/`pitch` |
+| `undo_last_job` | 撤销最近一次构建（best effort） |
+| `cancel_job` | 取消当前/排队任务 |
+| `get_status` | 连接与任务状态 |
+
+## 脚本 DSL
+
+全局对象：`b`（builder）、`palette`、`player`、`console`。坐标均为绝对方块整数。
+
+```js
+const o = b.origin();                       // 玩家脚下方块坐标
+const wall = palette.nearest('#d8c8a8', { category: 'planks' });
+
+b.box(o, o.add(11, 0, 11), 'stone_bricks'); // 实心长方体
+b.walls(o.add(2, 1, 2), o.add(9, 4, 9), wall); // 四周墙
+b.clear(o.add(3, 1, 3), o.add(8, 3, 8));    // 掏空
+b.sphere(o.add(6, 8, 6), 2, 'glass');       // 球体
+b.set(o.add(6, 9, 6), 'minecraft:glowstone');
+console.log(b.count());                     // 已记录方块数
+```
+
+- 区域/向量：`b.at(x,y,z)`、`.add(dx,dy,dz)`、`.above(n)`、`.below(n)`、`.north/south/east/west(n)`
+- 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.clear`
+- 重着色：`b.replace(from, to, match, block)`，`match` 支持方块 id、`"minecraft:oak_*"`、数组或 `true`
+- 带属性方块：`"oak_stairs[facing=north,half=bottom]"`
+- 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`
+
+## 放置策略与限制
+
+| 策略 | 条件 | 速率 | 说明 |
+|---|---|---|---|
+| `direct` | 单人/整合服务端 | 8192 方块/tick | 直接调用 `ServerLevel.setBlock` |
+| `command` | 权限等级 ≥ 2 | 256 方块/tick | 合并为 `/fill` 区间，单条上限 32768 |
+| `emulated` | 创造模式、无 OP | ~5 方块/s | 切手持物品 + 发 use-on-block 包；仅限触及范围内；目标需有相邻支撑方块 |
+
+- 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告。
+- 撤销基于修改前的客户端世界状态，联机模式为 best effort。
+- 调色板在进入世界后构建（tag 需要世界数据），结果缓存到 `config/mcp-for-minecraft/palette.json`。
+
+## 开发
+
+```bash
+./gradlew runClient     # 开发客户端
+./gradlew runServer     # 开发专用服务器（需 run/eula.txt）
+cd mcp-server && npm run check   # 类型检查
+```
+
+沙箱通过 `node:vm` 隔离：DSL 在上下文内定义，用户代码接触不到宿主对象（无 `require/process/token`）。WebSocket 仅绑定 `127.0.0.1` 并要求 token。
+
+## TODO
+
+- 截图分辨率跟随窗口，未做自定义分辨率渲染。
+- 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。

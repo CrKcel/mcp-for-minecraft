@@ -4,6 +4,10 @@
   "package": "crkcel.mcpForMinecraft.mixin.client",
   "compatibilityLevel": "JAVA_25",
   "client": [
+    "CameraMixin",
+    "GameRendererMixin",
+    "GuiMixin",
+    "SpriteContentsAccessor"
   ],
   "injectors": {
     "defaultRequire": 1
