@@ -253,7 +253,7 @@ public final class JobExecutor {
         if (strategy == null) {
             BuildJob failedJob = current;
             current = null;
-            String message = "no placement strategy available (requires singleplayer, op level 2, or creative mode)";
+            String message = "no placement strategy available (requires singleplayer or op level 2)";
             recordNoStrategy(failedJob, message);
             listener.failed(new JobFailure(
                     failedJob.id(),

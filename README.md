@@ -1,9 +1,9 @@
 # mcp-for-minecraft
  
-Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 创造模式中生成建筑。
+Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 中生成建筑。
 
 - **代码驱动**：MCP server 在 `node:vm` 沙箱里执行脚本，DSL 把 `box/walls/sphere/line` 等展开成方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。
-- **三级放置策略**：单人直改整合服务端 → 有 OP 用批量 `/fill` → 无 OP 模拟创造模式玩家放置（仅限触及范围）。
+- **两级放置策略**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时拒绝建造。
 - **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
 - **Freecam 视觉验证**：独立相机渲染截图，HUD/菜单自动隐藏。
 
@@ -48,7 +48,7 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 - `MCP_MC_SANDBOX_MAX_MB`：沙箱 worker 的堆上限（默认 768 MB）。
 - `MCP_MC_SANDBOX_INLINE=1`：在当前线程直接执行沙箱（调试用；没有堆隔离）。
 
-3. 进入创造模式世界（单人、联机均可）。默认模式下让 AI 先调用 `get_status`，再调用解锁后的工具；设置 `MCP_MC_EAGER=1` 时工具已全部注册，可直接调用。
+3. 进入世界（单人任意模式；联机服务器需要 OP 权限等级 ≥ 2）。默认模式下让 AI 先调用 `get_status`，再调用解锁后的工具；设置 `MCP_MC_EAGER=1` 时工具已全部注册，可直接调用。
 
 ### 渐进式披露
 
@@ -86,7 +86,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数 |
 | `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`；`worldSample` 预取高度图并注入 `world.height/topBlock/loaded`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需创造/OP），`previewHtml:true` 额外生成 three.js 交互预览文件 |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`；`worldSample` 预取高度图并注入 `world.height/topBlock/loaded`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewHtml:true` 额外生成 three.js 交互预览文件 |
 | `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
@@ -130,16 +130,16 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 `run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色并做简单面明暗；楼梯、台阶、栏杆/玻璃板按近似几何绘制，玻璃/水等半透明，适合确认体量、朝向和开窗位置。它是简化模型，最终效果仍以 `capture_view` 为准。`previewHtml:true` 会额外生成一个自包含的 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，可在浏览器里旋转/缩放查看。
 
-`preview` 和 `dryRun` 都不要求创造/OP。`dryRun` 返回：
+`preview` 和 `dryRun` 都不要求 OP。`dryRun` 返回：
 
 - `blocks / nonAir / air / distinct / duplicateWrites / internalOverwrites` 与按 base id 的 `counts`；`internalOverwrites` 是构件内部（窗框、屋顶楼梯等）的覆盖写入，不计入用户层面的 `duplicateWrites`；
 - `maxOps / opsUsed / opsHeadroom`；
-- `playerOverlap`（bbox 是否与玩家相交、盒内空气 op 数）与 `emulatedReach`；
-- `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear、emulated 超距等）。
+- `playerOverlap`（bbox 是否与玩家相交、盒内空气 op 数）；
+- `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear 等）。
 
 脚本编译阶段会按调色板携带的属性 schema 校验方块 id、属性名和值（未知属性、非法值、重复属性会直接抛错并带坐标）；构件自动生成的连接/楼梯状态仍由游戏在提交任务时确认，剩余非法项会出现在 `jobQueued.invalidSamples`。正式任务结果还会给出：
 
-- `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`out_of_reach`、`no_support`、`no_item_form`、`rejected` 等；
+- `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`rejected` 等；
 - `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
 - `warnings`：玩家/附近实体位于建造区内的安全提醒；
 - `get_job_history` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
@@ -203,9 +203,9 @@ console.log(b.count());                     // 已记录方块数
 |---|---|---|---|
 | `direct` | 单人/整合服务端 | 8192 方块/tick | 直接调用 `ServerLevel.setBlock` |
 | `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill` |
-| `emulated` | 创造模式、无 OP | ~5 方块/s | 切手持物品 + 发 use-on-block 包；仅限触及范围内；目标需有相邻支撑方块 |
 
-- 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告；`skipReasons` 会区分超距、无支撑、无物品形态、目标已存在、被拒绝等原因。
+- 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时任务会以 `no_strategy` 失败，不会回退到客户端模拟放置。
+- 建造条件不再与创造模式绑定：单人和有 OP 的服务器均可在任意游戏模式下执行。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，反馈只返回给 MCP，不进入玩家聊天（显式向玩家发送聊天的指令，如 `/tellraw @s`，仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（反馈可能混入其他系统消息，且该窗口内其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
 - 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景；相机位于固体、流体或未加载区块时会返回 `cameraWarnings`。
@@ -228,7 +228,6 @@ cd mcp-server && npm run check   # 类型检查
 - 截图使用 `renderLevel` 离屏路径，不包含屏幕空间后处理/overlay；需要 HUD 或后处理效果的场景请用游戏内截图。
 - three.js 网格暂未实现骨骼/形态键、贴图采样和 glTF/OBJ 加载；glTF 需要先解决沙箱无网络/异步加载的问题。
 - 预览用简化几何和平均色渲染，楼梯/台阶/玻璃是近似形状；最终效果以 `capture_view` 为准。
-- 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。
 - command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4 起），但每个 op 仍单独参与进度和撤销记录。
 - glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
 - 预览 HTML 使用简化的全方块体素（不区分楼梯/半砖形状），仅用于人工查看体量。

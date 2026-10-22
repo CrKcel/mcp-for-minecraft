@@ -8,7 +8,7 @@ public final class StrategyDetector {
     private StrategyDetector() {
     }
 
-    /** Picks the fastest mechanism the current world allows, or null when the player cannot build. */
+    /** Picks the fastest mechanism the current world allows, or null when the player lacks build permission. */
     public static PlacementStrategy detect(Minecraft mc) {
         if (mc.level == null || mc.player == null) {
             return null;
@@ -18,9 +18,6 @@ public final class StrategyDetector {
         }
         if (mc.player.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)) {
             return new CommandFillStrategy(mc);
-        }
-        if (mc.player.isCreative()) {
-            return new EmulatedPlayerStrategy(mc);
         }
         return null;
     }

@@ -2,7 +2,7 @@ import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { labDistance, parseHex } from "./color.js";
-import { dryRunWarnings, playerOverlap, reachEstimate, summarizeOps } from "./diagnostics.js";
+import { dryRunWarnings, playerOverlap, summarizeOps } from "./diagnostics.js";
 import { computeFraming, type FramingResult, type ViewDirection } from "./framing.js";
 import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "./modClient.js";
@@ -95,7 +95,7 @@ Palette (nearest colour uses CIELAB):
   palette.random({category:"wool", seed?:7})   // seed makes the sequence deterministic
 
 player: {x,y,z,eyeY,yaw,pitch,dimension,creative,opLevel,strategy,reach,block:{x,y,z}}
-strategy: "direct" (singleplayer), "command" (op /fill), "emulated" (creative placement, only within reach).
+strategy: "direct" (singleplayer integrated server) or "command" (op level 2 /fill); "none" means building is not permitted.
 
 Example (anchor [x, groundY, z] is passed to run_build_script):
   const o = b.origin();
@@ -119,8 +119,8 @@ function requireWorld(player: PlayerState): string | null {
   if (!player.inWorld) {
     return "Not in a world. Join a singleplayer world or a server first.";
   }
-  if (!player.creative && (player.opLevel ?? 0) < 2) {
-    return "This mod needs creative mode (or op level 2 for command placement) to build.";
+  if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
+    return "This mod needs op level 2 on a server to build; on singleplayer the integrated server is used directly.";
   }
   return null;
 }
@@ -166,9 +166,6 @@ function boundsFromCorners(a: [number, number, number], b: [number, number, numb
 }
 
 const SKIP_HINTS: Record<string, string> = {
-  out_of_reach: "Blocks were out of emulated reach; move closer or split the build.",
-  no_support: "Blocks had no supporting neighbour; build bottom-up or use direct placement.",
-  no_item_form: "Some blocks have no item form and cannot be placed in emulated mode.",
   out_of_world: "Some blocks were outside the world height range.",
   noop: "Some blocks were already in the target state.",
   rejected: "Some placements were rejected by the game (collision, protection, or invalid state).",
@@ -207,8 +204,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Run building script",
       description:
         "Build in Minecraft by writing JavaScript. The script records blocks with the b builder and the game places them " +
-        "(directly in singleplayer, /fill when opped, emulated creative placement otherwise). " +
-        "Blocks outside the player's reach are skipped in emulated mode. Use query_blocks for authoritative verification " +
+        "(directly in singleplayer, batched /setblock and /fill on servers with op level 2). Building is refused " +
+        "without op level 2 outside singleplayer. Use query_blocks for authoritative verification " +
         "and capture_view for visuals. Set preview:true to compile and return an isometric PNG without placing blocks " +
         "(previewView: iso/back/top); set dryRun:true for statistics only.\n\n" +
         SCRIPTING_GUIDE,
@@ -223,12 +220,12 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         dryRun: z
           .boolean()
           .optional()
-          .describe("Only execute the script and return statistics, do not place blocks (works without creative/op)"),
+          .describe("Only execute the script and return statistics, do not place blocks (does not require op)"),
         preview: z
           .boolean()
           .optional()
           .describe(
-            "Render an isometric PNG preview of the compiled blocks instead of placing them (works without creative/op)",
+            "Render an isometric PNG preview of the compiled blocks instead of placing them (does not require op)",
           ),
         previewSize: z
           .number()
@@ -350,8 +347,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               }
             : undefined;
           const overlap = playerOverlap(result.bbox, player, result.ops);
-          const reach = reachEstimate(result.ops, player);
-          const warnings = dryRunWarnings(summary, overlap, reach, player.strategy);
+          const warnings = dryRunWarnings(summary, overlap);
 
           if (result.error) {
             return textResult({
@@ -372,7 +368,6 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               bbox: result.bbox,
               playerBlock: result.playerBlock,
               playerOverlap: overlap,
-              emulatedReach: reach,
               warnings: [...warnings, "The script threw; no blocks were placed."],
               logs: result.logs,
               hint: "Fix the script error and retry.",
@@ -413,7 +408,6 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               bbox: result.bbox,
               playerBlock: result.playerBlock,
               playerOverlap: overlap,
-              emulatedReach: reach,
               warnings,
               image: {
                 view: previewView,
@@ -472,7 +466,6 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               bbox: result.bbox,
               playerBlock: result.playerBlock,
               playerOverlap: overlap,
-              emulatedReach: reach,
               warnings,
               sample: result.ops.slice(0, 10),
               logs: result.logs,
@@ -528,19 +521,6 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           if ((job.invalid ?? 0) > 0) {
             const samples = job.invalidSamples?.length ? ` (e.g. ${job.invalidSamples.join(", ")})` : "";
             hints.push(`${job.invalid} invalid block entries were dropped${samples}.`);
-          }
-          if (job.strategy === "emulated" && args.anchor) {
-            const distance = Math.hypot(
-              args.anchor[0] - (player.x ?? 0),
-              args.anchor[1] - (player.y ?? 0),
-              args.anchor[2] - (player.z ?? 0),
-            );
-            if (distance > (player.reach ?? 4.5) + 1) {
-              hints.push(
-                `The anchor is ${distance.toFixed(1)} blocks from the player, beyond the emulated reach of ${player.reach ?? 4.5}. ` +
-                  "Move closer or use direct/command placement.",
-              );
-            }
           }
           if (job.viewMayBeStale) {
             hints.push(
@@ -995,8 +975,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       description:
         "Undo the most recent build. Each call pops one entry from the undo history (up to 10 jobs) and returns the " +
         "undone job id, its bounding box, skip reasons, and the remaining depth. Refused while a job is running, when " +
-        "nothing is undoable, or when the recorded dimension differs from the current dimension. Best effort on servers " +
-        "and reach-limited in emulated mode.",
+        "nothing is undoable, or when the recorded dimension differs from the current dimension. Best effort on servers.",
       inputSchema: {},
       async handler() {
         try {
@@ -1115,8 +1094,8 @@ export function registerStatusTool(
         enableWorldTools();
         status.toolsEnabled = true;
         const warnings: string[] = [];
-        if (!player.creative && (player.opLevel ?? 0) < 2) {
-          warnings.push("Building requires creative mode or op level 2.");
+        if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
+          warnings.push("Building on a server requires op level 2.");
         }
         if (player.paused || player.serverPaused) {
           warnings.push(

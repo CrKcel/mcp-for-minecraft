@@ -249,13 +249,6 @@ export interface PlayerOverlap {
   airOpsInBox: number;
 }
 
-export interface ReachEstimate {
-  reach: number;
-  within: number;
-  outside: number;
-  maxDistance: number;
-}
-
 export interface BlockHit {
   x: number;
   y: number;

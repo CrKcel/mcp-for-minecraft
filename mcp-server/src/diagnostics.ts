@@ -1,4 +1,4 @@
-import type { Bounds, Op, OpSummary, PlayerOverlap, PlayerState, ReachEstimate } from "./types.js";
+import type { Bounds, Op, OpSummary, PlayerOverlap, PlayerState } from "./types.js";
 
 export function baseBlockId(spec: string): string {
   const bracket = spec.indexOf("[");
@@ -105,35 +105,7 @@ export function playerOverlap(bbox: Bounds | null, player: PlayerState, ops: Op[
   return { intersects, opsInBox, airOpsInBox };
 }
 
-export function reachEstimate(ops: Op[], player: PlayerState): ReachEstimate {
-  const reach = player.reach ?? 4.5;
-  const ex = player.x ?? 0;
-  const ey = player.eyeY ?? (player.y ?? 0) + 1.62;
-  const ez = player.z ?? 0;
-  let within = 0;
-  let outside = 0;
-  let maxDistance = 0;
-  for (const op of ops) {
-    const dx = op.x + 0.5 - ex;
-    const dy = op.y + 0.5 - ey;
-    const dz = op.z + 0.5 - ez;
-    const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (distance <= reach) {
-      within++;
-    } else {
-      outside++;
-    }
-    maxDistance = Math.max(maxDistance, distance);
-  }
-  return { reach, within, outside, maxDistance: Number(maxDistance.toFixed(2)) };
-}
-
-export function dryRunWarnings(
-  summary: OpSummary,
-  overlap: PlayerOverlap,
-  reach: ReachEstimate,
-  strategy: string | undefined,
-): string[] {
+export function dryRunWarnings(summary: OpSummary, overlap: PlayerOverlap): string[] {
   const warnings: string[] = [];
   if (overlap.intersects) {
     warnings.push("The build region intersects the player's position.");
@@ -143,11 +115,6 @@ export function dryRunWarnings(
   }
   if (summary.air > 100_000) {
     warnings.push(`${summary.air} air/clear ops will be written; consider narrowing the clear region.`);
-  }
-  if (strategy === "emulated" && reach.outside > 0) {
-    warnings.push(
-      `${reach.outside} blocks are outside the player's emulated reach of ${reach.reach}; they will be skipped.`,
-    );
   }
   return warnings;
 }
