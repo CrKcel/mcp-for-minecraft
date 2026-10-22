@@ -69,7 +69,7 @@ test("block shapes distinguish slabs, stairs, panes and transparent blocks", () 
   assert.equal(slab[0].y1, 0.5);
   const stairs = previewBlockBoxes("minecraft:oak_stairs[facing=north,half=bottom]");
   assert.equal(stairs.length, 2);
-  assert.ok(stairs[1].z0 >= 0.5);
+  assert.ok(stairs[1].z1 <= 0.5);
   const pane = previewBlockBoxes("minecraft:glass_pane[east=true,north=false,south=false,west=false]");
   assert.equal(pane.length, 1);
   assert.ok(pane[0].z1 - pane[0].z0 < 0.2);
@@ -89,4 +89,90 @@ test("renders larger structures within the size limit", () => {
   assert.ok(result.visibleBlocks > 0);
   assert.ok(result.scale > 0);
   assert.ok(result.png.length > 1000);
+});
+
+test("stairs expose corner and top-half geometry", () => {
+  const straight = previewBlockBoxes("minecraft:oak_stairs[facing=north,half=bottom,shape=straight]");
+  const inner = previewBlockBoxes("minecraft:oak_stairs[facing=north,half=bottom,shape=inner_left]");
+  const outer = previewBlockBoxes("minecraft:oak_stairs[facing=north,half=bottom,shape=outer_left]");
+  const top = previewBlockBoxes("minecraft:oak_stairs[facing=north,half=top,shape=straight]");
+  assert.equal(straight.length, 2);
+  assert.equal(inner.length, 3);
+  assert.equal(outer.length, 2);
+  assert.equal(top[0].y0, 0.5);
+  assert.equal(top[1].y1, 0.5);
+});
+
+test("trapdoors, doors, fence gates and tall walls use sub-block geometry", () => {
+  const closed = previewBlockBoxes(
+    "minecraft:oak_trapdoor[facing=north,half=bottom,open=false]",
+  );
+  assert.equal(closed[0].z1 - closed[0].z0, 1);
+  assert.equal(closed[0].y1 - closed[0].y0, 0.1875);
+  const open = previewBlockBoxes(
+    "minecraft:oak_trapdoor[facing=north,half=bottom,open=true]",
+  );
+  assert.equal(open[0].y1 - open[0].y0, 1);
+  assert.equal(open[0].z1 - open[0].z0, 0.1875);
+  const door = previewBlockBoxes(
+    "minecraft:oak_door[facing=north,hinge=left,open=true,half=lower]",
+  );
+  assert.equal(door.length, 1);
+  assert.ok(door[0].x1 - door[0].x0 <= 0.2);
+  const gate = previewBlockBoxes(
+    "minecraft:oak_fence_gate[facing=north,in_wall=false,open=true]",
+  );
+  assert.equal(gate.length, 2);
+  const wall = previewBlockBoxes(
+    "minecraft:stone_brick_wall[east=tall,north=none,south=none,up=false,west=none]",
+  );
+  assert.ok(wall.some((box) => box.y1 > 1));
+});
+
+test("preview focus limits rendered blocks while totalBlocks stays global", () => {
+  const ops: Op[] = [];
+  for (let x = 0; x < 4; x++) {
+    ops.push({ x, y: 0, z: 0, block: "minecraft:stone" });
+    ops.push({ x: x + 50, y: 0, z: 0, block: "minecraft:stone" });
+  }
+  const focused = renderIsometric(ops, palette, {
+    size: 256,
+    focus: { minX: 0, minY: 0, minZ: 0, maxX: 2, maxY: 2, maxZ: 2 },
+  });
+  assert.equal(focused.totalBlocks, 8);
+  assert.ok(focused.visibleBlocks <= 3);
+});
+
+test("preview context adds dimmed existing blocks", () => {
+  const ops: Op[] = [{ x: 0, y: 1, z: 0, block: "minecraft:oak_planks" }];
+  const contextOps: Op[] = [
+    { x: 1, y: 1, z: 0, block: "minecraft:stone" },
+    { x: 2, y: 1, z: 0, block: "minecraft:stone" },
+  ];
+  const result = renderIsometric(ops, palette, { size: 256, contextOps });
+  assert.equal(result.contextBlocks, 2);
+  assert.ok(result.visibleBlocks >= 1);
+
+  const cleared = renderIsometric(
+    [{ x: 0, y: 1, z: 0, block: "minecraft:oak_planks" }, { x: 1, y: 1, z: 0, block: "minecraft:air" }],
+    palette,
+    { size: 256, contextOps: [{ x: 1, y: 1, z: 0, block: "minecraft:stone" }] },
+  );
+  assert.equal(cleared.contextBlocks, 0);
+});
+
+test("HTML preview uses sub-block boxes", async () => {
+  const { writeHtmlPreview } = await import("../src/htmlPreview.js");
+  const { readFileSync, rmSync } = await import("node:fs");
+  const ops: Op[] = [
+    { x: 0, y: 0, z: 0, block: "minecraft:oak_stairs[facing=north,half=bottom,shape=inner_left]" },
+    { x: 1, y: 0, z: 0, block: "minecraft:stone" },
+  ];
+  const result = writeHtmlPreview(ops, palette);
+  assert.ok(result);
+  assert.ok(result!.boxes > result!.blocks);
+  const html = readFileSync(result!.path, "utf8");
+  assert.match(html, /var BOXES = /);
+  assert.match(html, /InstancedMesh/);
+  rmSync(result!.path, { force: true });
 });

@@ -5,6 +5,7 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 - **代码驱动**：MCP server 在 `node:vm` 沙箱里执行脚本，DSL 把 `box/walls/sphere/line` 等展开成方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。
 - **两级放置策略**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时拒绝建造。
 - **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
+- **精细结构支持**：自动推导楼梯 `shape`/连接状态；提供 `mount/stamp`、线脚、栏杆、活板门、拱等 helper；预览按真实子方块几何渲染楼梯、半砖、活板门、门、栅栏和墙。
 - **Freecam 视觉验证**：独立相机渲染截图，HUD/菜单自动隐藏。
 
 ## 环境要求
@@ -84,10 +85,10 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | 工具 | 说明 |
 |---|---|
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
-| `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
+| `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
 | `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample` 预取高度图并注入 `world.height/topBlock/loaded`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewHtml:true` 额外生成 three.js 交互预览文件 |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewFocus` 放大细节区域，`previewContext` 以暗色画出周围已有方块，`previewHtml:true` 额外生成 three.js 交互预览；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
 | `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
@@ -97,7 +98,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
-> mod 与 MCP server 使用 **protocol 6**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询。
+> mod 与 MCP server 使用 **protocol 7**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据。
 
 ## 查询与落地
 
@@ -107,21 +108,32 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 2. `query_blocks` 检查区域内已有方块或结构。
 3. 调用 `run_build_script` 时传 `anchor: [x, y, z]`，脚本里的 `b.origin()` 就是该坐标；`player.block` 始终是玩家的真实脚下方块。未传 `anchor` 时，`b.origin()` 退化为脚本开始时的玩家位置快照。
 
-也可以让 `run_build_script` 在运行沙箱前直接预取高度图，脚本内用 `world.height(x,z)` / `world.topBlock(x,z)` / `world.loaded(x,z)` 贴合地形，避免手工抄写：
+也可以让 `run_build_script` 在运行沙箱前直接预取高度图或方块，脚本内用 `world.height(x,z)` / `world.topBlock(x,z)` / `world.loaded(x,z)` 贴合地形，或用 `world.getBlock(x,y,z)` / `world.blocks(from,to)` / `world.eachBlock(from,to,fn)` 读取已有结构：
 
 ```js
 {
   anchor: [x, y, z],
-  worldSample: { heightmap: { from: [x1, z1], to: [x2, z2], includeTopBlock: true } },
+  worldSample: {
+    heightmap: { from: [x1, z1], to: [x2, z2], includeTopBlock: true },
+    blocks: { from: [x1, y1, z1], to: [x2, y2, z2], limit: 65536 }
+  },
   script: `
     const o = b.origin();
     for (let dx = 0; dx < 8; dx++) {
       const h = world.height(o.x + dx, o.z);
       if (h !== null) b.set([o.x + dx, h + 1, o.z], 'stone');
     }
+    // 读取后复用已有楼梯/栏杆
+    if (world.getBlock(o.x, o.y, o.z)?.startsWith('minecraft:oak_stairs')) {
+      b.snapshotRegion(o, o.add(5, 4, 5), { offset: [10, 0, 0], rotate: 90 });
+    }
   `
 }
 ```
+
+`world.getBlock` 返回完整状态字符串，采样范围外或未包含的方块返回 `null`；`world.blocks` 返回 `{x,y,z,block}` 列表。`worldSample.blocks` 默认跳过空气，设置 `includeAir:true` 才会包含。方块采样超过 `limit` 时结果会标记 `truncated`，建议只取需要改造/复制的范围。
+
+`b.snapshotRegion(from,to,{offset,rotate,mirror,match,includeAir,deriveStates,overwrite})` 会把已有方块导入为本次任务的写入；`deriveStates` 默认剥离楼梯 `shape` 与栏杆连接状态，让它们在新位置重新推导；`deriveStates:false` 可保留原状态。脚本未传 `worldSample` 时 `world` 为 `null`。
 
 未传 `worldSample` 时 `world` 为 `null`；采样范围外或未加载列为 `null`。
 
@@ -129,9 +141,11 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 ## 预览与诊断
 
-`run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色并做简单面明暗；楼梯、台阶、栏杆/玻璃板按近似几何绘制，玻璃/水等半透明，适合确认体量、朝向和开窗位置。它是简化模型，最终效果仍以 `capture_view` 为准。`previewHtml:true` 会额外生成一个自包含的 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，可在浏览器里旋转/缩放查看。
+`run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色，并用全局子方块深度排序做简单面明暗：楼梯支持全部 5 种 `shape` 和上下半梯，半砖、活板门、门、栅栏门、栅栏、墙（low/tall）、玻璃板、铁栏杆、梯子、火把、灯笼等使用真实比例的子方块几何。`previewFocus:{from,to}` 可以只渲染并自动取景一个细节区域；`previewContext:true` 会预取周围已有方块并以暗色作为背景，便于判断新细节是否贴合原建筑。`previewHtml:true` 额外生成自包含 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，现在同样使用子方块几何，可在浏览器里旋转/缩放查看。
 
 装饰脚本在 `preview`/`dryRun` 中会返回 `decor` 统计（`dataOps`、`entityOps`、类型/样本），但等轴测预览只画方块，不渲染告示牌文字、物品展示框或盔甲架；最终请用 `capture_view` 与 `query_blocks includeData`/`query_entities` 验证。
+
+`autoState` 默认开启：脚本结束后由 host 侧状态求解器扫描最终布局，补全楼梯 `shape`（straight/inner/outer、混合材质、上下半梯）、栅栏/栅栏门/墙/玻璃板/铁栏杆连接、墙的 `up` 与栅栏门 `in_wall`。显式写出的属性不会被覆盖；结果中的 `autoState` 会给出 `shapes`、`connections`、`boundarySensitive` 与警告。需要完全手写状态时传 `autoState:false`。边界上的状态建议配合 `worldSample.blocks`，否则求解器看不到任务范围外的邻居。
 
 `preview` 和 `dryRun` 都不要求 OP。`dryRun` 返回：
 
@@ -161,29 +175,46 @@ b.clear(o.add(2, 1, 2), o.add(9, 3, 8));    // 掏空
 b.window({ at: o.add(3, 1, 0), facing: 'south', width: 2, height: 2,
            glass: 'glass_pane', frame: 'dark_oak_planks' });
 b.roof({ base: o.add(-1, 5, -1), size: [13, 11], height: 4,
-         type: 'hip', material: roofMat }); // 坡屋顶，边缘自动用楼梯
+         type: 'hip', material: roofMat }); // 坡屋顶，转角 shape 自动推导
+b.cornice({ at: o.add(-1, 4, 0), face: 'south', length: 13, material: roofMat });
+b.stair({ at: o.add(12, 0, 0), facing: 'west', material: stone }); // 缺少 shape 时自动推导
+b.balustrade({ from: o.add(0, 1, -1), to: o.add(11, 1, -1),
+               material: roofMat, postEvery: 4 });
 b.set(o.add(6, 9, 6), 'minecraft:glowstone');
 console.log(b.count());                     // 已记录方块数
 ```
 
 - 区域/向量：`b.at(x,y,z)`、`.add(dx,dy,dz)`、`.above(n)`、`.below(n)`、`.north/south/east/west(n)`
 - 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.cone / b.clear / b.each`
-- 构件：`b.roof`（gable/hip/shed/pyramid/flat）、`b.window`、`b.door`、`b.stairsRun`、`b.railing`、`b.column`
+- 几何构件：`b.roof`（gable/hip/shed/pyramid/flat）、`b.window`、`b.door`、`b.stairsRun`、`b.railing`、`b.column`
   - 屋顶自动使用材质的 stairs 形式；`gableEnds` 可指定山墙端面材质，`shell:true` 生成空心屋顶（省 op）
   - `hip` 会在矩形底座上形成短屋脊；`pyramid` 按比例收缩到中心，二者不再等价
   - 窗会挖开 1 块厚的墙并放置玻璃/窗框；玻璃板连接在脚本结束时由最终布局推导
   - `b.door` 一次放置上下两格，支持 facing/hinge/open
   - 墙/栅栏/玻璃板/铁栏杆的连接状态在脚本结束时自动补全
+- 精细结构 helper：
+  - `b.stair({at, facing?, half?, shape?, material})`、`b.slab({at, type?, material})`、`b.trapdoor({at, on?, facing?, half?, open?, material})`、`b.fenceGate({at, facing?, open?, material})`
+  - `b.stairPath({from, points?, to?, width?, rise?, material})`：L 形/多次转向的楼梯；`b.slabRun({from, to, width, type, material})`
+  - `b.sill` / `b.trim` / `b.cornice` / `b.shutter` / `b.hatch` / `b.louver` / `b.balustrade` / `b.pergola` / `b.trellis` / `b.arch`
+  - `b.arch` 是方块化的圆拱/平拱/弧拱开口或贴面，`at` 是开口左下角，宽度 7 以上弧线更自然；需要更精细的弧线时用 `b.stamp` 或手动楼梯
+  - `b.mount({at, face}, fn)`：局部坐标 `x=右、y=上、z=外`，回调内方块状态会随墙面旋转
+  - `b.stamp(patternRows, {at, face, legend, mirror?})`：用字符矩阵写立面；空格/`.` 跳过，`_` 放空气
+  - 朝向约定：楼梯 `facing` 是高侧/上行方向；`half=bottom|top`；半砖用 `type=bottom|top|double`；`b.trapdoor` 的 `on` 是支撑面法线方向
+- 自动状态：`autoState` 默认开启，为楼梯补 `shape`、为栅栏/墙/玻璃板/铁栏杆补连接、为栅栏门补 `in_wall`；显式属性优先，`autoState:false` 可关闭
 - 区域编辑：`b.copyRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?})`、`b.moveRegion(...)`
   - 对已提交的方块做复制/移动/旋转/镜像，适合“造一半再镜像”；返回处理的方块数
   - `moveRegion` 会先删除源区域，再写入目标区域
-- 材质：`mat.family(id, opts?)` 按名称查找同族的 `_stairs/_slab/_wall/_fence/_pane`；`mat({block, variants, stairs, slab, wall, fence, pane, seed})`
+- 世界读取与复用：传入 `worldSample.blocks` 后可用 `world.getBlock(x,y,z)`、`world.blocks(from,to)`、`world.eachBlock(from,to,fn)`；`b.snapshotRegion(from,to,{offset,rotate,mirror,match,includeAir,deriveStates,overwrite})` 导入已有结构
+  - `deriveStates` 默认剥离楼梯 `shape` 与栏杆连接，让它们在新位置重新推导；`deriveStates:false` 保留原状态
+  - `snapshotRegion` 使用世界坐标，建议在脚本顶层调用，不要放进 `b.group` 回调
+- 材质：`mat.family(id, opts?)` 按名称查找同族的 `_stairs/_slab/_wall/_fence/_fence_gate/_pane/_trapdoor/_door`；`mat({block, variants, stairs, slab, wall, fence, fence_gate, pane, trapdoor, door, seed})`
   - `variants` 支持 `[block, weight]`、`{block, weight}` 或字符串；权重总和 ≤1 时剩余部分用主方块，>1 时按权重归一化
   - 变体按坐标确定，固定 `seed` 可复现；`group` 默认在局部坐标选取变体，重复副本花纹一致
 - 变换/重复：`b.group({at, rotate, mirror, variantSpace, repeat:{count, step}}, fn)`，`rotate` 必须是 90 的倍数
   - 回调内坐标相对 group 原点；方块状态（facing/axis/shape/hinge/连接）会随旋转/镜像重映射
   - `repeat.step` 是世界坐标方向；`variantSpace:"world"` 让每个副本按世界坐标取变体
   - `b.array` 是 `b.group` 的别名；`copyRegion` 看不到 group 回调内尚未提交的方块
+  - `b.mount` 用于把立面细节挂到 north/east/south/west 四个墙面；`b.stamp` 基于它工作
 - 模式/噪声：`b.each(from, to, (pos, ix, iy, iz) => blockSpec)`；`rng(seed)`、`noise2/3`、`fbm2`
 - three.js 网格：沙箱内注入了真实 `THREE` 核心，可写
   `const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {depth:12}), new THREE.MeshStandardMaterial({color:0x8b5a2b})); m.position.set(...); b.mesh(m, {thickness:0.75})`
@@ -195,10 +226,11 @@ console.log(b.count());                     // 已记录方块数
   - 大网格可通过 `run_build_script` 的 `scriptTimeoutSeconds` 放宽沙箱时间
 - 锥体：`b.cone({base, height, radius, topRadius?, block, hollow?})`，`topRadius` 缺省 0 形成尖端，`hollow` 为 1 块厚壳
 - 重着色：`b.replaceRecorded(from, to, match, block)` **只修改已记录的方块**；`match` 支持 base id、完整状态（属性顺序无关）、`"minecraft:oak_*"`、数组或 `true`
-- 未知方块 id、未知属性、非法属性值会在脚本阶段抛错；构件生成的剩余非法状态在提交任务后通过 `invalidSamples` 报告
-- 带属性方块：`"oak_stairs[facing=north,half=bottom]"`
+- 未知方块 id、未知属性、非法属性值会在脚本阶段抛错；自动推导的状态由求解器在提交前补全，剩余非法状态在提交任务后通过 `invalidSamples` 报告
+- 带属性方块：`"oak_stairs[facing=north,half=bottom,shape=inner_left]"`；`shape` 省略时会自动推导
 - 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`（支持 `seed` 固定序列）
 - 材质族依赖方块注册表；`mat.family` 只按命名查找存在的形式，找不到时回退到主方块（例如混凝土没有楼梯）
+- 自动状态求解器在 MCP server host 侧运行，预览、dryRun 和实际提交使用同一份最终状态；求解器只补缺失属性，不会覆盖显式状态
 
 ## 装饰（方块实体与实体）
 
@@ -259,8 +291,8 @@ cd mcp-server && npm run check   # 类型检查
 
 - 截图使用 `renderLevel` 离屏路径，不包含屏幕空间后处理/overlay；需要 HUD 或后处理效果的场景请用游戏内截图。
 - three.js 网格暂未实现骨骼/形态键、贴图采样和 glTF/OBJ 加载；glTF 需要先解决沙箱无网络/异步加载的问题。
-- 预览用简化几何和平均色渲染，楼梯/台阶/玻璃是近似形状，且不渲染方块实体/实体；最终效果以 `capture_view` 为准。
+- 预览使用子方块近似几何和平均色，仍不渲染方块实体/实体；最终效果以 `capture_view` 为准。
 - command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4 起），但每个 op 仍单独参与进度和撤销记录。
 - glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
-- 预览 HTML 使用简化的全方块体素（不区分楼梯/半砖形状），仅用于人工查看体量。
-- 家具/装饰 prefab 库、楼梯 `shape`/墙挂状态自动推断、区域采样与复用尚未实现；这些是提升精细内饰效率的下一步。
+- 自动状态求解器目前覆盖楼梯、栅栏/栅栏门/墙/玻璃板/铁栏杆；活板门支撑、方块更新顺序和 mod 方块的特殊连接规则仍需按需扩展。
+- prefab 目录、`get_building_guide` 按需文档和结构文件（.nbt/.litematic）导入尚未实现；当前用 `b.stamp` / `b.snapshotRegion` 复用细节。

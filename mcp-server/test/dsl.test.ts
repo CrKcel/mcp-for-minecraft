@@ -149,7 +149,7 @@ test("mat.family resolves stairs, slab and wall forms", () => {
     console.log(JSON.stringify({ block: f.block, stairs: f.stairs, slab: f.slab, wall: f.wall }));
   `);
   assert.equal(find(result, 0, 0, 0), "minecraft:stone_bricks");
-  assert.equal(find(result, 1, 0, 0), "minecraft:stone_brick_stairs");
+  assert.equal(find(result, 1, 0, 0), "minecraft:stone_brick_stairs[shape=straight]");
   assert.equal(find(result, 2, 0, 0), "minecraft:stone_brick_slab");
   assert.ok(find(result, 3, 0, 0)?.startsWith("minecraft:stone_brick_wall"));
   assert.match(result.logs.join("\n"), /stone_brick_stairs/);
@@ -175,7 +175,7 @@ test("group rotate remaps coordinates and block states", () => {
       b.set([1, 0, 0], 'minecraft:oak_log[axis=x]');
     });
   `);
-  assert.equal(find(result, 10, 0, 0), "minecraft:oak_stairs[facing=south]");
+  assert.equal(find(result, 10, 0, 0), "minecraft:oak_stairs[facing=south,shape=straight]");
   assert.equal(find(result, 10, 0, 1), "minecraft:oak_log[axis=z]");
 });
 
@@ -274,8 +274,8 @@ test("roof places stairs on slopes and full blocks on the ridge", () => {
     const stone = mat.family('stone_bricks');
     b.roof({ base: [0, 0, 0], size: [7, 5], height: 3, type: 'gable', material: stone });
   `);
-  assert.equal(find(result, 3, 0, 0), "minecraft:stone_brick_stairs[facing=north,half=bottom]");
-  assert.equal(find(result, 3, 1, 1), "minecraft:stone_brick_stairs[facing=north,half=bottom]");
+  assert.equal(find(result, 3, 0, 0), "minecraft:stone_brick_stairs[facing=south,half=bottom,shape=straight]");
+  assert.equal(find(result, 3, 1, 1), "minecraft:stone_brick_stairs[facing=south,half=bottom,shape=straight]");
   assert.equal(find(result, 3, 2, 2), "minecraft:stone_bricks");
 });
 
@@ -286,7 +286,7 @@ test("window carves glass with a frame", () => {
   `);
   assert.equal(
     find(result, 1, 1, 0),
-    "minecraft:glass_pane[east=true,north=false,south=false,west=false]",
+    "minecraft:glass_pane[east=true,north=false,south=false,west=true]",
   );
   assert.equal(find(result, 0, 0, 0), "minecraft:oak_planks");
   assert.equal(find(result, 3, 3, 0), "minecraft:oak_planks");
@@ -306,13 +306,13 @@ test("railing connects fence segments", () => {
   );
 });
 
-test("stairsRun faces downhill and supports width", () => {
+test("stairsRun orients stairs along the run and supports width", () => {
   const result = run(`
     b.stairsRun({ from: [0, 5, 0], to: [3, 2, 0], width: 2, material: mat.family('oak_planks') });
   `);
-  assert.equal(find(result, 0, 5, 0), "minecraft:oak_stairs[facing=east,half=bottom]");
-  assert.equal(find(result, 0, 5, 1), "minecraft:oak_stairs[facing=east,half=bottom]");
-  assert.equal(find(result, 3, 2, 0), "minecraft:oak_stairs[facing=east,half=bottom]");
+  assert.equal(find(result, 0, 5, 0), "minecraft:oak_stairs[facing=west,half=bottom,shape=straight]");
+  assert.equal(find(result, 0, 5, 1), "minecraft:oak_stairs[facing=west,half=bottom,shape=straight]");
+  assert.equal(find(result, 3, 2, 0), "minecraft:oak_stairs[facing=west,half=bottom,shape=straight]");
 });
 
 test("finalizeConnections wires adjacent walls automatically", () => {

@@ -48,6 +48,8 @@ export interface PaletteEntry {
   category: string;
   tags: string[];
   props?: Record<string, string[]>;
+  /** True when the default state has a full collision cube; used for connection inference. */
+  full?: boolean;
 }
 
 export interface HeightmapSample {
@@ -59,8 +61,17 @@ export interface HeightmapSample {
   blocks?: Array<string | null>;
 }
 
+/** Compact block dump: positions plus a shared state table. */
+export interface CompactBlockSample {
+  from: [number, number, number];
+  to: [number, number, number];
+  blockTable: string[];
+  cells: Array<[number, number, number, number]>;
+}
+
 export interface WorldSample {
   heightmap?: HeightmapSample;
+  blocks?: CompactBlockSample;
 }
 
 export interface Palette {
@@ -330,10 +341,14 @@ export interface BlockQueryResult extends WorldQueryBase {
   truncated: boolean;
   blocks: BlockHit[];
   counts: Array<{ block: string; count: number }>;
+  states?: Array<{ block: string; count: number }>;
   distinct: number;
   includeData?: boolean;
   dataIncluded?: number;
   dataTruncated?: boolean;
+  compact?: boolean;
+  blockTable?: string[];
+  cells?: Array<[number, number, number, number]>;
 }
 
 export interface EntityHit {

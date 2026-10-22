@@ -8,12 +8,14 @@ import crkcel.mcpForMinecraft.mixin.client.SpriteContentsAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
@@ -41,7 +43,7 @@ import java.util.concurrent.TimeoutException;
  */
 public final class PaletteService {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/palette");
-    private static final int PROPS_VERSION = 1;
+    private static final int PROPS_VERSION = 2;
 
     private static final List<Category> CATEGORIES = List.of(
             new Category("wool", BlockTags.WOOL),
@@ -180,6 +182,7 @@ public final class PaletteService {
             entry.addProperty("id", id.toString());
             entry.addProperty("hex", String.format("#%02x%02x%02x", color[0], color[1], color[2]));
             entry.addProperty("category", categoryOf(block));
+            entry.addProperty("full", state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO));
             JsonArray tagArray = new JsonArray();
             tags.forEach(tagArray::add);
             entry.add("tags", tagArray);

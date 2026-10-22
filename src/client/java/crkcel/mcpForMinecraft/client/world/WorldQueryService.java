@@ -16,6 +16,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -37,7 +38,9 @@ public final class WorldQueryService {
     private static final int MAX_VOLUME = 1_000_000;
     private static final int MAX_HEIGHTMAP_COLUMNS = 16_384;
     private static final int MAX_RETURNED = 10_000;
+    private static final int MAX_COMPACT_RETURNED = 262_144;
     private static final int DEFAULT_LIMIT = 1_000;
+    private static final int DEFAULT_COMPACT_LIMIT = 100_000;
     private static final int MAX_UNLOADED_REPORTED = 64;
     private static final int MAX_SUMMARY = 100;
     private static final int MAX_BE_DATA = 64;
@@ -127,12 +130,18 @@ public final class WorldQueryService {
         int chunkZ2 = spec.z2 >> 4;
 
         List<JsonObject> blocks = new ArrayList<>();
+        List<String> blockTable = spec.compact ? new ArrayList<>() : null;
+        Map<String, Integer> blockIndices = spec.compact ? new HashMap<>() : null;
+        JsonArray cells = spec.compact ? new JsonArray() : null;
         Map<String, Integer> counts = new HashMap<>();
+        Map<String, Integer> stateCounts = spec.summary ? new HashMap<>() : null;
+        Map<BlockState, Boolean> filterCache = new HashMap<>();
         Set<Long> loadedChunks = new LinkedHashSet<>();
         Set<Long> unloadedChunks = new LinkedHashSet<>();
         long scanned = 0;
         long matched = 0;
         int beDataIncluded = 0;
+        int returnedCount = 0;
 
         for (int cx = chunkX1; cx <= chunkX2; cx++) {
             for (int cz = chunkZ1; cz <= chunkZ2; cz++) {
@@ -154,36 +163,56 @@ public final class WorldQueryService {
                             if (spec.skipAir && state.isAir()) {
                                 continue;
                             }
-                            if (!matches(state, spec.filters)) {
+                            if (!matches(state, spec.filters, filterCache)) {
                                 continue;
                             }
                             matched++;
                             String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
                             counts.merge(id, 1, Integer::sum);
-                            if (blocks.size() < spec.limit) {
-                                JsonObject hit = new JsonObject();
-                                hit.addProperty("x", x);
-                                hit.addProperty("y", y);
-                                hit.addProperty("z", z);
-                                hit.addProperty("block", Blocks.stringify(state));
-                                if (spec.includeData && beDataIncluded < MAX_BE_DATA) {
-                                    BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, y, z));
-                                    if (blockEntity != null) {
-                                        try {
-                                            String nbt = blockEntity
-                                                    .saveWithFullMetadata(level.registryAccess())
-                                                    .toString();
-                                            if (nbt.length() > MAX_NBT_CHARS) {
-                                                nbt = nbt.substring(0, MAX_NBT_CHARS) + "…";
+                            if (stateCounts != null) {
+                                stateCounts.merge(Blocks.stringify(state), 1, Integer::sum);
+                            }
+                            if (returnedCount < spec.limit) {
+                                String stateText = Blocks.stringify(state);
+                                if (spec.compact) {
+                                    Integer index = blockIndices.get(stateText);
+                                    if (index == null) {
+                                        index = blockTable.size();
+                                        blockTable.add(stateText);
+                                        blockIndices.put(stateText, index);
+                                    }
+                                    JsonArray cell = new JsonArray();
+                                    cell.add(x);
+                                    cell.add(y);
+                                    cell.add(z);
+                                    cell.add(index);
+                                    cells.add(cell);
+                                } else {
+                                    JsonObject hit = new JsonObject();
+                                    hit.addProperty("x", x);
+                                    hit.addProperty("y", y);
+                                    hit.addProperty("z", z);
+                                    hit.addProperty("block", stateText);
+                                    if (spec.includeData && beDataIncluded < MAX_BE_DATA) {
+                                        BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, y, z));
+                                        if (blockEntity != null) {
+                                            try {
+                                                String nbt = blockEntity
+                                                        .saveWithFullMetadata(level.registryAccess())
+                                                        .toString();
+                                                if (nbt.length() > MAX_NBT_CHARS) {
+                                                    nbt = nbt.substring(0, MAX_NBT_CHARS) + "…";
+                                                }
+                                                hit.addProperty("nbt", nbt);
+                                                beDataIncluded++;
+                                            } catch (RuntimeException ignored) {
+                                                // best effort; the client may not have full block entity data
                                             }
-                                            hit.addProperty("nbt", nbt);
-                                            beDataIncluded++;
-                                        } catch (RuntimeException ignored) {
-                                            // best effort; the client may not have full block entity data
                                         }
                                     }
+                                    blocks.add(hit);
                                 }
-                                blocks.add(hit);
+                                returnedCount++;
                             }
                         }
                     }
@@ -191,10 +220,12 @@ public final class WorldQueryService {
             }
         }
 
-        blocks.sort(Comparator
-                .comparingInt((JsonObject o) -> o.get("y").getAsInt())
-                .thenComparingInt(o -> o.get("x").getAsInt())
-                .thenComparingInt(o -> o.get("z").getAsInt()));
+        if (!spec.compact) {
+            blocks.sort(Comparator
+                    .comparingInt((JsonObject o) -> o.get("y").getAsInt())
+                    .thenComparingInt(o -> o.get("x").getAsInt())
+                    .thenComparingInt(o -> o.get("z").getAsInt()));
+        }
 
         JsonObject result = baseResult(level, context, source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "blocks");
@@ -203,15 +234,22 @@ public final class WorldQueryService {
         result.addProperty("clampedY", spec.clampedY);
         result.addProperty("scanned", scanned);
         result.addProperty("matched", matched);
-        result.addProperty("returned", blocks.size());
-        result.addProperty("truncated", matched > blocks.size());
+        result.addProperty("returned", returnedCount);
+        result.addProperty("truncated", matched > returnedCount);
         result.addProperty("includeData", spec.includeData);
         result.addProperty("dataIncluded", beDataIncluded);
         result.addProperty("dataTruncated", spec.includeData && beDataIncluded >= MAX_BE_DATA);
+        result.addProperty("compact", spec.compact);
 
         JsonArray blockArray = new JsonArray();
         blocks.forEach(blockArray::add);
         result.add("blocks", blockArray);
+        JsonArray tableArray = new JsonArray();
+        if (blockTable != null) {
+            blockTable.forEach(tableArray::add);
+        }
+        result.add("blockTable", tableArray);
+        result.add("cells", cells == null ? new JsonArray() : cells);
 
         List<Map.Entry<String, Integer>> summary = new ArrayList<>(counts.entrySet());
         summary.sort((a, b) -> {
@@ -229,6 +267,22 @@ public final class WorldQueryService {
             }
         }
         result.add("counts", countArray);
+        JsonArray stateArray = new JsonArray();
+        if (stateCounts != null) {
+            List<Map.Entry<String, Integer>> states = new ArrayList<>(stateCounts.entrySet());
+            states.sort((a, b) -> {
+                int byCount = Integer.compare(b.getValue(), a.getValue());
+                return byCount != 0 ? byCount : a.getKey().compareTo(b.getKey());
+            });
+            for (int i = 0; i < Math.min(MAX_SUMMARY, states.size()); i++) {
+                Map.Entry<String, Integer> entry = states.get(i);
+                JsonObject item = new JsonObject();
+                item.addProperty("block", entry.getKey());
+                item.addProperty("count", entry.getValue());
+                stateArray.add(item);
+            }
+        }
+        result.add("states", stateArray);
         result.addProperty("distinct", counts.size());
 
         String warning = buildWarning(loadedChunks.size(), unloadedChunks.size(), context.jobActive);
@@ -476,17 +530,37 @@ public final class WorldQueryService {
         return array;
     }
 
-    private static boolean matches(BlockState state, List<BlockMatcher> filters) {
+    private static boolean matches(
+            BlockState state,
+            List<BlockMatcher> filters,
+            Map<BlockState, Boolean> cache) {
         if (filters.isEmpty()) {
             return true;
         }
-        String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+        Boolean cached = cache.get(state);
+        if (cached != null) {
+            return cached;
+        }
+        boolean result = false;
         for (BlockMatcher filter : filters) {
-            if (filter.matches(id)) {
-                return true;
+            if (filter.matches(state)) {
+                result = true;
+                break;
             }
         }
-        return false;
+        cache.put(state, result);
+        return result;
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static String propertyValue(BlockState state, String name) {
+        for (var property : state.getProperties()) {
+            if (property.getName().equals(name)) {
+                Comparable value = state.getValue((Property) property);
+                return ((Property) property).getName(value);
+            }
+        }
+        return null;
     }
 
     private static QuerySpec parseSpec(JsonObject message, String kind, Level level) {
@@ -510,7 +584,7 @@ public final class WorldQueryService {
             boolean includeTopBlock = !message.has("includeTopBlock") || message.get("includeTopBlock").getAsBoolean();
             return new QuerySpec(
                     kind, x1, level.getMinY(), z1, x2, level.getMaxY(), z2, false,
-                    List.of(), true, 0, false, type, includeTopBlock, false, null, false);
+                    List.of(), true, 0, false, type, includeTopBlock, false, null, false, false);
         }
 
         if ("entities".equals(kind)) {
@@ -557,7 +631,7 @@ public final class WorldQueryService {
             return new QuerySpec(
                     kind, x1, y1, z1, x2, y2, z2, clampedY,
                     List.of(), true, limit, false,
-                    Heightmap.Types.WORLD_SURFACE, false, false, entityType, includeNbt);
+                    Heightmap.Types.WORLD_SURFACE, false, false, entityType, includeNbt, false);
         }
 
         int[] from = readInts(message, "from", 3);
@@ -589,17 +663,21 @@ public final class WorldQueryService {
         }
 
         int limit = DEFAULT_LIMIT;
-        if (message.has("limit")) {
-            limit = Math.clamp(message.get("limit").getAsInt(), 1, MAX_RETURNED);
-        }
         boolean skipAir = !message.has("skipAir") || message.get("skipAir").getAsBoolean();
         boolean summary = message.has("summary") && message.get("summary").getAsBoolean();
-        boolean includeData = message.has("includeData") && message.get("includeData").getAsBoolean();
+        boolean compact = message.has("compact") && message.get("compact").getAsBoolean();
+        boolean includeData = !compact && message.has("includeData") && message.get("includeData").getAsBoolean();
+        if (message.has("limit")) {
+            int max = compact ? MAX_COMPACT_RETURNED : MAX_RETURNED;
+            limit = Math.clamp(message.get("limit").getAsInt(), 1, max);
+        } else if (compact) {
+            limit = DEFAULT_COMPACT_LIMIT;
+        }
         List<BlockMatcher> filters = parseFilters(message);
         return new QuerySpec(
                 kind, x1, y1, z1, x2, y2, z2, clampedY,
                 filters, skipAir, limit, summary, Heightmap.Types.WORLD_SURFACE, false,
-                includeData, null, false);
+                includeData, null, false, compact);
     }
 
     private static List<BlockMatcher> parseFilters(JsonObject message) {
@@ -619,6 +697,29 @@ public final class WorldQueryService {
             if (raw.isEmpty()) {
                 continue;
             }
+            Map<String, String> props = new HashMap<>();
+            int bracket = raw.indexOf('[');
+            if (bracket >= 0) {
+                if (!raw.endsWith("]")) {
+                    throw new QueryException("invalid_filter", "invalid state filter: " + raw);
+                }
+                String body = raw.substring(bracket + 1, raw.length() - 1);
+                raw = raw.substring(0, bracket);
+                if (!body.isBlank()) {
+                    for (String pair : body.split(",")) {
+                        int eq = pair.indexOf('=');
+                        if (eq <= 0) {
+                            throw new QueryException("invalid_filter", "invalid state filter property: " + pair);
+                        }
+                        String key = pair.substring(0, eq).trim();
+                        String value = pair.substring(eq + 1).trim();
+                        if (key.isEmpty() || value.isEmpty()) {
+                            throw new QueryException("invalid_filter", "invalid state filter property: " + pair);
+                        }
+                        props.put(key, value);
+                    }
+                }
+            }
             if (raw.indexOf(':') < 0) {
                 raw = "minecraft:" + raw;
             }
@@ -626,7 +727,7 @@ public final class WorldQueryService {
             if (wildcard) {
                 raw = raw.substring(0, raw.length() - 1);
             }
-            filters.add(new BlockMatcher(raw, wildcard));
+            filters.add(new BlockMatcher(raw, wildcard, Map.copyOf(props)));
         }
         return filters;
     }
@@ -669,9 +770,30 @@ public final class WorldQueryService {
         return mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
     }
 
-    private record BlockMatcher(String prefix, boolean wildcard) {
-        boolean matches(String id) {
-            return wildcard ? id.startsWith(prefix) : id.equals(prefix);
+    private record BlockMatcher(String prefix, boolean wildcard, Map<String, String> props) {
+        boolean matches(BlockState state) {
+            String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+            if (wildcard ? !id.startsWith(prefix) : !id.equals(prefix)) {
+                return false;
+            }
+            if (props.isEmpty()) {
+                return true;
+            }
+            for (Map.Entry<String, String> entry : props.entrySet()) {
+                String actual = propertyValue(state, entry.getKey());
+                if (actual == null) {
+                    return false;
+                }
+                String expected = entry.getValue();
+                if (expected.endsWith("*")) {
+                    if (!actual.startsWith(expected.substring(0, expected.length() - 1))) {
+                        return false;
+                    }
+                } else if (!actual.equals(expected)) {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -692,7 +814,8 @@ public final class WorldQueryService {
             boolean includeTopBlock,
             boolean includeData,
             String entityType,
-            boolean includeNbt) {
+            boolean includeNbt,
+            boolean compact) {
     }
 
     private record QueryContext(

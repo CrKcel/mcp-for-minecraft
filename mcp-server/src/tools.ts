@@ -18,14 +18,17 @@ import { runBuildScript } from "./sandbox.js";
 import type {
   BlockQueryResult,
   Bounds,
+  CompactBlockSample,
   DataOp,
   EntityOp,
   EntityQueryResult,
   HeightmapQueryResult,
+  Op,
   Palette,
   PaletteEntry,
   PlayerState,
   ScreenshotResult,
+  WorldSample,
 } from "./types.js";
 
 const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world, rng/noise2/noise3/fbm2, THREE (three.js core).
@@ -33,9 +36,16 @@ const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials)
 Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
 player's block position at script start when no anchor is given. player.block is always the player's
 real block position. The sandbox is synchronous. For terrain-adaptive builds pass worldSample
-(a heightmap rectangle) to run_build_script; it is exposed as world.height(x,z), world.topBlock(x,z)
-and world.loaded(x,z), returning null outside the sample or for unloaded columns. Query first, then
-pass an explicit anchor for reproducible, ground-aligned builds.
+(heightmap and/or blocks) to run_build_script; heightmaps are exposed as world.height(x,z),
+world.topBlock(x,z) and world.loaded(x,z); block samples add world.getBlock(x,y,z),
+world.blocks(from,to) and world.eachBlock(from,to,fn). Query first, then pass an explicit anchor for
+reproducible, ground-aligned builds.
+
+Orientation: stair facing is the high/ascend direction (the full side of the step); half=bottom|top selects the slab half.
+Slab type=bottom|top|double. b.trapdoor({on}) takes the supporting face (north/east/south/west/up/
+down). b.mount local axes are x=right, y=up, z=outward when viewed from outside the wall.
+Layout-dependent states (stair shape, fence/wall/pane connections, gate in_wall) are filled
+automatically after the script unless autoState:false is passed; explicit properties always win.
 
 Vectors: b.at(x,y,z), .add(dx,dy,dz), .above(n), .below(n), .north/.south/.east/.west(n).
 
@@ -51,10 +61,35 @@ Builder:
   b.replaceRecorded(from, to, match, block)          recolour already-recorded blocks only; match = block id, "prefix:*", array, or true
   b.copyRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?})  copy recorded blocks; returns the copied count
   b.moveRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?})  same, but removes the source
+  b.snapshotRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?, deriveStates?, overwrite?})
+                                                      import existing world blocks from worldSample.blocks;
+                                                      deriveStates (default true) strips stair/connection
+                                                      props so the solver recomputes them at the new location;
+                                                      call at top level (it uses world coordinates)
   b.clear(from, to)                                  fill with air
   b.each(from, to, (pos, ix, iy, iz) => blockSpec)   pattern callback; return null to skip
   b.group({at, rotate, mirror, variantSpace?, repeat:{count, step}}, fn)  transform + repeat; b.array is an alias
+  b.mount({at, face}, fn)                             face-local detail frame (x=right, y=up, z=outward)
+  b.stamp(patternRows, {at, face, legend, mirror?})  character-matrix facade; space/. skip, _ air
   b.count(); b.log("...")
+
+Fine-detail helpers:
+  b.stair({at, facing?, half?, shape?, material})    omit shape (or shape:"auto") to let the solver decide
+  b.slab({at, type?:"bottom"|"top"|"double", material})
+  b.trapdoor({at, on?, facing?, half?, open?, material})  on = supporting face
+  b.fenceGate({at, facing?, open?, material})
+  b.slabRun({from, to, width, type, material})       level slab strip
+  b.stairPath({from, points?, to?, width?, rise?, material})  L-shaped/curved stair runs
+  b.sill({at, face, width, style:"slab"|"stairs", material})
+  b.trim({at, face, length, style:"simple"|"base"|"cornice", material}) / b.cornice(...)
+  b.shutter({at, face, width, height, material, open?})   vertical trapdoor slats
+  b.hatch({at, face:"up"|"down", width?, depth?, material, open?})
+  b.louver({at, face, width, height, material})      shutter with alternating halves
+  b.balustrade({from, to, material, style:"fence"|"wall"|"pane", postEvery?, postHeight?, gateAt?})
+  b.pergola({from, to, height, material, postEvery?, crossBeams?})
+  b.trellis({at, face, width, height, material, spacing?})
+  b.arch({at, face, width, height?, style:"round"|"flat"|"segmental", material, carve?})
+                                                      blocky arch cutout/frame; widths >= 7 read better
 
 Building components (use material forms automatically):
   b.roof({base, size:[w,d], height, type:"gable"|"hip"|"shed"|"pyramid"|"flat", axis:"x"|"z", overhang, material,
@@ -83,9 +118,9 @@ Decorations (block entities + entities; applied after blocks):
   Decorations work inside b.group; positions/facing/yaw rotate and mirror. Raw NBT orientation fields are not rewritten.
 
 Materials:
-  const stone = mat.family("stone_bricks");   // {block, stairs, slab, wall, fence, pane}
+  const stone = mat.family("stone_bricks");   // {block, stairs, slab, wall, fence, fence_gate, pane, trapdoor, door}
   const m = mat({block:"stone_bricks", variants:[["mossy_stone_bricks",0.08]], stairs:"stone_brick_stairs", seed:7});
-  mat.family finds matching stairs/slab/wall/fence/pane ids by name where they exist.
+  mat.family finds matching stairs/slab/wall/fence/gate/pane/trapdoor/door ids by name where they exist.
   Variants are deterministic; by default a group picks variants in local space, so repeated copies match.
   Use variantSpace:"world" for per-copy variation, and a fixed seed for reproducible builds.
 
@@ -95,6 +130,7 @@ Transforms:
   (facing/axis/shape/hinge/connections) are remapped automatically. Mirror is around the group origin.
   repeat.step is in world axes (it is added after rotate/mirror).
   copyRegion/moveRegion operate on already committed blocks; they do not see writes captured inside a b.group callback.
+  snapshotRegion reads from worldSample.blocks and is the way to reuse or rotate an existing build.
 
 Noise:
   noise2(x,z,{scale,seed}), noise3(x,y,z,{scale,seed}), fbm2(x,z,{octaves,scale,seed}), rng(seed)
@@ -112,8 +148,8 @@ three.js meshes (optional, real THREE core is loaded in the sandbox):
 
 Blocks: "oak_planks" or "minecraft:oak_planks"; properties allowed: "oak_stairs[facing=north,half=bottom]".
 Unknown block ids, unknown properties, invalid values and duplicate properties throw immediately with coordinates.
-The palette carries the registry's property schema; generated states (stairs/connections) are validated by the game
-on submission and any remaining invalid entries appear in invalidSamples.
+Stair shapes and fence/wall/pane connections are derived after the script; explicit states are preserved.
+Remaining invalid entries are reported in invalidSamples by the game on submission.
 
 Palette (nearest colour uses CIELAB):
   palette.nearest("#c8b28a", {category:"planks"}) -> block id
@@ -157,8 +193,21 @@ function fitMultiViewSize(
   return { width: w, height: h, scale: Number((w / width).toFixed(3)) };
 }
 
-function decorSummary(dataOps: DataOp[], entityOps: EntityOp[]) {
-  const typeCounts = new Map<string, number>();
+function autoStateHint(stats: { shapes: number; connections: number } | undefined): string | null {
+  if (!stats || stats.shapes + stats.connections === 0) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (stats.shapes > 0) {
+    parts.push(`${stats.shapes} stair shape(s)`);
+  }
+  if (stats.connections > 0) {
+    parts.push(`${stats.connections} connection state group(s)`);
+  }
+  return `autoState filled ${parts.join(" and ")} from the final layout.`;
+}
+
+function decorSummary(dataOps: DataOp[], entityOps: EntityOp[]) {  const typeCounts = new Map<string, number>();
   for (const entity of entityOps) {
     typeCounts.set(entity.type, (typeCounts.get(entity.type) ?? 0) + 1);
   }
@@ -229,6 +278,43 @@ function boundsFromCorners(a: [number, number, number], b: [number, number, numb
   };
 }
 
+function expandBounds(bounds: Bounds, radius: number): Bounds {
+  return {
+    minX: bounds.minX - radius,
+    minY: bounds.minY - radius,
+    minZ: bounds.minZ - radius,
+    maxX: bounds.maxX + radius,
+    maxY: bounds.maxY + radius,
+    maxZ: bounds.maxZ + radius,
+  };
+}
+
+function compactToSample(result: BlockQueryResult): CompactBlockSample | null {
+  if (!result.blockTable || !result.cells) {
+    return null;
+  }
+  return {
+    from: result.from,
+    to: result.to,
+    blockTable: result.blockTable,
+    cells: result.cells,
+  };
+}
+
+function compactToOps(result: BlockQueryResult): Op[] {
+  if (!result.blockTable || !result.cells) {
+    return [];
+  }
+  const ops: Op[] = [];
+  for (const cell of result.cells) {
+    const block = result.blockTable[cell[3]];
+    if (typeof block === "string") {
+      ops.push({ x: cell[0], y: cell[1], z: cell[2], block });
+    }
+  }
+  return ops;
+}
+
 const SKIP_HINTS: Record<string, string> = {
   out_of_world: "Some blocks were outside the world height range.",
   noop: "Some blocks were already in the target state.",
@@ -272,7 +358,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         "without op level 2 outside singleplayer. Scripts can also place signs, banners, containers, item frames, " +
         "armor stands and other decorations. Use query_blocks (includeData for block entities) and query_entities for " +
         "authoritative verification, and capture_view for visuals. Set preview:true to compile and return an isometric PNG " +
-        "without placing blocks (previewView: iso/back/top); set dryRun:true for statistics only.\n\n" +
+        "without placing blocks (previewView: iso/back/top); set dryRun:true for statistics only. " +
+        "Stair shapes and fence/wall/pane connections are derived automatically; previewFocus zooms into a detail region, " +
+        "previewContext draws existing world blocks dimmed around it, and worldSample.blocks exposes existing states to " +
+        "the script for edits and b.snapshotRegion.\n\n" +
         SCRIPTING_GUIDE,
       inputSchema: {
         script: z.string().describe("JavaScript source using b, palette and player"),
@@ -312,6 +401,32 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 5)"),
         jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 120)"),
         maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
+        autoState: z
+          .boolean()
+          .optional()
+          .describe(
+            "Fill layout-dependent states (stair shapes, fence/wall/pane connections, gate in_wall) before preview or placement (default true). Explicit properties are never overwritten.",
+          ),
+        previewFocus: z
+          .object({
+            from: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+            to: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+          })
+          .optional()
+          .describe("With preview:true, render and frame only this region (useful for inspecting fine details)"),
+        previewContext: z
+          .boolean()
+          .optional()
+          .describe(
+            "With preview:true, fetch existing world blocks around the build and render them dimmed as context (does not require op)",
+          ),
+        previewContextRadius: z
+          .number()
+          .int()
+          .min(0)
+          .max(32)
+          .optional()
+          .describe("Padding around the preview focus/bbox when previewContext is true (default 4)"),
         worldSample: z
           .object({
             heightmap: z
@@ -326,6 +441,27 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               })
               .optional()
               .describe("Prefetch a heightmap and expose it to the script as world.height(x,z), world.topBlock(x,z), world.loaded(x,z)"),
+            blocks: z
+              .object({
+                from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
+                to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Opposite corner [x,y,z]"),
+                includeAir: z.boolean().optional().describe("Include air cells in the sample (default false)"),
+                limit: z
+                  .number()
+                  .int()
+                  .min(1)
+                  .max(262_144)
+                  .optional()
+                  .describe("Maximum returned cells (default 65536); a truncated sample is reported"),
+                filter: z
+                  .union([z.string(), z.array(z.string())])
+                  .optional()
+                  .describe('Optional block id/prefix/state filter, e.g. "minecraft:oak_stairs[shape=outer_*]"'),
+              })
+              .optional()
+              .describe(
+                "Prefetch existing block states and expose world.getBlock(x,y,z), world.blocks(from,to), world.eachBlock(...) plus b.snapshotRegion",
+              ),
           })
           .optional()
           .describe("Read world data before running the script; the sandbox itself stays synchronous"),
@@ -354,16 +490,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             }
           }
           const palette = await mod.getPalette();
-          let worldSample: {
-            heightmap: {
-              from: [number, number];
-              to: [number, number];
-              width: number;
-              depth: number;
-              ys: Array<number | null>;
-              blocks?: Array<string | null>;
-            };
-          } | undefined;
+          let worldSample: WorldSample | undefined;
+          const sampleWarnings: string[] = [];
+          let blockSampleMeta: Record<string, unknown> | undefined;
           if (args.worldSample?.heightmap) {
             try {
               const sampled = (await mod.worldQuery({
@@ -384,6 +513,51 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               return errorResult(`World sample failed: ${(error as Error).message}`);
             }
           }
+          if (args.worldSample?.blocks) {
+            const request = args.worldSample.blocks;
+            try {
+              const sampled = (await mod.worldQuery({
+                kind: "blocks",
+                from: request.from,
+                to: request.to,
+                skipAir: !request.includeAir,
+                compact: true,
+                limit: request.limit ?? 65_536,
+                filter: request.filter,
+              })) as BlockQueryResult;
+              const compact = compactToSample(sampled);
+              if (!compact) {
+                throw new Error("the mod did not return a compact block sample");
+              }
+              worldSample = { ...(worldSample ?? {}), blocks: compact };
+              blockSampleMeta = {
+                from: sampled.from,
+                to: sampled.to,
+                cells: compact.cells.length,
+                matched: sampled.matched,
+                truncated: sampled.truncated,
+              };
+              if (sampled.truncated) {
+                sampleWarnings.push(
+                  `World block sample was truncated at ${compact.cells.length} cells; ` +
+                    "raise worldSample.blocks.limit or narrow the region.",
+                );
+              }
+              if (sampled.unloadedChunks > 0) {
+                sampleWarnings.push(
+                  `${sampled.unloadedChunks} unloaded chunk(s) in the block sample were skipped.`,
+                );
+              }
+            } catch (error) {
+              return errorResult(`World block sample failed: ${(error as Error).message}`);
+            }
+          }
+          if (args.previewFocus && !args.preview) {
+            return errorResult("previewFocus requires preview:true.");
+          }
+          if (args.previewContext && !args.preview) {
+            return errorResult("previewContext requires preview:true.");
+          }
           let result;
           try {
             result = await runBuildScript(args.script, {
@@ -393,6 +567,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               world: worldSample,
               timeoutMs: (args.scriptTimeoutSeconds ?? 5) * 1000,
               maxOps: args.maxOps ?? 500_000,
+              autoState: args.autoState ?? true,
             });
           } catch (error) {
             return errorResult(`Script failed: ${(error as Error).message}`);
@@ -405,14 +580,23 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           );
           const worldMeta = worldSample
             ? {
-                from: worldSample.heightmap.from,
-                to: worldSample.heightmap.to,
-                width: worldSample.heightmap.width,
-                depth: worldSample.heightmap.depth,
+                ...(worldSample.heightmap
+                  ? {
+                      from: worldSample.heightmap.from,
+                      to: worldSample.heightmap.to,
+                      width: worldSample.heightmap.width,
+                      depth: worldSample.heightmap.depth,
+                    }
+                  : {}),
+                ...(blockSampleMeta ? { blocks: blockSampleMeta } : {}),
               }
             : undefined;
           const overlap = playerOverlap(result.bbox, player, result.ops);
-          const warnings = dryRunWarnings(summary, overlap);
+          const warnings = [
+            ...dryRunWarnings(summary, overlap),
+            ...sampleWarnings,
+            ...(result.autoState?.warnings ?? []),
+          ];
           const decor = decorSummary(result.dataOps, result.entityOps);
 
           if (result.error) {
@@ -435,6 +619,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               playerBlock: result.playerBlock,
               playerOverlap: overlap,
               decor,
+              autoState: result.autoState,
               warnings: [...warnings, "The script threw; no blocks or decorations were placed."],
               logs: result.logs,
               hint: "Fix the script error and retry.",
@@ -449,16 +634,21 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               playerBlock: result.playerBlock,
               worldSample: worldMeta,
               stats: result.stats,
+              autoState: result.autoState,
               logs: result.logs,
             });
           }
           if (args.preview) {
             const previewView = args.previewView ?? "iso";
+            const previewFocus = args.previewFocus
+              ? boundsFromCorners(args.previewFocus.from, args.previewFocus.to)
+              : undefined;
             if (result.ops.length === 0) {
               return textResult({
                 preview: true,
                 blocks: 0,
                 decor,
+                autoState: result.autoState,
                 origin: result.origin,
                 anchorApplied: result.anchorApplied,
                 bbox: result.bbox,
@@ -470,11 +660,56 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                   "remove preview:true to place them, then verify with capture_view, query_blocks includeData or query_entities.",
               });
             }
+            let contextOps: Op[] | undefined;
+            let contextMeta: Record<string, unknown> | undefined;
+            const previewHints: string[] = [];
+            if (args.previewContext) {
+              const contextBase = previewFocus ?? result.bbox;
+              if (!contextBase) {
+                previewHints.push("previewContext was requested but the build has no bounds to sample around.");
+              } else {
+                const region = expandBounds(contextBase, args.previewContextRadius ?? 4);
+                try {
+                  const sampled = (await mod.worldQuery({
+                    kind: "blocks",
+                    from: [region.minX, region.minY, region.minZ],
+                    to: [region.maxX, region.maxY, region.maxZ],
+                    skipAir: true,
+                    compact: true,
+                    limit: 100_000,
+                  })) as BlockQueryResult;
+                  contextOps = compactToOps(sampled);
+                  contextMeta = {
+                    from: [region.minX, region.minY, region.minZ],
+                    to: [region.maxX, region.maxY, region.maxZ],
+                    blocks: contextOps.length,
+                    truncated: sampled.truncated,
+                  };
+                  if (sampled.truncated) {
+                    previewHints.push(
+                      "Preview context was truncated; narrow previewFocus or reduce previewContextRadius.",
+                    );
+                  }
+                  if (sampled.unloadedChunks > 0) {
+                    previewHints.push(
+                      `${sampled.unloadedChunks} unloaded chunk(s) were skipped in the preview context.`,
+                    );
+                  }
+                } catch (error) {
+                  contextMeta = { error: (error as Error).message };
+                  previewHints.push(`Preview context could not be read: ${(error as Error).message}`);
+                }
+              }
+            }
             const preview = renderIsometric(result.ops, palette, {
               size: args.previewSize ?? 768,
               view: previewView,
+              focus: previewFocus,
+              contextOps,
             });
-            const htmlPreview = args.previewHtml ? writeHtmlPreview(result.ops, palette) : null;
+            const htmlPreview = args.previewHtml
+              ? writeHtmlPreview(result.ops, palette, { focus: previewFocus, contextOps })
+              : null;
             const response: Record<string, unknown> = {
               preview: true,
               blocks: summary.blocks,
@@ -492,6 +727,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               playerBlock: result.playerBlock,
               playerOverlap: overlap,
               decor,
+              autoState: result.autoState,
+              previewFocus: previewFocus ?? null,
+              previewContext: contextMeta ?? null,
               warnings,
               image: {
                 view: previewView,
@@ -500,6 +738,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                 scale: preview.scale,
                 visibleBlocks: preview.visibleBlocks,
                 totalBlocks: preview.totalBlocks,
+                contextBlocks: preview.contextBlocks,
               },
               htmlPreview,
               logs: result.logs,
@@ -507,6 +746,13 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             const hints: string[] = [
               "This is a preview; no blocks were placed. Remove preview:true to build.",
             ];
+            if (previewHints.length > 0) {
+              hints.push(...previewHints);
+            }
+            const autoHint = autoStateHint(result.autoState);
+            if (autoHint) {
+              hints.push(autoHint);
+            }
             if (decor.dataOps > 0 || decor.entityOps > 0) {
               hints.push(
                 `Preview renders blocks only; ${decor.dataOps} block-entity op(s) and ${decor.entityOps} entity op(s) ` +
@@ -557,6 +803,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               playerBlock: result.playerBlock,
               playerOverlap: overlap,
               decor,
+              autoState: result.autoState,
               warnings,
               sample: result.ops.slice(0, 10),
               logs: result.logs,
@@ -572,6 +819,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               "Dry-run checks block ids only. Property validity and decoration NBT/entity ids are confirmed by the game " +
                 "on submission; use query_blocks first to inspect existing blocks.",
             );
+            const autoHint = autoStateHint(result.autoState);
+            if (autoHint) {
+              hints.push(autoHint);
+            }
             if (hints.length > 0) {
               response.hint = hints.join(" ");
             }
@@ -594,6 +845,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             ...job,
             requestedBlocks: result.ops.length,
             decor,
+            autoState: result.autoState,
             origin: job.origin ?? result.origin,
             anchorApplied: result.anchorApplied,
             bbox: job.bbox ?? result.bbox,
@@ -603,6 +855,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             logs: result.logs,
           };
           const hints: string[] = [];
+          const autoHint = autoStateHint(result.autoState);
+          if (autoHint) {
+            hints.push(autoHint);
+          }
           if (job.status === "running") {
             hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
           }
@@ -691,21 +947,29 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         "so results stay correct even when the client view is paused or stale. Air is skipped by default. " +
         "Returns matched/returned/truncated counts, per-block-id counts, and a list of hits capped by limit. " +
         "Set includeData:true to attach block entity SNBT (signs, banners, containers) for up to 64 hits. " +
-        "Volumes above 1,000,000 blocks are rejected; unloaded chunks are reported and skipped.",
+        "Set compact:true to return a block table + integer cells instead of hit objects (large regions); " +
+        "combine with summary:true for full-state counts. Filters accept ids, prefixes and state patterns " +
+        'such as "minecraft:oak_stairs[shape=outer_*]". Volumes above 1,000,000 blocks are rejected; unloaded chunks are reported and skipped.',
       inputSchema: {
         from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
         to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Opposite corner [x,y,z]"),
         filter: z
           .union([z.string(), z.array(z.string())])
           .optional()
-          .describe('Block id or prefix pattern ending in "*", e.g. "minecraft:oak_*"'),
+          .describe(
+            'Block id, prefix pattern ending in "*", or state pattern, e.g. "minecraft:oak_*" or "minecraft:oak_stairs[facing=north,shape=outer_*]"',
+          ),
         skipAir: z.boolean().optional().describe("Skip air blocks (default true)"),
-        limit: z.number().int().min(1).max(10000).optional().describe("Maximum hits to return (default 1000)"),
-        summary: z.boolean().optional().describe("Include per-block-id counts (top 100)"),
+        limit: z.number().int().min(1).max(262_144).optional().describe("Maximum hits/cells to return (default 1000)"),
+        summary: z.boolean().optional().describe("Include per-block-id counts (top 100) and per-state counts (top 100)"),
+        compact: z
+          .boolean()
+          .optional()
+          .describe("Return a compact block table + [x,y,z,index] cells; recommended for large regions"),
         includeData: z
           .boolean()
           .optional()
-          .describe("Attach block entity SNBT to hits (up to 64 block entities, 4 KiB each)"),
+          .describe("Attach block entity SNBT to hits (up to 64 block entities, 4 KiB each; ignored when compact:true)"),
       },
       async handler(args) {
         try {
@@ -720,6 +984,11 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           }
           const result = (await mod.worldQuery({ kind: "blocks", ...args })) as BlockQueryResult;
           const hints: string[] = [];
+          if (result.compact) {
+            hints.push(
+              "compact:true returns blockTable + [x,y,z,index] cells; block entity data is omitted. Use summary:true for state counts.",
+            );
+          }
           if (result.truncated) {
             hints.push(
               `Only ${result.returned} of ${result.matched} matches were returned; narrow the region or add filters.`,

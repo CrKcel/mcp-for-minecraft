@@ -1,8 +1,10 @@
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseHex } from "./color.js";
 import { baseBlockId, isAirBlock } from "./diagnostics.js";
-import type { Op, Palette } from "./types.js";
+import { previewBlockBoxes } from "./preview.js";
+import type { Bounds, Op, Palette } from "./types.js";
 
 let threeSource: string | null | undefined;
 
@@ -18,34 +20,92 @@ function getThreeSource(): string | null {
   return threeSource;
 }
 
+export interface HtmlPreviewOptions {
+  focus?: Bounds;
+  contextOps?: Op[];
+  dimContext?: boolean;
+}
+
 export interface HtmlPreviewResult {
   path: string;
   bytes: number;
   blocks: number;
+  boxes: number;
+  contextBlocks: number;
+}
+
+function dimHex(hex: string, amount = 0.62): string {
+  try {
+    const rgb = parseHex(hex);
+    const bg = parseHex("#151a21");
+    const mix = (a: number, b: number) => Math.round((a * (1 - amount) + b * amount) * 255);
+    return `#${[mix(rgb.r, bg.r), mix(rgb.g, bg.g), mix(rgb.b, bg.b)]
+      .map((value) => value.toString(16).padStart(2, "0"))
+      .join("")}`;
+  } catch {
+    return hex;
+  }
 }
 
 /**
- * Writes a self-contained three.js viewer for humans. The AI continues to use
- * the PNG preview; this file is for orbiting/zooming a build in a browser.
+ * Writes a self-contained three.js viewer for humans. Block models use the
+ * same sub-block geometry as the PNG preview, so stairs, slabs, trapdoors and
+ * fences render with their real proportions.
  */
-export function writeHtmlPreview(ops: Op[], palette: Palette): HtmlPreviewResult | null {
+export function writeHtmlPreview(
+  ops: Op[],
+  palette: Palette,
+  options: HtmlPreviewOptions = {},
+): HtmlPreviewResult | null {
   const three = getThreeSource();
   if (!three) {
     return null;
   }
-  const fallback = "#969491";
   const colors = new Map<string, string>();
   for (const entry of palette.blocks) {
     colors.set(entry.id, entry.hex);
   }
-  const visible = ops.filter((op) => !isAirBlock(op.block));
-  const blocks = visible.map((op) => [
-    op.x,
-    op.y,
-    op.z,
-    colors.get(baseBlockId(op.block)) ?? fallback,
-  ]);
-  const source = JSON.stringify(blocks);
+  const focus = options.focus;
+  const inFocus = (x: number, y: number, z: number): boolean =>
+    !focus ||
+    (x >= focus.minX && x <= focus.maxX && y >= focus.minY && y <= focus.maxY && z >= focus.minZ && z <= focus.maxZ);
+
+  const visible = ops.filter((op) => !isAirBlock(op.block) && inFocus(op.x, op.y, op.z));
+  const buildKeys = new Set(ops.map((op) => `${op.x},${op.y},${op.z}`));
+  const context = (options.contextOps ?? []).filter(
+    (op) => !isAirBlock(op.block) && inFocus(op.x, op.y, op.z) && !buildKeys.has(`${op.x},${op.y},${op.z}`),
+  );
+  const dim = options.dimContext !== false;
+  const boxes: Array<[number, number, number, number, number, number, string]> = [];
+  for (const op of context) {
+    const color = dimHex(colors.get(baseBlockId(op.block)) ?? "#969491");
+    for (const box of previewBlockBoxes(op.block)) {
+      boxes.push([
+        op.x + box.x0,
+        op.y + box.y0,
+        op.z + box.z0,
+        op.x + box.x1,
+        op.y + box.y1,
+        op.z + box.z1,
+        color,
+      ]);
+    }
+  }
+  for (const op of visible) {
+    const color = colors.get(baseBlockId(op.block)) ?? "#969491";
+    for (const box of previewBlockBoxes(op.block)) {
+      boxes.push([
+        op.x + box.x0,
+        op.y + box.y0,
+        op.z + box.z0,
+        op.x + box.x1,
+        op.y + box.y1,
+        op.z + box.z1,
+        color,
+      ]);
+    }
+  }
+  const source = JSON.stringify(boxes);
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -60,14 +120,14 @@ export function writeHtmlPreview(ops: Op[], palette: Palette): HtmlPreviewResult
 </style>
 </head>
 <body>
-<div id="info">${visible.length} blocks · drag to orbit · wheel to zoom</div>
+<div id="info">${visible.length} blocks · ${boxes.length} boxes${context.length ? ` · ${context.length} context` : ""} · drag to orbit · wheel to zoom</div>
 <div id="hint">MCP for Minecraft · three.js</div>
 <script>${three.replace(/<\/script/gi, "<\\/script")}</script>
 <script>
 (function () {
   "use strict";
-  var BLOCKS = ${source};
-  if (!BLOCKS.length) {
+  var BOXES = ${source};
+  if (!BOXES.length) {
     document.getElementById("info").textContent = "No non-air blocks";
     return;
   }
@@ -90,32 +150,42 @@ export function writeHtmlPreview(ops: Op[], palette: Palette): HtmlPreviewResult
   var minX = Infinity, minY = Infinity, minZ = Infinity;
   var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   var i;
-  for (i = 0; i < BLOCKS.length; i++) {
-    var b = BLOCKS[i];
+  for (i = 0; i < BOXES.length; i++) {
+    var b = BOXES[i];
     if (b[0] < minX) minX = b[0];
     if (b[1] < minY) minY = b[1];
     if (b[2] < minZ) minZ = b[2];
-    if (b[0] > maxX) maxX = b[0];
-    if (b[1] > maxY) maxY = b[1];
-    if (b[2] > maxZ) maxZ = b[2];
+    if (b[3] > maxX) maxX = b[3];
+    if (b[4] > maxY) maxY = b[4];
+    if (b[5] > maxZ) maxZ = b[5];
   }
-  var target = new THREE.Vector3((minX + maxX + 1) / 2, (minY + maxY + 1) / 2, (minZ + maxZ + 1) / 2);
+  var target = new THREE.Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
   var diagonal = Math.sqrt(
-    Math.pow(maxX - minX + 1, 2) + Math.pow(maxY - minY + 1, 2) + Math.pow(maxZ - minZ + 1, 2)
+    Math.pow(maxX - minX, 2) + Math.pow(maxY - minY, 2) + Math.pow(maxZ - minZ, 2)
   );
-  var radius = Math.max(8, diagonal * 1.15);
+  function fitRadius() {
+    var halfV = camera.fov * Math.PI / 360;
+    var halfH = Math.atan(Math.tan(halfV) * camera.aspect);
+    var half = Math.min(halfV, halfH);
+    return Math.max(8, (diagonal / 2) / Math.max(0.05, Math.sin(half)) * 1.05);
+  }
+  var radius = fitRadius();
   var theta = Math.PI * 0.25;
   var phi = Math.PI * 0.32;
   var geometry = new THREE.BoxGeometry(1, 1, 1);
   var material = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  var mesh = new THREE.InstancedMesh(geometry, material, BLOCKS.length);
+  var mesh = new THREE.InstancedMesh(geometry, material, BOXES.length);
   var matrix = new THREE.Matrix4();
   var color = new THREE.Color();
-  for (i = 0; i < BLOCKS.length; i++) {
-    var block = BLOCKS[i];
-    matrix.makeTranslation(block[0] + 0.5, block[1] + 0.5, block[2] + 0.5);
+  for (i = 0; i < BOXES.length; i++) {
+    var box = BOXES[i];
+    var sx = box[3] - box[0];
+    var sy = box[4] - box[1];
+    var sz = box[5] - box[2];
+    matrix.makeScale(sx, sy, sz);
+    matrix.setPosition((box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2);
     mesh.setMatrixAt(i, matrix);
-    mesh.setColorAt(i, color.set(block[3]));
+    mesh.setColorAt(i, color.set(box[6]));
   }
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -170,5 +240,11 @@ export function writeHtmlPreview(ops: Op[], palette: Palette): HtmlPreviewResult
   const dir = mkdtempSync(join(tmpdir(), "mcp-minecraft-preview-"));
   const path = join(dir, "preview.html");
   writeFileSync(path, html, "utf8");
-  return { path, bytes: Buffer.byteLength(html), blocks: visible.length };
+  return {
+    path,
+    bytes: Buffer.byteLength(html),
+    blocks: visible.length,
+    boxes: boxes.length,
+    contextBlocks: context.length,
+  };
 }

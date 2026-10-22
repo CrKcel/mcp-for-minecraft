@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { DSL_BOOTSTRAP } from "./dsl.js";
+import { solveStates, type AutoStateStats } from "./stateSolver.js";
 import type { Bounds, DataOp, EntityOp, Op, Palette, PlayerState, WorldSample } from "./types.js";
 
 let threeSource: string | null | undefined;
@@ -24,6 +25,7 @@ export interface SandboxOptions {
   world?: WorldSample | null;
   timeoutMs?: number;
   maxOps?: number;
+  autoState?: boolean;
 }
 
 export interface SandboxStats {
@@ -45,6 +47,7 @@ export interface SandboxResult {
   bbox: Bounds | null;
   playerBlock: [number, number, number];
   stats: SandboxStats;
+  autoState?: AutoStateStats;
   error?: string;
   errorLocation?: string;
   errorStack?: string;
@@ -192,6 +195,12 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   if (typeof parsed.stats.internalOverwrites !== "number") {
     parsed.stats.internalOverwrites = 0;
   }
+  parsed.autoState = solveStates(parsed.ops, {
+    palette: options.palette,
+    world: options.world,
+    autoState: options.autoState,
+    bbox: parsed.bbox,
+  });
   if (scriptError) {
     parsed.error = scriptError;
     if (scriptLocation) {

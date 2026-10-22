@@ -60,7 +60,7 @@ export interface ReconnectInfo {
   scheduled: boolean;
 }
 
-const PROTOCOL = 6;
+const PROTOCOL = 7;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;

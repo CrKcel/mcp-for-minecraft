@@ -260,7 +260,8 @@ export const DSL_BOOTSTRAP = String.raw`
       forms = Object.create(null);
       var suffixes = {
         stairs: '_stairs', slab: '_slab', wall: '_wall',
-        fence: '_fence', fence_gate: '_fence_gate', pane: '_pane'
+        fence: '_fence', fence_gate: '_fence_gate', pane: '_pane',
+        trapdoor: '_trapdoor', door: '_door'
       };
       for (var key in suffixes) {
         for (var i = 0; i < info.stems.length; i++) {
@@ -284,7 +285,7 @@ export const DSL_BOOTSTRAP = String.raw`
     }
     var base = def.block || (def.blocks && def.blocks[0]);
     if (!base) throw new Error('material requires a block');
-    var forms = { stairs: def.stairs, slab: def.slab, wall: def.wall, fence: def.fence, fence_gate: def.fence_gate, pane: def.pane };
+    var forms = { stairs: def.stairs, slab: def.slab, wall: def.wall, fence: def.fence, fence_gate: def.fence_gate, pane: def.pane, trapdoor: def.trapdoor, door: def.door };
     var variants = [];
     var list = def.variants || [];
     for (var i = 0; i < list.length; i++) {
@@ -315,6 +316,8 @@ export const DSL_BOOTSTRAP = String.raw`
       fence: forms.fence ? blockSpec(forms.fence) : null,
       fence_gate: forms.fence_gate ? blockSpec(forms.fence_gate) : null,
       pane: forms.pane ? blockSpec(forms.pane) : null,
+      trapdoor: forms.trapdoor ? blockSpec(forms.trapdoor) : null,
+      door: forms.door ? blockSpec(forms.door) : null,
       seed: def.seed === undefined ? 0 : (Number(def.seed) | 0)
     };
     return Object.freeze(m);
@@ -917,51 +920,6 @@ export const DSL_BOOTSTRAP = String.raw`
     return bracket >= 0 ? spec.slice(0, bracket) : spec;
   }
 
-  function finalizeConnections() {
-    var changed = [];
-    ops.forEach(function (op) {
-      var base = baseOf(op.block);
-      var kind = /_wall$/.test(base) ? 'wall'
-        : /_fence$/.test(base) ? 'fence'
-          : /_pane$/.test(base) ? 'pane'
-            : /_bars$/.test(base) ? 'bars' : null;
-      if (!kind) return;
-      var current = splitSpec(op.block).props;
-      var props = {};
-      var dirs = { north: [0, 0, -1], east: [1, 0, 0], south: [0, 0, 1], west: [-1, 0, 0] };
-      for (var name in dirs) {
-        var delta = dirs[name];
-        var key = (op.x + delta[0]) + ',' + (op.y + delta[1]) + ',' + (op.z + delta[2]);
-        var neighbor = ops.get(key);
-        var connect = false;
-        if (neighbor) {
-          var neighborBase = baseOf(neighbor.block);
-          if (kind === 'wall') connect = /_wall$/.test(neighborBase);
-          else if (kind === 'fence') connect = neighborBase === base || /_fence$/.test(neighborBase);
-          else if (kind === 'bars') {
-            connect = /_bars$/.test(neighborBase) || /_pane$/.test(neighborBase) ||
-              neighborBase === 'minecraft:glass' || /_glass$/.test(neighborBase);
-          } else {
-            connect = neighborBase === base || /_pane$/.test(neighborBase) ||
-              /_bars$/.test(neighborBase) || neighborBase === 'minecraft:glass' ||
-              /_glass$/.test(neighborBase);
-          }
-        }
-        if (current[name] === undefined) {
-          props[name] = kind === 'wall' ? (connect ? 'low' : 'none') : (connect ? 'true' : 'false');
-        }
-      }
-      if (kind === 'wall' && current.up === undefined) {
-        var above = ops.get(op.x + ',' + (op.y + 1) + ',' + op.z);
-        props.up = above && /_wall$/.test(baseOf(above.block)) ? 'true' : 'false';
-      }
-      if (Object.keys(props).length) changed.push({ op: op, props: props });
-    });
-    for (var i = 0; i < changed.length; i++) {
-      changed[i].op.block = withProps(changed[i].op.block, changed[i].props, true);
-    }
-  }
-
   function propertyKey(spec) {
     var bracket = spec.indexOf('[');
     if (bracket < 0) return '';
@@ -1020,8 +978,128 @@ export const DSL_BOOTSTRAP = String.raw`
     return changed;
   }
 
-  function copyOrMoveRegion(from, to, options, removeSource) {
+  function stripDerivedProps(spec) {
+    var parts = splitSpec(spec);
+    var base = parts.base;
+    if (/_stairs$/.test(base)) {
+      delete parts.props.shape;
+    }
+    if (/_fence$/.test(base) || /_pane$/.test(base) || /_bars$/.test(base)) {
+      delete parts.props.north;
+      delete parts.props.east;
+      delete parts.props.south;
+      delete parts.props.west;
+    }
+    if (/_wall$/.test(base)) {
+      delete parts.props.north;
+      delete parts.props.east;
+      delete parts.props.south;
+      delete parts.props.west;
+      delete parts.props.up;
+    }
+    if (/_fence_gate$/.test(base)) {
+      delete parts.props.in_wall;
+    }
+    var keys = Object.keys(parts.props).sort();
+    if (!keys.length) return base;
+    var out = [];
+    for (var i = 0; i < keys.length; i++) out.push(keys[i] + '=' + parts.props[keys[i]]);
+    return base + '[' + out.join(',') + ']';
+  }
+
+  function snapshotRegion(from, to, options) {
+    if (!world || !world.getBlock || !world.blockFrom) {
+      throw new Error('snapshotRegion requires run_build_script worldSample.blocks');
+    }
     var r = region(from, to);
+    if (world.blockFrom && world.blockTo) {
+      r.x1 = Math.max(r.x1, world.blockFrom[0]);
+      r.y1 = Math.max(r.y1, world.blockFrom[1]);
+      r.z1 = Math.max(r.z1, world.blockFrom[2]);
+      r.x2 = Math.min(r.x2, world.blockTo[0]);
+      r.y2 = Math.min(r.y2, world.blockTo[1]);
+      r.z2 = Math.min(r.z2, world.blockTo[2]);
+      if (r.x1 > r.x2 || r.y1 > r.y2 || r.z1 > r.z2) return 0;
+    }
+    var opts = options || {};
+    var offset = opts.offset !== undefined ? toVec(opts.offset) : new Vec(0, 0, 0);
+    var quarter = 0;
+    if (opts.rotate !== undefined) {
+      var degrees = Number(opts.rotate);
+      if (!isFinite(degrees) || Math.abs(degrees / 90 - Math.round(degrees / 90)) > 1e-6) {
+        throw new Error('snapshot rotate must be a multiple of 90 degrees');
+      }
+      quarter = ((Math.round(degrees / 90) % 4) + 4) % 4;
+    }
+    var mirrorAxis = opts.mirror ? String(opts.mirror).toLowerCase() : null;
+    if (mirrorAxis && mirrorAxis !== 'x' && mirrorAxis !== 'y' && mirrorAxis !== 'z') {
+      throw new Error("snapshot mirror must be 'x', 'y' or 'z'");
+    }
+    var includeAir = !!opts.includeAir;
+    var deriveStates = opts.deriveStates === undefined ? true : !!opts.deriveStates;
+    var overwrite = opts.overwrite === undefined ? true : !!opts.overwrite;
+    var patterns = null;
+    if (opts.match !== undefined && opts.match !== true) {
+      patterns = Array.isArray(opts.match) ? opts.match : [opts.match];
+    }
+    var entries = [];
+    for (var y = r.y1; y <= r.y2; y++) {
+      for (var x = r.x1; x <= r.x2; x++) {
+        for (var z = r.z1; z <= r.z2; z++) {
+          var block = world.getBlock(x, y, z);
+          if (block === null) continue;
+          var base = block.split('[')[0];
+          if (!includeAir && (base === 'minecraft:air' || base === 'minecraft:cave_air' || base === 'minecraft:void_air')) {
+            continue;
+          }
+          if (patterns) {
+            var matched = false;
+            for (var p = 0; p < patterns.length; p++) {
+              if (matchesRecorded(block, patterns[p])) { matched = true; break; }
+            }
+            if (!matched) continue;
+          }
+          entries.push({ x: x, y: y, z: z, block: block });
+        }
+      }
+    }
+    var w = r.x2 - r.x1 + 1;
+    var depth = r.z2 - r.z1 + 1;
+    var height = r.y2 - r.y1 + 1;
+    var cx = (w - 1) / 2;
+    var cz = (depth - 1) / 2;
+    var count = 0;
+    for (var e = 0; e < entries.length; e++) {
+      var entry = entries[e];
+      var lx = entry.x - r.x1;
+      var ly = entry.y - r.y1;
+      var lz = entry.z - r.z1;
+      if (mirrorAxis === 'x') lx = w - 1 - lx;
+      else if (mirrorAxis === 'y') ly = height - 1 - ly;
+      else if (mirrorAxis === 'z') lz = depth - 1 - lz;
+      if (quarter) {
+        var dx = lx - cx;
+        var dz = lz - cz;
+        var nx = lx;
+        var nz = lz;
+        if (quarter === 1) { nx = -dz + (depth - 1) / 2; nz = dx + (w - 1) / 2; }
+        else if (quarter === 2) { nx = -dx + (w - 1) / 2; nz = -dz + (depth - 1) / 2; }
+        else { nx = dz + (depth - 1) / 2; nz = -dx + (w - 1) / 2; }
+        lx = Math.round(nx);
+        lz = Math.round(nz);
+      }
+      var wx = r.x1 + lx + offset.x;
+      var wy = r.y1 + ly + offset.y;
+      var wz = r.z1 + lz + offset.z;
+      if (!overwrite && ops.has(wx + ',' + wy + ',' + wz)) continue;
+      var spec = deriveStates ? stripDerivedProps(entry.block) : entry.block;
+      put(new Vec(wx, wy, wz), transformState(spec, quarter, mirrorAxis));
+      count++;
+    }
+    return count;
+  }
+
+  function copyOrMoveRegion(from, to, options, removeSource) {    var r = region(from, to);
     var opts = options || {};
     var offset = opts.offset !== undefined ? toVec(opts.offset) : new Vec(0, 0, 0);
     var quarter = 0;
@@ -1105,12 +1183,601 @@ export const DSL_BOOTSTRAP = String.raw`
     var hinge = String(arg.hinge || 'left').toLowerCase();
     if (hinge !== 'left' && hinge !== 'right') throw new Error("door hinge must be 'left' or 'right'");
     var block = arg.block || arg.material || 'minecraft:oak_door';
-    var base = materialBlock(block);
+    var base = formOrBlock(block, 'door', 'minecraft:oak_door');
     var open = !!arg.open;
     var common = { facing: facing, hinge: hinge, open: open ? 'true' : 'false' };
     putInternal(at, withProps(base, { facing: common.facing, hinge: common.hinge, open: common.open, half: 'lower' }));
     putInternal(at.above(1), withProps(base, { facing: common.facing, hinge: common.hinge, open: common.open, half: 'upper' }));
     return b;
+  }
+
+  var STAIR_SHAPES = ['straight', 'inner_left', 'inner_right', 'outer_left', 'outer_right'];
+
+  function formOrBlock(value, form, fallback) {
+    var source = value === undefined || value === null ? fallback : value;
+    var formBlock = materialForm(source, form);
+    return formBlock || materialBlock(source);
+  }
+
+  function stairComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('stair expects { at, facing?, half?, shape?, material }');
+    }
+    var at = toVec(arg.at);
+    var stair = formOrBlock(arg.material !== undefined ? arg.material : arg.block, 'stairs', 'minecraft:oak_planks');
+    var props = {};
+    if (arg.facing !== undefined) props.facing = normalizeFacing(arg.facing, 'stair facing');
+    if (arg.half !== undefined) {
+      var half = String(arg.half).toLowerCase();
+      if (half !== 'top' && half !== 'bottom') throw new Error("stair half must be 'top' or 'bottom'");
+      props.half = half;
+    } else if (arg.top !== undefined) {
+      props.half = arg.top ? 'top' : 'bottom';
+    }
+    if (arg.shape !== undefined && String(arg.shape).toLowerCase() !== 'auto') {
+      var shape = String(arg.shape).toLowerCase();
+      if (STAIR_SHAPES.indexOf(shape) < 0) {
+        throw new Error("stair shape must be one of " + STAIR_SHAPES.join(', '));
+      }
+      props.shape = shape;
+    }
+    put(at, withProps(stair, props));
+    return b;
+  }
+
+  function slabComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('slab expects { at, type?, half?, material }');
+    }
+    var at = toVec(arg.at);
+    var slab = formOrBlock(arg.material !== undefined ? arg.material : arg.block, 'slab', 'minecraft:oak_planks');
+    var type = arg.type !== undefined ? arg.type : (arg.half !== undefined ? arg.half : 'bottom');
+    if (arg.layers === 2 || arg.double) type = 'double';
+    type = String(type).toLowerCase();
+    if (type !== 'top' && type !== 'bottom' && type !== 'double') {
+      throw new Error("slab type must be 'top', 'bottom' or 'double'");
+    }
+    put(at, withProps(slab, { type: type }));
+    return b;
+  }
+
+  function trapdoorComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('trapdoor expects { at, on?, facing?, half?, open?, material }');
+    }
+    var at = toVec(arg.at);
+    var trapdoor = formOrBlock(arg.material !== undefined ? arg.material : arg.block, 'trapdoor', 'minecraft:oak_planks');
+    var on = arg.on !== undefined ? String(arg.on).toLowerCase() : null;
+    if (on !== null && ['north', 'east', 'south', 'west', 'up', 'down'].indexOf(on) < 0) {
+      throw new Error("trapdoor on must be north, east, south, west, up or down");
+    }
+    var facing = arg.facing !== undefined
+      ? normalizeFacing(arg.facing, 'trapdoor facing')
+      : (on && on !== 'up' && on !== 'down' ? on : 'south');
+    var half = arg.half !== undefined ? String(arg.half).toLowerCase() : null;
+    if (half !== null && half !== 'top' && half !== 'bottom') {
+      throw new Error("trapdoor half must be 'top' or 'bottom'");
+    }
+    if (half === null) half = on === 'down' ? 'top' : 'bottom';
+    put(at, withProps(trapdoor, {
+      facing: facing,
+      half: half,
+      open: !!arg.open ? 'true' : 'false',
+      powered: !!arg.powered ? 'true' : 'false',
+      waterlogged: !!arg.waterlogged ? 'true' : 'false'
+    }));
+    return b;
+  }
+
+  function fenceGateComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('fenceGate expects { at, facing?, open?, material }');
+    }
+    var at = toVec(arg.at);
+    var gate = formOrBlock(arg.material !== undefined ? arg.material : arg.block, 'fence_gate', 'minecraft:oak_planks');
+    var facing = normalizeFacing(arg.facing === undefined ? 'south' : arg.facing, 'fence gate facing');
+    var props = {
+      facing: facing,
+      open: !!arg.open ? 'true' : 'false',
+      powered: !!arg.powered ? 'true' : 'false'
+    };
+    if (arg.inWall !== undefined) props.in_wall = arg.inWall ? 'true' : 'false';
+    put(at, withProps(gate, props));
+    return b;
+  }
+
+  var FACE_QUARTERS = { south: 0, west: 1, north: 2, east: 3 };
+
+  function faceQuarter(value) {
+    var face = String(value === undefined ? 'south' : value).toLowerCase();
+    if (!(face in FACE_QUARTERS)) {
+      throw new Error('face must be north, east, south or west');
+    }
+    return { face: face, quarter: FACE_QUARTERS[face] };
+  }
+
+  function mountComponent(options, fn) {
+    if (typeof options === 'function') { fn = options; options = {}; }
+    var opts = options || {};
+    if (typeof fn !== 'function') throw new Error('mount expects a callback');
+    if (opts.at === undefined) throw new Error('mount requires at');
+    var f = faceQuarter(opts.face !== undefined ? opts.face : opts.facing);
+    var mirrorAxis = opts.mirror ? String(opts.mirror).toLowerCase() : null;
+    if (mirrorAxis && mirrorAxis !== 'x' && mirrorAxis !== 'y' && mirrorAxis !== 'z') {
+      throw new Error("mount mirror must be 'x', 'y' or 'z'");
+    }
+    return group({
+      at: toVec(opts.at),
+      rotate: f.quarter * 90,
+      mirror: mirrorAxis
+    }, fn);
+  }
+
+  function stampComponent(patternOrOptions, maybeOptions) {
+    var opts;
+    if (typeof patternOrOptions === 'string' || Array.isArray(patternOrOptions)) {
+      opts = maybeOptions || {};
+      opts.pattern = patternOrOptions;
+    } else {
+      opts = patternOrOptions || {};
+    }
+    if (opts.at === undefined) throw new Error('stamp requires at');
+    var legend = opts.legend;
+    if (!legend || typeof legend !== 'object') throw new Error('stamp requires a legend object');
+    var rows;
+    if (typeof opts.pattern === 'string') rows = opts.pattern.split(/\r?\n/);
+    else if (Array.isArray(opts.pattern)) rows = opts.pattern.slice();
+    else throw new Error('stamp pattern must be a string or an array of strings');
+    while (rows.length > 0 && rows[rows.length - 1] === '') rows.pop();
+
+    return mountComponent(opts, function () {
+      for (var r = 0; r < rows.length; r++) {
+        var line = String(rows[r]);
+        for (var c = 0; c < line.length; c++) {
+          var ch = line.charAt(c);
+          if (ch === ' ' || ch === '.') continue;
+          var spec;
+          if (ch === '_') {
+            spec = 'minecraft:air';
+          } else {
+            spec = legend[ch];
+            if (spec === undefined || spec === null) {
+              throw new Error("stamp legend has no entry for '" + ch + "' (row " + (r + 1) + ', column ' + (c + 1) + ')');
+            }
+            if (spec && spec.__material) spec = spec.block;
+          }
+          put(new Vec(c, rows.length - 1 - r, 0), spec);
+        }
+      }
+    });
+  }
+
+  function stairPathComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.from === undefined) {
+      throw new Error('stairPath expects { from, to | points, width?, rise?, material }');
+    }
+    var from = toVec(arg.from);
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'stairPath width'));
+    var rise = num(arg.rise === undefined ? 1 : arg.rise, 'stairPath rise');
+    var material = arg.material || arg.block;
+    if (!material) throw new Error('stairPath requires material');
+    var half = arg.half;
+    var points = [];
+    if (arg.points !== undefined) {
+      if (!Array.isArray(arg.points) || arg.points.length === 0) {
+        throw new Error('stairPath points must be a non-empty array');
+      }
+      points.push({ x: from.x, z: from.z });
+      for (var i = 0; i < arg.points.length; i++) {
+        var point = arg.points[i];
+        var px;
+        var pz;
+        if (Array.isArray(point)) {
+          px = num(point[0], 'stairPath point x');
+          pz = num(point.length >= 3 ? point[2] : point[1], 'stairPath point z');
+        } else if (point && typeof point === 'object') {
+          px = num(point.x, 'stairPath point x');
+          pz = num(point.z !== undefined ? point.z : point.y, 'stairPath point z');
+        } else {
+          throw new Error('stairPath points must be [x,z], [x,y,z] or {x,z}');
+        }
+        points.push({ x: px, z: pz });
+      }
+    } else if (arg.to !== undefined) {
+      var to = toVec(arg.to);
+      points.push({ x: from.x, z: from.z });
+      points.push({ x: to.x, z: to.z });
+    } else {
+      throw new Error('stairPath requires to or points');
+    }
+
+    var steps = [{ x: from.x, z: from.z, dir: null }];
+    for (var p = 1; p < points.length; p++) {
+      var prev = points[p - 1];
+      var next = points[p];
+      var dx = Math.sign(next.x - prev.x);
+      var dz = Math.sign(next.z - prev.z);
+      if (dx !== 0 && dz !== 0) {
+        throw new Error('stairPath segments must be axis-aligned (x or z only)');
+      }
+      var length = Math.max(Math.abs(next.x - prev.x), Math.abs(next.z - prev.z));
+      if (length === 0) continue;
+      var dir = dx === 1 ? 'x+' : dx === -1 ? 'x-' : dz === 1 ? 'z+' : 'z-';
+      for (var s = 0; s < length; s++) {
+        steps.push({ x: prev.x + dx * (s + 1), z: prev.z + dz * (s + 1), dir: dir });
+      }
+    }
+    if (steps.length === 1) return b;
+
+    var firstDir = null;
+    for (var si = 1; si < steps.length; si++) {
+      if (steps[si].dir) { firstDir = steps[si].dir; break; }
+    }
+    if (firstDir && !steps[0].dir) steps[0].dir = firstDir;
+
+    var written = Object.create(null);
+    for (var k = 0; k < steps.length; k++) {
+      var step = steps[k];
+      var direction = step.dir;
+      if (!direction) continue;
+      var descending = rise < 0;
+      var facing;
+      if (direction === 'x+') facing = descending ? 'west' : 'east';
+      else if (direction === 'x-') facing = descending ? 'east' : 'west';
+      else if (direction === 'z+') facing = descending ? 'north' : 'south';
+      else facing = descending ? 'south' : 'north';
+      var perpX = direction === 'z+' || direction === 'z-' ? 1 : 0;
+      var perpZ = direction === 'x+' || direction === 'x-' ? 1 : 0;
+      var stepY = from.y + rise * k;
+      for (var w = 0; w < width; w++) {
+        var wx = step.x + perpX * w;
+        var wz = step.z + perpZ * w;
+        var key = wx + ',' + stepY + ',' + wz;
+        if (written[key]) continue;
+        written[key] = true;
+        put(new Vec(wx, stepY, wz), stairSpec(material, facing, half));
+      }
+    }
+    return b;
+  }
+
+  function slabRunComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.from === undefined || arg.to === undefined) {
+      throw new Error('slabRun expects { from, to, width?, type?, material }');
+    }
+    var from = toVec(arg.from);
+    var to = toVec(arg.to);
+    if (from.y !== to.y) throw new Error('slabRun requires a level run; use b.slab per cell for stepped slabs');
+    var dx = Math.sign(to.x - from.x);
+    var dz = Math.sign(to.z - from.z);
+    if (dx !== 0 && dz !== 0) throw new Error('slabRun supports an axis-aligned x or z run');
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'slabRun width'));
+    var type = String(arg.type !== undefined ? arg.type : (arg.half !== undefined ? arg.half : 'bottom')).toLowerCase();
+    if (type !== 'top' && type !== 'bottom' && type !== 'double') {
+      throw new Error("slabRun type must be 'top', 'bottom' or 'double'");
+    }
+    var slab = formOrBlock(arg.material !== undefined ? arg.material : arg.block, 'slab', 'minecraft:oak_planks');
+    var perpX = dz !== 0 ? 1 : 0;
+    var perpZ = dx !== 0 ? 1 : 0;
+    var steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
+    for (var i = 0; i <= steps; i++) {
+      for (var w = 0; w < width; w++) {
+        put(new Vec(
+          from.x + dx * i + perpX * w,
+          from.y,
+          from.z + dz * i + perpZ * w
+        ), withProps(slab, { type: type }));
+      }
+    }
+    return b;
+  }
+
+  function sillComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('sill expects { at, face, width?, style?, material }');
+    }
+    var at = toVec(arg.at);
+    var f = faceQuarter(arg.face);
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'sill width'));
+    var material = arg.material || arg.block || 'minecraft:oak_planks';
+    var style = String(arg.style || 'slab').toLowerCase();
+    var protrude = !!arg.protrude;
+    return mountComponent({ at: at, face: f.face }, function () {
+      for (var x = 0; x < width; x++) {
+        if (style === 'stairs') {
+          put(new Vec(x, 0, 0), withProps(formOrBlock(material, 'stairs', material), {
+            facing: 'north', half: 'top'
+          }));
+        } else if (style === 'slab') {
+          put(new Vec(x, 0, 0), withProps(formOrBlock(material, 'slab', material), { type: 'top' }));
+          if (protrude) {
+            put(new Vec(x, 0, 1), withProps(formOrBlock(material, 'slab', material), { type: 'top' }));
+          }
+        } else {
+          throw new Error("sill style must be 'slab' or 'stairs'");
+        }
+      }
+    });
+  }
+
+  function trimComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('trim expects { at, face, length, style?, profile?, material }');
+    }
+    var at = toVec(arg.at);
+    var f = faceQuarter(arg.face);
+    var length = Math.max(1, num(arg.length === undefined ? 1 : arg.length, 'trim length'));
+    var material = arg.material || arg.block || 'minecraft:oak_planks';
+    var style = String(arg.style || 'cornice').toLowerCase();
+    var profile = arg.profile;
+    if (!profile) {
+      if (style === 'simple') {
+        profile = [{ y: 0, z: 0, form: 'slab', type: 'top' }];
+      } else if (style === 'base') {
+        profile = [
+          { y: 0, z: 0, form: 'slab', type: 'top' },
+          { y: 1, z: 0, form: 'stairs', half: 'top', facing: 'north' }
+        ];
+      } else if (style === 'cornice') {
+        profile = [
+          { y: 0, z: 0, form: 'stairs', half: 'top', facing: 'north' },
+          { y: 0, z: 1, form: 'slab', type: 'top' }
+        ];
+      } else {
+        throw new Error("trim style must be 'simple', 'base', 'cornice' or provide profile");
+      }
+    }
+    if (!Array.isArray(profile)) throw new Error('trim profile must be an array');
+    return mountComponent({ at: at, face: f.face }, function () {
+      for (var x = 0; x < length; x++) {
+        for (var i = 0; i < profile.length; i++) {
+          var row = profile[i];
+          if (!row || typeof row !== 'object') throw new Error('trim profile rows must be objects');
+          var form = String(row.form || 'block').toLowerCase();
+          var spec;
+          if (form === 'block') spec = materialBlock(material);
+          else if (form === 'stairs') spec = formOrBlock(material, 'stairs', material);
+          else if (form === 'slab') spec = formOrBlock(material, 'slab', material);
+          else if (form === 'trapdoor') spec = formOrBlock(material, 'trapdoor', material);
+          else throw new Error("trim profile form must be 'block', 'stairs', 'slab' or 'trapdoor'");
+          var props = row.props && typeof row.props === 'object' ? row.props : {};
+          if (form === 'stairs' && props.half === undefined) props.half = row.half || 'top';
+          if (form === 'stairs' && props.facing === undefined) props.facing = row.facing || 'north';
+          if (form === 'slab' && props.type === undefined) props.type = row.type || 'top';
+          if (form === 'trapdoor') {
+            if (props.facing === undefined) props.facing = row.facing || 'south';
+            if (props.half === undefined) props.half = row.half || 'top';
+            if (props.open === undefined) props.open = false;
+          }
+          put(new Vec(x, num(row.y === undefined ? 0 : row.y, 'trim y'), num(row.z === undefined ? 0 : row.z, 'trim z')), withProps(spec, props));
+        }
+      }
+    });
+  }
+
+  function shutterComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('shutter expects { at, face, width?, height?, material }');
+    }
+    var at = toVec(arg.at);
+    var f = faceQuarter(arg.face);
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'shutter width'));
+    var height = Math.max(1, num(arg.height === undefined ? 2 : arg.height, 'shutter height'));
+    var material = arg.material || arg.block || 'minecraft:oak_trapdoor';
+    var open = arg.open === undefined ? true : !!arg.open;
+    var alternate = arg.alternate === undefined ? true : !!arg.alternate;
+    var trapdoor = formOrBlock(material, 'trapdoor', material);
+    return mountComponent({ at: at, face: f.face }, function () {
+      for (var x = 0; x < width; x++) {
+        for (var y = 0; y < height; y++) {
+          var half = alternate && y % 2 === 1 ? 'top' : 'bottom';
+          put(new Vec(x, y, 0), withProps(trapdoor, {
+            facing: 'south', half: half, open: open ? 'true' : 'false'
+          }));
+        }
+      }
+    });
+  }
+
+  function hatchComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('hatch expects { at, face?, width?, depth?, material }');
+    }
+    var at = toVec(arg.at);
+    var face = String(arg.face || 'up').toLowerCase();
+    if (face !== 'up' && face !== 'down') throw new Error("hatch face must be 'up' or 'down'");
+    var width = Math.max(1, num(arg.width === undefined ? 1 : arg.width, 'hatch width'));
+    var depth = Math.max(1, num(arg.depth === undefined ? 1 : arg.depth, 'hatch depth'));
+    var material = arg.material || arg.block || 'minecraft:oak_trapdoor';
+    var trapdoor = formOrBlock(material, 'trapdoor', material);
+    var half = face === 'down' ? 'top' : 'bottom';
+    for (var x = 0; x < width; x++) {
+      for (var z = 0; z < depth; z++) {
+        put(new Vec(at.x + x, at.y, at.z + z), withProps(trapdoor, {
+          facing: normalizeFacing(arg.facing === undefined ? 'south' : arg.facing, 'hatch facing'),
+          half: half,
+          open: !!arg.open ? 'true' : 'false'
+        }));
+      }
+    }
+    return b;
+  }
+
+  function louverComponent(arg) {
+    if (!arg || typeof arg !== 'object') throw new Error('louver expects a shutter-style object');
+    var opts = {};
+    for (var key in arg) opts[key] = arg[key];
+    opts.alternate = arg.alternate === undefined ? true : arg.alternate;
+    return shutterComponent(opts);
+  }
+
+  function balustradeComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.from === undefined || arg.to === undefined) {
+      throw new Error('balustrade expects { from, to, material, style?, postEvery?, gateAt? }');
+    }
+    var from = toVec(arg.from);
+    var to = toVec(arg.to);
+    if (from.y !== to.y) throw new Error('balustrade requires a level run');
+    var dx = Math.sign(to.x - from.x);
+    var dz = Math.sign(to.z - from.z);
+    if (dx !== 0 && dz !== 0) throw new Error('balustrade supports an axis-aligned x or z run');
+    var steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
+    var material = arg.material || arg.block;
+    if (!material) throw new Error('balustrade requires material');
+    var full = materialBlock(material);
+    var style = String(arg.style || 'fence').toLowerCase();
+    var block = style === 'wall' ? (materialForm(material, 'wall') || full)
+      : style === 'pane' ? (materialForm(material, 'pane') || full)
+        : (materialForm(material, 'fence') || materialForm(material, 'wall') || full);
+    var postEvery = Math.max(0, num(arg.postEvery === undefined ? 4 : arg.postEvery, 'balustrade postEvery'));
+    var postHeight = Math.max(1, num(arg.postHeight === undefined ? 2 : arg.postHeight, 'balustrade postHeight'));
+    var cap = arg.cap === undefined ? true : !!arg.cap;
+    var slab = materialForm(material, 'slab');
+    var gateAt = arg.gateAt === undefined ? null : num(arg.gateAt, 'balustrade gateAt');
+    if (gateAt !== null) {
+      var gate = materialForm(material, 'fence_gate');
+      var gateFacing = dx !== 0 ? 'north' : 'east';
+      if (!gate) throw new Error('balustrade gateAt requires a material with a fence gate form');
+      b.fenceGate({ at: new Vec(from.x + dx * gateAt, from.y, from.z + dz * gateAt), facing: gateFacing, open: !!arg.gateOpen, material: gate });
+    }
+    for (var i = 0; i <= steps; i++) {
+      var x = from.x + dx * i;
+      var z = from.z + dz * i;
+      var isPost = postEvery > 0 && (i === 0 || i === steps || i % postEvery === 0);
+      if (gateAt !== null && i === gateAt) continue;
+      if (isPost) {
+        for (var h = 0; h < postHeight; h++) put(new Vec(x, from.y + h, z), full);
+        if (cap && slab) put(new Vec(x, from.y + postHeight, z), withProps(slab, { type: 'top' }));
+      } else {
+        put(new Vec(x, from.y, z), block);
+      }
+    }
+    return b;
+  }
+
+  function pergolaComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.from === undefined || arg.to === undefined) {
+      throw new Error('pergola expects { from, to, height?, material, postEvery? }');
+    }
+    var a = toVec(arg.from);
+    var c = toVec(arg.to);
+    var r = region(a, c);
+    var baseY = a.y;
+    var height = Math.max(1, num(arg.height === undefined ? 4 : arg.height, 'pergola height'));
+    var material = arg.material || arg.block || 'minecraft:oak_planks';
+    var full = materialBlock(material);
+    var beam = formOrBlock(material, 'slab', material);
+    var every = Math.max(1, num(arg.postEvery === undefined ? 4 : arg.postEvery, 'pergola postEvery'));
+    var x;
+    var z;
+    var y;
+    var postXs = [];
+    var postZs = [];
+    for (x = r.x1; x <= r.x2; x += every) postXs.push(x);
+    if (postXs[postXs.length - 1] !== r.x2) postXs.push(r.x2);
+    for (z = r.z1; z <= r.z2; z += every) postZs.push(z);
+    if (postZs[postZs.length - 1] !== r.z2) postZs.push(r.z2);
+    for (var xi = 0; xi < postXs.length; xi++) {
+      for (var zi = 0; zi < postZs.length; zi++) {
+        var px = postXs[xi];
+        var pz = postZs[zi];
+        var onEdge = px === r.x1 || px === r.x2 || pz === r.z1 || pz === r.z2;
+        if (!onEdge) continue;
+        for (y = 0; y < height; y++) put(new Vec(px, baseY + y, pz), full);
+      }
+    }
+    for (x = r.x1; x <= r.x2; x++) {
+      put(new Vec(x, baseY + height, r.z1), beam);
+      put(new Vec(x, baseY + height, r.z2), beam);
+    }
+    for (z = r.z1; z <= r.z2; z++) {
+      put(new Vec(r.x1, baseY + height, z), beam);
+      put(new Vec(r.x2, baseY + height, z), beam);
+    }
+    if (arg.crossBeams !== false) {
+      for (var zz = r.z1 + every; zz < r.z2; zz += every) {
+        for (x = r.x1 + 1; x < r.x2; x++) put(new Vec(x, baseY + height, zz), beam);
+      }
+    }
+    return b;
+  }
+
+  function trellisComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('trellis expects { at, face, width, height, material, spacing? }');
+    }
+    var at = toVec(arg.at);
+    var f = faceQuarter(arg.face);
+    var width = Math.max(1, num(arg.width === undefined ? 4 : arg.width, 'trellis width'));
+    var height = Math.max(1, num(arg.height === undefined ? 4 : arg.height, 'trellis height'));
+    var spacing = Math.max(1, num(arg.spacing === undefined ? 2 : arg.spacing, 'trellis spacing'));
+    var material = arg.material || arg.block || 'minecraft:oak_planks';
+    var rail = materialForm(material, 'fence') || materialForm(material, 'wall') || materialBlock(material);
+    return mountComponent({ at: at, face: f.face }, function () {
+      for (var x = 0; x < width; x += spacing) {
+        for (var y = 0; y < height; y++) put(new Vec(x, y, 0), rail);
+      }
+      for (var yy = 0; yy < height; yy += spacing) {
+        for (var xx = 0; xx < width; xx++) put(new Vec(xx, yy, 0), rail);
+      }
+    });
+  }
+
+  function archComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('arch expects { at, face, width, height?, style?, material }');
+    }
+    var at = toVec(arg.at);
+    var f = faceQuarter(arg.face);
+    var width = Math.max(3, num(arg.width === undefined ? 5 : arg.width, 'arch width'));
+    var spring = Math.max(1, num(arg.height === undefined ? 3 : arg.height, 'arch height'));
+    var style = String(arg.style || 'round').toLowerCase();
+    if (style !== 'round' && style !== 'flat' && style !== 'segmental') {
+      throw new Error("arch style must be 'round', 'flat' or 'segmental'");
+    }
+    var material = arg.material || arg.block || 'minecraft:stone_bricks';
+    var full = materialBlock(material);
+    var carve = !!arg.carve;
+    var radius = (width - 1) / 2;
+    var cx = (width - 1) / 2;
+    var topCurve = [];
+    var x;
+    for (x = 0; x < width; x++) {
+      var rise;
+      if (style === 'flat') {
+        rise = 0;
+      } else if (style === 'segmental') {
+        var t = width <= 1 ? 0 : (x - cx) / radius;
+        rise = Math.round((spring * 0.45) * (1 - t * t));
+      } else {
+        var inside = radius * radius - (x - cx) * (x - cx);
+        rise = Math.round(Math.sqrt(Math.max(0, inside)));
+      }
+      topCurve.push(rise);
+    }
+    return mountComponent({ at: at, face: f.face }, function () {
+      for (var y = 0; y < spring; y++) {
+        put(new Vec(-1, y, 0), full);
+        put(new Vec(width, y, 0), full);
+      }
+      for (x = 0; x < width; x++) {
+        var curveY = spring - 1 + topCurve[x];
+        put(new Vec(x, curveY, 0), full);
+        if (style !== 'flat') {
+          put(new Vec(x, curveY + 1, 0), full);
+        }
+      }
+      if (carve) {
+        for (x = 0; x < width; x++) {
+          for (var clearY = 0; clearY < spring - 1; clearY++) {
+            put(new Vec(x, clearY, 0), 'minecraft:air');
+          }
+          for (var sy = 0; sy < topCurve[x]; sy++) {
+            put(new Vec(x, spring - 1 + sy, 0), 'minecraft:air');
+          }
+        }
+      }
+    });
   }
 
   function cone(arg) {
@@ -1583,35 +2250,35 @@ export const DSL_BOOTSTRAP = String.raw`
         if (axis === 'x') {
           if (r.z1 === r.z2) continue;
           for (var gx = r.x1; gx <= r.x2; gx++) {
-            putInternal(new Vec(gx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
-            putInternal(new Vec(gx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
+            putInternal(new Vec(gx, y, r.z1), withProps(stair, { facing: 'south', half: half }));
+            putInternal(new Vec(gx, y, r.z2), withProps(stair, { facing: 'north', half: half }));
           }
         } else {
           if (r.x1 === r.x2) continue;
           for (var gz = r.z1; gz <= r.z2; gz++) {
-            putInternal(new Vec(r.x1, y, gz), withProps(stair, { facing: 'west', half: half }));
-            putInternal(new Vec(r.x2, y, gz), withProps(stair, { facing: 'east', half: half }));
+            putInternal(new Vec(r.x1, y, gz), withProps(stair, { facing: 'east', half: half }));
+            putInternal(new Vec(r.x2, y, gz), withProps(stair, { facing: 'west', half: half }));
           }
         }
       } else if (type === 'hip' || type === 'pyramid') {
         for (var hx = r.x1; hx <= r.x2; hx++) {
           if (hx !== r.x1 && hx !== r.x2) {
-            putInternal(new Vec(hx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
-            putInternal(new Vec(hx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
+            putInternal(new Vec(hx, y, r.z1), withProps(stair, { facing: 'south', half: half }));
+            putInternal(new Vec(hx, y, r.z2), withProps(stair, { facing: 'north', half: half }));
           }
         }
         for (var hz = r.z1 + 1; hz <= r.z2 - 1; hz++) {
-          putInternal(new Vec(r.x1, y, hz), withProps(stair, { facing: 'west', half: half }));
-          putInternal(new Vec(r.x2, y, hz), withProps(stair, { facing: 'east', half: half }));
+          putInternal(new Vec(r.x1, y, hz), withProps(stair, { facing: 'east', half: half }));
+          putInternal(new Vec(r.x2, y, hz), withProps(stair, { facing: 'west', half: half }));
         }
       } else if (type === 'shed') {
         if (axis === 'x') {
           for (var sx = r.x1; sx <= r.x2; sx++) {
-            putInternal(new Vec(sx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+            putInternal(new Vec(sx, y, r.z1), withProps(stair, { facing: 'south', half: half }));
           }
         } else {
           for (var sz = r.z1; sz <= r.z2; sz++) {
-            putInternal(new Vec(r.x1, y, sz), withProps(stair, { facing: 'west', half: half }));
+            putInternal(new Vec(r.x1, y, sz), withProps(stair, { facing: 'east', half: half }));
           }
         }
       }
@@ -1678,10 +2345,10 @@ export const DSL_BOOTSTRAP = String.raw`
     }
     var descending = to.y < from.y;
     var facing;
-    if (dx === 1) facing = descending ? 'east' : 'west';
-    else if (dx === -1) facing = descending ? 'west' : 'east';
-    else if (dz === 1) facing = descending ? 'south' : 'north';
-    else facing = descending ? 'north' : 'south';
+    if (dx === 1) facing = descending ? 'west' : 'east';
+    else if (dx === -1) facing = descending ? 'east' : 'west';
+    else if (dz === 1) facing = descending ? 'north' : 'south';
+    else facing = descending ? 'south' : 'north';
     var perpX = dz !== 0 ? 1 : 0;
     var perpZ = dx !== 0 ? 1 : 0;
     for (var i = 0; i <= steps; i++) {
@@ -2127,6 +2794,64 @@ export const DSL_BOOTSTRAP = String.raw`
     door: function (arg) {
       return doorComponent(arg);
     },
+    stair: function (arg) {
+      return stairComponent(arg);
+    },
+    slab: function (arg) {
+      return slabComponent(arg);
+    },
+    trapdoor: function (arg) {
+      return trapdoorComponent(arg);
+    },
+    fenceGate: function (arg) {
+      return fenceGateComponent(arg);
+    },
+    mount: function (options, fn) {
+      return mountComponent(options, fn);
+    },
+    stamp: function (pattern, options) {
+      return stampComponent(pattern, options);
+    },
+    stairPath: function (arg) {
+      return stairPathComponent(arg);
+    },
+    slabRun: function (arg) {
+      return slabRunComponent(arg);
+    },
+    sill: function (arg) {
+      return sillComponent(arg);
+    },
+    trim: function (arg) {
+      return trimComponent(arg);
+    },
+    cornice: function (arg) {
+      if (!arg || typeof arg !== 'object') throw new Error('cornice expects a trim object');
+      var opts = {};
+      for (var key in arg) opts[key] = arg[key];
+      opts.style = arg.style || 'cornice';
+      return trimComponent(opts);
+    },
+    shutter: function (arg) {
+      return shutterComponent(arg);
+    },
+    hatch: function (arg) {
+      return hatchComponent(arg);
+    },
+    louver: function (arg) {
+      return louverComponent(arg);
+    },
+    balustrade: function (arg) {
+      return balustradeComponent(arg);
+    },
+    pergola: function (arg) {
+      return pergolaComponent(arg);
+    },
+    trellis: function (arg) {
+      return trellisComponent(arg);
+    },
+    arch: function (arg) {
+      return archComponent(arg);
+    },
     blockData: function (pos, nbt) {
       return blockDataComponent(pos, nbt);
     },
@@ -2158,6 +2883,9 @@ export const DSL_BOOTSTRAP = String.raw`
     },
     moveRegion: function (from, to, options) {
       return copyOrMoveRegion(from, to, options, true);
+    },
+    snapshotRegion: function (from, to, options) {
+      return snapshotRegion(from, to, options);
     },
     each: function (from, to, fn) {
       return each(from, to, fn);
@@ -2302,15 +3030,14 @@ export const DSL_BOOTSTRAP = String.raw`
   });
 
   var world = null;
-  if (worldData && worldData.heightmap) {
+  if (worldData && (worldData.heightmap || worldData.blocks)) {
     (function () {
-      var hm = worldData.heightmap;
-      var x0 = hm.from[0];
-      var z0 = hm.from[1];
-      var width = hm.width;
-      var depth = hm.depth;
-      var ys = hm.ys;
-      var topBlocks = hm.blocks || null;
+      var hm = worldData.heightmap || null;
+      var blockSample = worldData.blocks || null;
+      var blockMap = null;
+      var blockFrom = blockSample ? blockSample.from : null;
+      var blockTo = blockSample ? blockSample.to : null;
+
       function sampleCoords(a, b) {
         if (a && typeof a === 'object') {
           if (Array.isArray(a)) return [Math.floor(Number(a[0])), Math.floor(Number(a[1]))];
@@ -2318,27 +3045,122 @@ export const DSL_BOOTSTRAP = String.raw`
         }
         return [Math.floor(Number(a)), Math.floor(Number(b))];
       }
-      function sampleIndex(x, z) {
-        var ix = x - x0;
-        var iz = z - z0;
-        if (ix < 0 || iz < 0 || ix >= width || iz >= depth) return -1;
-        return iz * width + ix;
+      function sampleCoords3(a, b, c) {
+        if (a && typeof a === 'object') {
+          if (Array.isArray(a)) return [Math.floor(Number(a[0])), Math.floor(Number(a[1])), Math.floor(Number(a[2]))];
+          return [Math.floor(Number(a.x)), Math.floor(Number(a.y)), Math.floor(Number(a.z))];
+        }
+        return [Math.floor(Number(a)), Math.floor(Number(b)), Math.floor(Number(c))];
+      }
+
+      var hmX0 = hm ? hm.from[0] : 0;
+      var hmZ0 = hm ? hm.from[1] : 0;
+      var hmWidth = hm ? hm.width : 0;
+      var hmDepth = hm ? hm.depth : 0;
+      function heightIndex(x, z) {
+        var ix = x - hmX0;
+        var iz = z - hmZ0;
+        if (!hm || ix < 0 || iz < 0 || ix >= hmWidth || iz >= hmDepth) return -1;
+        return iz * hmWidth + ix;
       }
       function heightAt(a, b) {
         var c = sampleCoords(a, b);
-        var index = sampleIndex(c[0], c[1]);
+        var index = heightIndex(c[0], c[1]);
         if (index < 0) return null;
-        return ys[index] === undefined ? null : ys[index];
+        return hm.ys[index] === undefined ? null : hm.ys[index];
       }
       function topBlockAt(a, b) {
+        if (!hm || !hm.blocks) return null;
         var c = sampleCoords(a, b);
-        var index = sampleIndex(c[0], c[1]);
-        if (index < 0 || !topBlocks) return null;
-        return topBlocks[index] === undefined ? null : topBlocks[index];
+        var index = heightIndex(c[0], c[1]);
+        if (index < 0) return null;
+        return hm.blocks[index] === undefined ? null : hm.blocks[index];
+      }
+
+      function ensureBlockMap() {
+        if (blockMap) return blockMap;
+        blockMap = Object.create(null);
+        if (!blockSample) return blockMap;
+        for (var i = 0; i < blockSample.cells.length; i++) {
+          var cell = blockSample.cells[i];
+          blockMap[cell[0] + ',' + cell[1] + ',' + cell[2]] = blockSample.blockTable[cell[3]];
+        }
+        return blockMap;
+      }
+      function inBlockSample(x, y, z) {
+        if (!blockFrom) return false;
+        return x >= blockFrom[0] && x <= blockTo[0]
+          && y >= blockFrom[1] && y <= blockTo[1]
+          && z >= blockFrom[2] && z <= blockTo[2];
+      }
+      function getBlockAt(a, b, c) {
+        var p = sampleCoords3(a, b, c);
+        if (!blockFrom) return null;
+        if (!inBlockSample(p[0], p[1], p[2])) return null;
+        var value = ensureBlockMap()[p[0] + ',' + p[1] + ',' + p[2]];
+        return value === undefined ? null : value;
+      }
+      function hasBlockAt(a, b, c) {
+        return getBlockAt(a, b, c) !== null;
+      }
+      function clipRegion(r) {
+        if (!blockFrom) return null;
+        var clipped = {
+          x1: Math.max(r.x1, blockFrom[0]),
+          y1: Math.max(r.y1, blockFrom[1]),
+          z1: Math.max(r.z1, blockFrom[2]),
+          x2: Math.min(r.x2, blockTo[0]),
+          y2: Math.min(r.y2, blockTo[1]),
+          z2: Math.min(r.z2, blockTo[2])
+        };
+        if (clipped.x1 > clipped.x2 || clipped.y1 > clipped.y2 || clipped.z1 > clipped.z2) return null;
+        return clipped;
+      }
+      function listBlocks(from, to) {
+        var r = clipRegion(region(from, to));
+        var out = [];
+        if (!r) return out;
+        for (var y = r.y1; y <= r.y2; y++) {
+          for (var x = r.x1; x <= r.x2; x++) {
+            for (var z = r.z1; z <= r.z2; z++) {
+              var block = getBlockAt(x, y, z);
+              if (block !== null) out.push({ x: x, y: y, z: z, block: block });
+            }
+          }
+        }
+        return out;
+      }
+      function eachBlock(from, to, fn) {
+        if (typeof fn !== 'function') throw new Error('world.eachBlock expects a callback');
+        var r = clipRegion(region(from, to));
+        if (!r) return 0;
+        var count = 0;
+        for (var y = r.y1; y <= r.y2; y++) {
+          for (var x = r.x1; x <= r.x2; x++) {
+            for (var z = r.z1; z <= r.z2; z++) {
+              var block = getBlockAt(x, y, z);
+              if (block === null) continue;
+              count++;
+              if (fn({ x: x, y: y, z: z }, block) === false) return count;
+            }
+          }
+        }
+        return count;
       }
       function loadedAt(a, b) {
-        return heightAt(a, b) !== null;
+        if (heightIndex(sampleCoords(a, b)[0], sampleCoords(a, b)[1]) >= 0) {
+          return heightAt(a, b) !== null;
+        }
+        if (blockFrom) {
+          var c = sampleCoords(a, b);
+          return c[0] >= blockFrom[0] && c[0] <= blockTo[0]
+            && c[1] >= blockFrom[2] && c[1] <= blockTo[2];
+        }
+        return false;
       }
+
+      var boundsFrom = blockFrom || (hm ? [hmX0, 0, hmZ0] : [0, 0, 0]);
+      var boundsTo = blockTo || (hm ? [hmX0 + hmWidth - 1, 0, hmZ0 + hmDepth - 1] : [0, 0, 0]);
       world = Object.freeze({
         height: heightAt,
         heightAt: heightAt,
@@ -2346,10 +3168,18 @@ export const DSL_BOOTSTRAP = String.raw`
         topBlockAt: topBlockAt,
         loaded: loadedAt,
         loadedAt: loadedAt,
-        from: Object.freeze([x0, z0]),
-        to: Object.freeze([x0 + width - 1, z0 + depth - 1]),
-        width: width,
-        depth: depth
+        getBlock: getBlockAt,
+        getBlockAt: getBlockAt,
+        hasBlock: hasBlockAt,
+        blocks: listBlocks,
+        region: listBlocks,
+        eachBlock: eachBlock,
+        from: Object.freeze([boundsFrom[0], boundsFrom[2]]),
+        to: Object.freeze([boundsTo[0], boundsTo[2]]),
+        width: boundsTo[0] - boundsFrom[0] + 1,
+        depth: boundsTo[2] - boundsFrom[2] + 1,
+        blockFrom: blockFrom ? Object.freeze(blockFrom.slice(0, 3)) : null,
+        blockTo: blockTo ? Object.freeze(blockTo.slice(0, 3)) : null
       });
     })();
   }
@@ -2366,7 +3196,6 @@ export const DSL_BOOTSTRAP = String.raw`
   Object.defineProperty(globalThis, 'fbm2', { value: fbm2, writable: false, configurable: false });
   Object.defineProperty(globalThis, '__mcpExtract', {
     value: function () {
-      finalizeConnections();
       var list = Array.from(ops.values());
       list.sort(function (a, c) { return a.y - c.y || a.x - c.x || a.z - c.z; });
       var dataList = Array.from(dataOps.values());
