@@ -33,11 +33,6 @@ public final class CommandFillStrategy implements PlacementStrategy {
     }
 
     @Override
-    public boolean isAvailable() {
-        return mc.getConnection() != null;
-    }
-
-    @Override
     public int opsPerTick() {
         return 256;
     }

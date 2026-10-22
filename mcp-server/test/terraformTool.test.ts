@@ -43,7 +43,7 @@ test("buildTerraformScript dispatches the operation and records stats", () => {
     layers: { top: "minecraft:grass_block" },
   });
   assert.match(flatten, /b\.terrain\.flatten\(/);
-  assert.match(flatten, /b\.meta\(\{ terrain: __terrainStats \}\);/);
+  assert.match(flatten, /b\.meta\(\{ terrain: __terrainStats }\);/);
   assert.doesNotMatch(flatten, /undefined/);
 
   const smooth = buildTerraformScript("smooth", { from: [0, 0], to: [1, 1], iterations: 2 });

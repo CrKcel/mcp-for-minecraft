@@ -78,10 +78,6 @@ public final class JobExecutor {
     private final SkipStats skipStats = new SkipStats();
     private final List<String> runtimeWarnings = new ArrayList<>();
 
-    private enum BatchKind {
-        BLOCKS, DATA, ENTITIES, REMOVE_ENTITIES, RESTORE_DATA
-    }
-
     private BuildJob current;
     private PlacementStrategy strategy;
     private UndoJournal activeJournal;
@@ -167,6 +163,26 @@ public final class JobExecutor {
                     "the next undo belongs to " + record.dimension() + ", but the player is in " + dimension,
                     record.jobId());
         }
+        List<ResolvedOp> ops = resolveUndoOps(record);
+        undoTarget = record;
+        activeUndoRequestId = requestId;
+        queue.add(new BuildJob(
+                "undo-" + System.currentTimeMillis(),
+                record.dimension(),
+                ops,
+                List.of(),
+                List.of(),
+                record.entityUuids(),
+                record.beEntries(),
+                true,
+                null,
+                record.bounds(),
+                null,
+                System.currentTimeMillis()));
+        return new UndoStart(true, null, record.jobId());
+    }
+
+    private List<ResolvedOp> resolveUndoOps(UndoRecord record) {
         List<UndoJournal.Entry> ordered = new ArrayList<>(record.entries());
         ordered.sort((a, b) -> {
             boolean aRemove = a.state().isAir();
@@ -200,22 +216,7 @@ public final class JobExecutor {
         for (UndoJournal.Entry entry : ordered) {
             ops.add(new ResolvedOp(entry.pos(), entry.state()));
         }
-        undoTarget = record;
-        activeUndoRequestId = requestId;
-        queue.add(new BuildJob(
-                "undo-" + System.currentTimeMillis(),
-                record.dimension(),
-                ops,
-                List.of(),
-                List.of(),
-                record.entityUuids(),
-                record.beEntries(),
-                true,
-                null,
-                record.bounds(),
-                null,
-                System.currentTimeMillis()));
-        return new UndoStart(true, null, record.jobId());
+        return ops;
     }
 
     public boolean hasUndo() {
@@ -416,7 +417,6 @@ public final class JobExecutor {
         int budget = Math.max(1, strategy.opsPerTick());
         int end = Math.min(index + budget, current.ops().size());
         List<ResolvedOp> batch = current.ops().subList(index, end);
-        int size = batch.size();
         boolean direct = strategy != null && "direct".equals(strategy.id());
         if (!current.undo() && activeJournal != null && mc.level != null && !direct) {
             for (ResolvedOp op : batch) {

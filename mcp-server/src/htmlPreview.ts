@@ -75,10 +75,10 @@ export function writeHtmlPreview(
   const context = (options.contextOps ?? []).filter(
     (op) => !isAirBlock(op.block) && inFocus(op.x, op.y, op.z) && !buildKeys.has(`${op.x},${op.y},${op.z}`),
   );
-  const dim = options.dimContext !== false;
+  const contextDim = options.dimContext === false ? 0.35 : 0.62;
   const boxes: Array<[number, number, number, number, number, number, string]> = [];
   for (const op of context) {
-    const color = dimHex(colors.get(baseBlockId(op.block)) ?? "#969491");
+    const color = dimHex(colors.get(baseBlockId(op.block)) ?? "#969491", contextDim);
     for (const box of previewBlockBoxes(op.block)) {
       boxes.push([
         op.x + box.x0,
@@ -106,25 +106,7 @@ export function writeHtmlPreview(
     }
   }
   const source = JSON.stringify(boxes);
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Minecraft build preview</title>
-<style>
-  html,body{margin:0;height:100%;overflow:hidden;background:#151a21;color:#c9d1d9;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
-  canvas{display:block;width:100%;height:100%}
-  #info{position:fixed;left:12px;top:10px;padding:6px 10px;background:#10151bcc;border:1px solid #2a3440;border-radius:6px;pointer-events:none}
-  #hint{position:fixed;right:12px;bottom:10px;opacity:.65}
-</style>
-</head>
-<body>
-<div id="info">${visible.length} blocks · ${boxes.length} boxes${context.length ? ` · ${context.length} context` : ""} · drag to orbit · wheel to zoom</div>
-<div id="hint">MCP for Minecraft · three.js</div>
-<script>${three.replace(/<\/script/gi, "<\\/script")}</script>
-<script>
-(function () {
+  const viewerScript = `(function () {
   "use strict";
   var BOXES = ${source};
   if (!BOXES.length) {
@@ -233,8 +215,25 @@ export function writeHtmlPreview(
     update();
   });
   update();
-})();
-</script>
+})();`;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minecraft build preview</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#151a21;color:#c9d1d9;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  canvas{display:block;width:100%;height:100%}
+  #info{position:fixed;left:12px;top:10px;padding:6px 10px;background:#10151bcc;border:1px solid #2a3440;border-radius:6px;pointer-events:none}
+  #hint{position:fixed;right:12px;bottom:10px;opacity:.65}
+</style>
+</head>
+<body>
+<div id="info">${visible.length} blocks · ${boxes.length} boxes${context.length ? ` · ${context.length} context` : ""} · drag to orbit · wheel to zoom</div>
+<div id="hint">MCP for Minecraft · three.js</div>
+<script>${three.replace(/<\/script/gi, "<\\/script")}</script>
+<script>${viewerScript}</script>
 </body>
 </html>`;
   const dir = mkdtempSync(join(tmpdir(), "mcp-minecraft-preview-"));

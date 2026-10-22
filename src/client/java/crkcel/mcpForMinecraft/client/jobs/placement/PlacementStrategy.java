@@ -16,8 +16,6 @@ import java.util.function.Consumer;
 public interface PlacementStrategy {
     String id();
 
-    boolean isAvailable();
-
     /** Maximum number of block ops handed to {@link #execute} per client tick. */
     int opsPerTick();
 
@@ -45,10 +43,6 @@ public interface PlacementStrategy {
         unsupported(batch.size(), done);
     }
 
-    default void restoreBlockEntities(List<BeSnapshot> batch, Consumer<BatchResult> done) {
-        unsupported(batch.size(), done);
-    }
-
     private static void unsupported(int size, Consumer<BatchResult> done) {
         done.accept(new BatchResult(
                 size,
@@ -67,9 +61,6 @@ public interface PlacementStrategy {
             List<UUID> spawnedEntities,
             List<BeSnapshot> previousBlockEntities,
             List<BlockSnapshot> previousBlocks) {
-        public static final BatchResult OK = new BatchResult(
-                0, null, 0, Map.of(), List.of(), List.of(), List.of(), List.of());
-
         public BatchResult(
                 int skipped,
                 String note,
@@ -77,16 +68,6 @@ public interface PlacementStrategy {
                 Map<String, Integer> reasons,
                 List<SkipSample> samples) {
             this(skipped, note, unverified, reasons, samples, List.of(), List.of(), List.of());
-        }
-
-        public BatchResult(
-                int skipped,
-                String note,
-                int unverified,
-                Map<String, Integer> reasons,
-                List<SkipSample> samples,
-                List<UUID> spawnedEntities) {
-            this(skipped, note, unverified, reasons, samples, spawnedEntities, List.of(), List.of());
         }
 
         public BatchResult(

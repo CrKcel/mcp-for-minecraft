@@ -21,16 +21,4 @@ public record UndoRecord(
         entityUuids = entityUuids == null ? List.of() : List.copyOf(entityUuids);
     }
 
-    public UndoRecord(
-            String jobId,
-            String dimension,
-            JobBounds bounds,
-            List<UndoJournal.Entry> entries,
-            int placed,
-            int skipped,
-            boolean cancelled,
-            boolean failed,
-            long createdAt) {
-        this(jobId, dimension, bounds, entries, List.of(), List.of(), placed, skipped, cancelled, failed, createdAt);
-    }
 }

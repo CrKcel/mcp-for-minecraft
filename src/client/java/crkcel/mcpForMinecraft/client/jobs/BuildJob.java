@@ -27,23 +27,7 @@ public record BuildJob(
         beRestores = beRestores == null ? List.of() : List.copyOf(beRestores);
     }
 
-    public BuildJob(
-            String id,
-            String dimension,
-            List<ResolvedOp> ops,
-            boolean undo,
-            @Nullable BlockPos origin,
-            @Nullable JobBounds bounds,
-            @Nullable JobSafety safety,
-            long createdAt) {
-        this(id, dimension, ops, List.of(), List.of(), List.of(), List.of(), undo, origin, bounds, safety, createdAt);
-    }
-
     public int totalUnits() {
         return ops.size() + dataOps.size() + entityOps.size() + removeEntities.size() + beRestores.size();
-    }
-
-    public int decorationUnits() {
-        return dataOps.size() + entityOps.size() + removeEntities.size() + beRestores.size();
     }
 }

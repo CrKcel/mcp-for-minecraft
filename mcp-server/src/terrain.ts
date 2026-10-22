@@ -688,7 +688,6 @@ export function findFlatSites(sample: TerrainSample, options: FlatSiteOptions): 
   const loadedPrefix = prefix2D(loaded, width, depth);
   const heightPrefix = prefix2D(height, width, depth);
   const waterPrefix = prefix2D(water, width, depth);
-  const waterDepthPrefix = prefix2D(waterDepth, width, depth);
   const vegetationPrefix = prefix2D(vegetation, width, depth);
   const heightWindow = windowMinMax(minSource, width, depth, cellsW, cellsD);
   const heightWindowMax = windowMinMax(maxSource, width, depth, cellsW, cellsD);

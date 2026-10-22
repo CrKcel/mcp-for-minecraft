@@ -55,7 +55,7 @@ public final class CommandService {
         this.mc = mc;
         this.ws = ws;
         this.pauseGuard = pauseGuard;
-        ClientReceiveMessageEvents.GAME.register((message, overlay) -> onGameMessage(message));
+        ClientReceiveMessageEvents.GAME.register((message, _) -> onGameMessage(message));
         ClientReceiveMessageEvents.ALLOW_GAME.register(this::allowGameMessage);
     }
 
@@ -183,7 +183,13 @@ public final class CommandService {
             Commands.validateParseResults(parsed);
             ContextChain<CommandSourceStack> chain = ContextChain
                     .tryFlatten(parsed.getContext().build(call.command))
-                    .orElseThrow(() -> Commands.getParseException(parsed));
+                    .orElseThrow(() -> {
+                        CommandSyntaxException error = Commands.getParseException(parsed);
+                        if (error != null) {
+                            return error;
+                        }
+                        throw new IllegalStateException("command could not be parsed");
+                    });
             Commands.executeCommandInContext(source, context -> ExecutionContext.queueInitialCommandExecution(
                     context, call.command, chain, source, capture));
         } catch (CommandSyntaxException e) {
@@ -218,7 +224,7 @@ public final class CommandService {
         result.addProperty("serverPaused", call.serverPaused);
         result.addProperty("windowActive", call.windowActive);
         if (failed) {
-            result.addProperty("error", failure != null ? failure : "the command did not run");
+            result.addProperty("error", failure);
         }
         return result;
     }

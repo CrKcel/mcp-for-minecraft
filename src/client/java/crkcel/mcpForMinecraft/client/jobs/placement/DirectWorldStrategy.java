@@ -48,34 +48,23 @@ public final class DirectWorldStrategy implements PlacementStrategy {
     }
 
     @Override
-    public boolean isAvailable() {
-        return mc.hasSingleplayerServer() && mc.getSingleplayerServer() != null && mc.level != null;
-    }
-
-    @Override
     public int opsPerTick() {
         return 8192;
     }
 
     @Override
-    public int decorPerTick() {
-        return 64;
-    }
-
-    @Override
     public void execute(List<ResolvedOp> batch, Consumer<BatchResult> done) {
-        ServerLevel level = serverLevel();
+        IntegratedServer server = mc.getSingleplayerServer();
+        if (server == null || mc.level == null) {
+            done.accept(serverUnavailable(batch.size()));
+            return;
+        }
+        ServerLevel level = server.getLevel(mc.level.dimension());
         if (level == null) {
-            done.accept(new BatchResult(
-                    batch.size(),
-                    "server level unavailable",
-                    0,
-                    Map.of(SkipReason.NOT_IN_WORLD, batch.size()),
-                    List.of()));
+            done.accept(serverUnavailable(batch.size()));
             return;
         }
         List<ResolvedOp> copy = List.copyOf(batch);
-        IntegratedServer server = mc.getSingleplayerServer();
         server.execute(() -> {
             SkipStats stats = new SkipStats();
             List<BeSnapshot> beSnapshots = new ArrayList<>();
@@ -128,18 +117,17 @@ public final class DirectWorldStrategy implements PlacementStrategy {
 
     @Override
     public void applyData(List<ResolvedDataOp> batch, Consumer<BatchResult> done) {
-        ServerLevel level = serverLevel();
+        IntegratedServer server = mc.getSingleplayerServer();
+        if (server == null || mc.level == null) {
+            done.accept(serverUnavailable(batch.size()));
+            return;
+        }
+        ServerLevel level = server.getLevel(mc.level.dimension());
         if (level == null) {
-            done.accept(new BatchResult(
-                    batch.size(),
-                    "server level unavailable",
-                    0,
-                    Map.of(SkipReason.NOT_IN_WORLD, batch.size()),
-                    List.of()));
+            done.accept(serverUnavailable(batch.size()));
             return;
         }
         List<ResolvedDataOp> copy = List.copyOf(batch);
-        IntegratedServer server = mc.getSingleplayerServer();
         server.execute(() -> {
             SkipStats stats = new SkipStats();
             List<BeSnapshot> beSnapshots = new ArrayList<>();
@@ -182,18 +170,17 @@ public final class DirectWorldStrategy implements PlacementStrategy {
 
     @Override
     public void applyEntities(List<ResolvedEntityOp> batch, Consumer<BatchResult> done) {
-        ServerLevel level = serverLevel();
+        IntegratedServer server = mc.getSingleplayerServer();
+        if (server == null || mc.level == null) {
+            done.accept(serverUnavailable(batch.size()));
+            return;
+        }
+        ServerLevel level = server.getLevel(mc.level.dimension());
         if (level == null) {
-            done.accept(new BatchResult(
-                    batch.size(),
-                    "server level unavailable",
-                    0,
-                    Map.of(SkipReason.NOT_IN_WORLD, batch.size()),
-                    List.of()));
+            done.accept(serverUnavailable(batch.size()));
             return;
         }
         List<ResolvedEntityOp> copy = List.copyOf(batch);
-        IntegratedServer server = mc.getSingleplayerServer();
         server.execute(() -> {
             SkipStats stats = new SkipStats();
             List<UUID> spawned = new ArrayList<>();
@@ -246,18 +233,17 @@ public final class DirectWorldStrategy implements PlacementStrategy {
 
     @Override
     public void removeEntities(List<UUID> batch, Consumer<BatchResult> done) {
-        ServerLevel level = serverLevel();
+        IntegratedServer server = mc.getSingleplayerServer();
+        if (server == null || mc.level == null) {
+            done.accept(serverUnavailable(batch.size()));
+            return;
+        }
+        ServerLevel level = server.getLevel(mc.level.dimension());
         if (level == null) {
-            done.accept(new BatchResult(
-                    batch.size(),
-                    "server level unavailable",
-                    0,
-                    Map.of(SkipReason.NOT_IN_WORLD, batch.size()),
-                    List.of()));
+            done.accept(serverUnavailable(batch.size()));
             return;
         }
         List<UUID> copy = List.copyOf(batch);
-        IntegratedServer server = mc.getSingleplayerServer();
         server.execute(() -> {
             SkipStats stats = new SkipStats();
             for (UUID uuid : copy) {
@@ -272,17 +258,13 @@ public final class DirectWorldStrategy implements PlacementStrategy {
         });
     }
 
-    @Override
-    public void restoreBlockEntities(List<BeSnapshot> batch, Consumer<BatchResult> done) {
-        List<ResolvedDataOp> ops = batch.stream()
-                .map(snapshot -> new ResolvedDataOp(snapshot.pos(), snapshot.nbt()))
-                .toList();
-        applyData(ops, done);
-    }
-
-    private ServerLevel serverLevel() {
-        IntegratedServer server = mc.getSingleplayerServer();
-        return server == null || mc.level == null ? null : server.getLevel(mc.level.dimension());
+    private static BatchResult serverUnavailable(int size) {
+        return new BatchResult(
+                size,
+                "server level unavailable",
+                0,
+                Map.of(SkipReason.NOT_IN_WORLD, size),
+                List.of());
     }
 
     private static Vec3 spawnPosition(ResolvedEntityOp op) {

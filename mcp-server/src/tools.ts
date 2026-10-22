@@ -1073,7 +1073,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               })) as BlockQueryResult;
               const compact = compactToSample(sampled);
               if (!compact) {
-                throw new Error("the mod did not return a compact block sample");
+                return errorResult("World block sample failed: the mod did not return a compact block sample");
               }
               worldSample = { ...(worldSample ?? {}), blocks: compact };
               blockSampleMeta = {
@@ -1109,7 +1109,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                 60_000,
               );
               if (sampled.kind !== "terrain") {
-                throw new Error("the mod did not return a terrain sample");
+                return errorResult("World terrain sample failed: the mod did not return a terrain sample");
               }
               const sample = terrainSampleFromResult(sampled);
               worldSample = { ...(worldSample ?? {}), terrain: sample };
@@ -1349,7 +1349,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               60_000,
             );
             if (sampled.kind !== "terrain") {
-              throw new Error("the mod did not return a terrain sample");
+              return errorResult("Terrain sample failed: the mod did not return a terrain sample");
             }
             sample = terrainSampleFromResult(sampled);
           } catch (error) {

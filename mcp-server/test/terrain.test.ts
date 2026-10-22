@@ -421,7 +421,7 @@ test("site target changes suggested height and cut/fill", () => {
   const grid = makeGrid({
     width: 4,
     depth: 4,
-    height: (x, z) => (x < 2 ? 64 : 66),
+    height: (x) => (x < 2 ? 64 : 66),
   });
   const base = {
     width: 4,

@@ -44,13 +44,6 @@ const DELTA: Record<Dir, [number, number]> = {
   west: [-1, 0],
 };
 
-const CLOCKWISE: Record<Dir, Dir> = {
-  north: "east",
-  east: "south",
-  south: "west",
-  west: "north",
-};
-
 const COUNTER_CLOCKWISE: Record<Dir, Dir> = {
   north: "west",
   west: "south",
@@ -359,8 +352,7 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
         }
       }
 
-      const key = dir;
-      if (parsed.props[key] !== undefined) {
+      if (parsed.props[dir] !== undefined) {
         continue;
       }
       if (kind === "wall") {

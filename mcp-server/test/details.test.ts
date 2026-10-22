@@ -167,7 +167,7 @@ test("balustrade adds posts, caps and connected rails", () => {
   assert.equal(find(result, 0, 2, 0), "minecraft:oak_slab[type=top]");
   assert.equal(find(result, 4, 0, 0), "minecraft:oak_planks");
   assert.equal(find(result, 7, 0, 0), "minecraft:oak_planks");
-  assert.match(find(result, 2, 0, 0) ?? "", /^minecraft:oak_fence\[east=true,north=false,south=false,west=true\]$/);
+  assert.match(find(result, 2, 0, 0) ?? "", /^minecraft:oak_fence\[east=true,north=false,south=false,west=true]$/);
 });
 
 test("trim, shutter and hatch place oriented detail blocks", () => {

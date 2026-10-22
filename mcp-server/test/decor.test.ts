@@ -90,7 +90,7 @@ test("b.sign places a sign block and front/back text", () => {
   assert.match(nbt, /color:"blue"/);
   assert.match(nbt, /has_glowing_text:1b/);
   assert.match(nbt, /is_waxed:1b/);
-  assert.match(nbt, /messages:\["Welcome","home","",""\]/);
+  assert.match(nbt, /messages:\["Welcome","home","",""]/);
   assert.equal(result.dataOps[0].x, 0);
 });
 
@@ -109,7 +109,7 @@ test("b.itemFrame records an entity with facing, item and flags", () => {
   assert.equal(entity.z, 4);
   assert.equal(entity.facing, "north");
   assert.equal(entity.yaw, 180);
-  assert.match(entity.nbt, /Item:\{id:"minecraft:filled_map",count:1\}/);
+  assert.match(entity.nbt, /Item:\{id:"minecraft:filled_map",count:1}/);
   assert.match(entity.nbt, /ItemRotation:3b/);
   assert.match(entity.nbt, /Invisible:1b/);
   assert.match(entity.nbt, /Fixed:1b/);
@@ -152,8 +152,8 @@ test("b.container writes chest items with byte slots", () => {
   `);
   assert.equal(result.ops[0].block, "minecraft:chest[facing=north,type=single]");
   assert.equal(result.dataOps.length, 1);
-  assert.match(result.dataOps[0].nbt, /Items:\[\{Slot:0b,id:"minecraft:book",count:3\}/);
-  assert.match(result.dataOps[0].nbt, /\{Slot:26b,id:"minecraft:paper",count:1\}/);
+  assert.match(result.dataOps[0].nbt, /Items:\[\{Slot:0b,id:"minecraft:book",count:3}/);
+  assert.match(result.dataOps[0].nbt, /\{Slot:26b,id:"minecraft:paper",count:1}/);
 });
 
 test("b.banner writes patterns and b.flowerPot maps potted blocks", () => {
@@ -166,7 +166,7 @@ test("b.banner writes patterns and b.flowerPot maps potted blocks", () => {
   `);
   assert.equal(result.ops[0].block, "minecraft:red_wall_banner[facing=west]");
   assert.equal(result.ops[1].block, "minecraft:potted_oak_sapling");
-  assert.match(result.dataOps[0].nbt, /patterns:\[\{pattern:"minecraft:stripe_top",color:"white"\}\]/);
+  assert.match(result.dataOps[0].nbt, /patterns:\[\{pattern:"minecraft:stripe_top",color:"white"}]/);
 });
 
 test("b.armorStand writes pose and equipment", () => {
@@ -183,11 +183,11 @@ test("b.armorStand writes pose and equipment", () => {
   assert.equal(stand.type, "minecraft:armor_stand");
   assert.equal(stand.facing, "east");
   assert.equal(stand.yaw, 270);
-  assert.match(stand.nbt, /Pose:\{Head:\[0f,20f,0f\]\}/);
+  assert.match(stand.nbt, /Pose:\{Head:\[0f,20f,0f]}/);
   assert.match(stand.nbt, /ShowArms:1b/);
   assert.match(stand.nbt, /CustomName:"Guard"/);
-  assert.match(stand.nbt, /ArmorItems:\[\{\},\{\},\{\},\{id:"minecraft:iron_helmet",count:1\}\]/);
-  assert.match(stand.nbt, /HandItems:\[\{id:"minecraft:iron_sword",count:1\},\{\}\]/);
+  assert.match(stand.nbt, /ArmorItems:\[\{},\{},\{},\{id:"minecraft:iron_helmet",count:1}]/);
+  assert.match(stand.nbt, /HandItems:\[\{id:"minecraft:iron_sword",count:1},\{}]/);
 });
 
 test("raw blockData and entity ops pass SNBT through", () => {

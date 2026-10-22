@@ -22,10 +22,6 @@ public record JobSafety(
         return new JobSafety(false, 0, 0, 0, 0, List.of());
     }
 
-    public static JobSafety inspect(Minecraft mc, List<ResolvedOp> ops, JobBounds bounds) {
-        return inspect(mc, ops, List.of(), bounds);
-    }
-
     public static JobSafety inspect(
             Minecraft mc,
             List<ResolvedOp> ops,

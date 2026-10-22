@@ -7,10 +7,6 @@ import net.minecraft.world.phys.AABB;
 import java.util.List;
 
 public record JobBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-    public static JobBounds ofOps(List<ResolvedOp> ops) {
-        return ofDecor(ops, List.of(), List.of());
-    }
-
     public static JobBounds ofDecor(
             List<ResolvedOp> ops,
             List<ResolvedDataOp> dataOps,
@@ -52,10 +48,6 @@ public record JobBounds(int minX, int minY, int minZ, int maxX, int maxY, int ma
             maxZ = Math.max(maxZ, pos.getZ());
         }
         return new JobBounds(minX, minY, minZ, maxX, maxY, maxZ);
-    }
-
-    public static JobBounds ofEntries(List<UndoJournal.Entry> entries) {
-        return ofEntries(entries, List.of());
     }
 
     public static JobBounds ofEntries(List<UndoJournal.Entry> entries, List<BeSnapshot> beSnapshots) {

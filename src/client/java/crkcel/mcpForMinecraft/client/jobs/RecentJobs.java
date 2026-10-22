@@ -115,7 +115,7 @@ public final class RecentJobs {
     }
 
     public List<Entry> recent(int limit) {
-        int capped = Math.max(1, Math.min(MAX_ENTRIES, limit));
+        int capped = Math.clamp(limit, 1, MAX_ENTRIES);
         List<Entry> result = new ArrayList<>(capped);
         var iterator = entries.descendingIterator();
         while (iterator.hasNext() && result.size() < capped) {
