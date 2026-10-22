@@ -4,6 +4,7 @@ import { z } from "zod";
 import { labDistance, parseHex } from "./color.js";
 import { dryRunWarnings, playerOverlap, reachEstimate, summarizeOps } from "./diagnostics.js";
 import { computeFraming, type FramingResult, type ViewDirection } from "./framing.js";
+import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "./modClient.js";
 import { renderIsometric } from "./preview.js";
 import { runBuildScript } from "./sandbox.js";
@@ -16,13 +17,14 @@ import type {
   PlayerState,
 } from "./types.js";
 
-const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, rng/noise2/noise3/fbm2, THREE (three.js core).
+const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world, rng/noise2/noise3/fbm2, THREE (three.js core).
 
 Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
 player's block position at script start when no anchor is given. player.block is always the player's
-real block position. World queries (get_heightmap / query_blocks) are separate tools; the sandbox is
-synchronous and cannot read the world. Query first, then pass an explicit anchor for reproducible,
-ground-aligned builds.
+real block position. The sandbox is synchronous. For terrain-adaptive builds pass worldSample
+(a heightmap rectangle) to run_build_script; it is exposed as world.height(x,z), world.topBlock(x,z)
+and world.loaded(x,z), returning null outside the sample or for unloaded columns. Query first, then
+pass an explicit anchor for reproducible, ground-aligned builds.
 
 Vectors: b.at(x,y,z), .add(dx,dy,dz), .above(n), .below(n), .north/.south/.east/.west(n).
 
@@ -36,29 +38,36 @@ Builder:
   b.cylinder({base, radius, height, block, axis:"y", hollow:false})
   b.cone({base, height, radius, topRadius?, block, hollow?})  vertical cone/frustum
   b.replaceRecorded(from, to, match, block)          recolour already-recorded blocks only; match = block id, "prefix:*", array, or true
+  b.copyRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?})  copy recorded blocks; returns the copied count
+  b.moveRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?})  same, but removes the source
   b.clear(from, to)                                  fill with air
   b.each(from, to, (pos, ix, iy, iz) => blockSpec)   pattern callback; return null to skip
-  b.group({at, rotate, mirror, repeat:{count, step}}, fn)  transform + repeat a whole build; b.array is an alias
+  b.group({at, rotate, mirror, variantSpace?, repeat:{count, step}}, fn)  transform + repeat; b.array is an alias
   b.count(); b.log("...")
 
 Building components (use material forms automatically):
-  b.roof({base, size:[w,d], height, type:"gable"|"hip"|"shed"|"pyramid"|"flat", axis:"x"|"z", overhang, material})
+  b.roof({base, size:[w,d], height, type:"gable"|"hip"|"shed"|"pyramid"|"flat", axis:"x"|"z", overhang, material,
+          gableEnds?: block, shell?: boolean})
   b.window({at, facing, width, height, glass, frame})   carves a 1-block-thick opening and adds glass/frame
-  b.stairsRun({from, to, width, material})
-  b.railing({from, to, material})
+  b.door({at, facing, hinge:"left"|"right", block?, open?})  places both door halves
+  b.stairsRun({from, to, width, material})              vertical delta must be <= horizontal steps
+  b.railing({from, to, material})                       level runs only; let the builder fill connections
   b.column({base, height, shape:"square"|"round", radius|size, material})
-  Wall/fence/pane connection states (north/east/south/west/up) are filled in automatically at the end.
+  Wall/fence/pane/bar connection states (north/east/south/west/up) are filled in automatically at the end.
 
 Materials:
   const stone = mat.family("stone_bricks");   // {block, stairs, slab, wall, fence, pane}
   const m = mat({block:"stone_bricks", variants:[["mossy_stone_bricks",0.08]], stairs:"stone_brick_stairs", seed:7});
   mat.family finds matching stairs/slab/wall/fence/pane ids by name where they exist.
-  Variants are deterministic per coordinate; use a fixed seed for reproducible builds.
+  Variants are deterministic; by default a group picks variants in local space, so repeated copies match.
+  Use variantSpace:"world" for per-copy variation, and a fixed seed for reproducible builds.
 
 Transforms:
   b.group({at:o, rotate:90, mirror:"x", repeat:{count:3, step:[10,0,0]}}, () => { ... })
   rotate must be a multiple of 90. Coordinates are local to the group origin, and block states
   (facing/axis/shape/hinge/connections) are remapped automatically. Mirror is around the group origin.
+  repeat.step is in world axes (it is added after rotate/mirror).
+  copyRegion/moveRegion operate on already committed blocks; they do not see writes captured inside a b.group callback.
 
 Noise:
   noise2(x,z,{scale,seed}), noise3(x,y,z,{scale,seed}), fbm2(x,z,{octaves,scale,seed}), rng(seed)
@@ -66,21 +75,24 @@ Noise:
 three.js meshes (optional, real THREE core is loaded in the sandbox):
   const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {depth:12}), new THREE.MeshStandardMaterial({color:0x8b5a2b}));
   mesh.position.set(x, y, z);
-  b.mesh(root, {mode:"shell"|"solid", thickness:0.75, material?, interiorMaterial?, maxCells?, maxGridCells?})
-  THREE.Group transforms are honored. 1 unit = 1 block. Arbitrary rotations are voxelized.
+  b.mesh(root, {mode:"shell"|"solid", thickness:0.75, material?, interiorMaterial?, maxCells?, maxGridCells?, local?})
+  THREE.Group transforms are honored. InstancedMesh is supported; visible:false nodes are skipped.
+  1 unit = 1 block. Arbitrary rotations are voxelized.
   THREE material colors map to the nearest palette block; material arrays + geometry groups use per-group materials.
   mode "shell" (default) produces a hollow surface; "solid" flood-fills closed meshes and logs a warning if the mesh is open.
   interiorMaterial defaults to the first material. b.mesh returns the number of voxel cells.
-  b.mesh uses the mesh's own world transform; avoid nesting it in b.group unless you want the group transform on top.
+  b.mesh uses the mesh's own world transform. Pass local:true inside b.group to ignore the root transform.
 
 Blocks: "oak_planks" or "minecraft:oak_planks"; properties allowed: "oak_stairs[facing=north,half=bottom]".
-Unknown base block ids throw immediately. Property values are validated by the game when the job is submitted
-(invalid entries appear in invalidSamples); dry-run cannot validate properties.
+Unknown block ids, unknown properties, invalid values and duplicate properties throw immediately with coordinates.
+The palette carries the registry's property schema; generated states (stairs/connections) are validated by the game
+on submission and any remaining invalid entries appear in invalidSamples.
 
 Palette (nearest colour uses CIELAB):
   palette.nearest("#c8b28a", {category:"planks"}) -> block id
   palette.find(hex, {k:8, category?, tag?}) -> [{id, hex, category, tags, distance}]
-  palette.byTag("minecraft:wool"); palette.byCategory("concrete"); palette.categories(); palette.random({category:"wool"})
+  palette.byTag("minecraft:wool"); palette.byCategory("concrete"); palette.categories();
+  palette.random({category:"wool", seed?:7})   // seed makes the sequence deterministic
 
 player: {x,y,z,eyeY,yaw,pitch,dimension,creative,opLevel,strategy,reach,block:{x,y,z}}
 strategy: "direct" (singleplayer), "command" (op /fill), "emulated" (creative placement, only within reach).
@@ -229,15 +241,41 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .enum(["iso", "back", "top"])
           .optional()
           .describe("Preview camera: iso (default), back (opposite side) or top (floor plan)"),
+        previewHtml: z
+          .boolean()
+          .optional()
+          .describe(
+            "With preview:true, also write a self-contained three.js HTML viewer to a temp file and return its path (for humans; the AI should use the PNG)",
+          ),
         scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 5)"),
         jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 120)"),
         maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
+        worldSample: z
+          .object({
+            heightmap: z
+              .object({
+                from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
+                to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+                heightmap: z
+                  .enum(["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"])
+                  .optional()
+                  .describe("Heightmap type (default WORLD_SURFACE)"),
+                includeTopBlock: z.boolean().optional().describe("Include the top block id per column (default true)"),
+              })
+              .optional()
+              .describe("Prefetch a heightmap and expose it to the script as world.height(x,z), world.topBlock(x,z), world.loaded(x,z)"),
+          })
+          .optional()
+          .describe("Read world data before running the script; the sandbox itself stays synchronous"),
       },
       async handler(args) {
         try {
           const notReady = await ensureUsable(mod);
           if (notReady) {
             return errorResult(notReady);
+          }
+          if (args.previewHtml && !args.preview) {
+            return errorResult("previewHtml requires preview:true.");
           }
           const player = await mod.getPlayerState();
           const worldError = args.dryRun || args.preview ? requireInWorld(player) : requireWorld(player);
@@ -254,12 +292,43 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             }
           }
           const palette = await mod.getPalette();
+          let worldSample: {
+            heightmap: {
+              from: [number, number];
+              to: [number, number];
+              width: number;
+              depth: number;
+              ys: Array<number | null>;
+              blocks?: Array<string | null>;
+            };
+          } | undefined;
+          if (args.worldSample?.heightmap) {
+            try {
+              const sampled = (await mod.worldQuery({
+                kind: "heightmap",
+                ...args.worldSample.heightmap,
+              })) as HeightmapQueryResult;
+              worldSample = {
+                heightmap: {
+                  from: sampled.from,
+                  to: sampled.to,
+                  width: sampled.width,
+                  depth: sampled.depth,
+                  ys: sampled.ys,
+                  blocks: sampled.blocks,
+                },
+              };
+            } catch (error) {
+              return errorResult(`World sample failed: ${(error as Error).message}`);
+            }
+          }
           let result;
           try {
-            result = runBuildScript(args.script, {
+            result = await runBuildScript(args.script, {
               player,
               palette,
               anchor: args.anchor,
+              world: worldSample,
               timeoutMs: (args.scriptTimeoutSeconds ?? 5) * 1000,
               maxOps: args.maxOps ?? 500_000,
             });
@@ -267,7 +336,19 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult(`Script failed: ${(error as Error).message}`);
           }
 
-          const summary = summarizeOps(result.ops, result.stats.duplicateWrites);
+          const summary = summarizeOps(
+            result.ops,
+            result.stats.duplicateWrites,
+            result.stats.internalOverwrites,
+          );
+          const worldMeta = worldSample
+            ? {
+                from: worldSample.heightmap.from,
+                to: worldSample.heightmap.to,
+                width: worldSample.heightmap.width,
+                depth: worldSample.heightmap.depth,
+              }
+            : undefined;
           const overlap = playerOverlap(result.bbox, player, result.ops);
           const reach = reachEstimate(result.ops, player);
           const warnings = dryRunWarnings(summary, overlap, reach, player.strategy);
@@ -276,12 +357,16 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return textResult({
               dryRun: Boolean(args.dryRun),
               error: result.error,
+              errorLocation: result.errorLocation,
+              errorStack: result.errorStack,
               blocks: summary.blocks,
               nonAir: summary.nonAir,
               air: summary.air,
               counts: summary.counts,
               distinct: summary.distinct,
               duplicateWrites: summary.duplicateWrites,
+              internalOverwrites: summary.internalOverwrites,
+              worldSample: worldMeta,
               origin: result.origin,
               anchorApplied: result.anchorApplied,
               bbox: result.bbox,
@@ -300,6 +385,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               anchorApplied: result.anchorApplied,
               bbox: result.bbox,
               playerBlock: result.playerBlock,
+              worldSample: worldMeta,
               stats: result.stats,
               logs: result.logs,
             });
@@ -310,6 +396,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               size: args.previewSize ?? 768,
               view: previewView,
             });
+            const htmlPreview = args.previewHtml ? writeHtmlPreview(result.ops, palette) : null;
             const response: Record<string, unknown> = {
               preview: true,
               blocks: summary.blocks,
@@ -318,6 +405,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               counts: summary.counts,
               distinct: summary.distinct,
               duplicateWrites: summary.duplicateWrites,
+              internalOverwrites: summary.internalOverwrites,
+              worldSample: worldMeta,
               strategy: player.strategy,
               origin: result.origin,
               anchorApplied: result.anchorApplied,
@@ -334,11 +423,19 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                 visibleBlocks: preview.visibleBlocks,
                 totalBlocks: preview.totalBlocks,
               },
+              htmlPreview,
               logs: result.logs,
             };
             const hints: string[] = [
               "This is a preview; no blocks were placed. Remove preview:true to build.",
             ];
+            if (args.previewHtml) {
+              hints.push(
+                htmlPreview
+                  ? `Open ${htmlPreview.path} in a browser for an interactive three.js view.`
+                  : "HTML preview requested but vendor/three.iife.js is unavailable; run npm run build:vendor.",
+              );
+            }
             if (!result.anchorApplied) {
               hints.push(
                 "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
@@ -364,6 +461,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               counts: summary.counts,
               distinct: summary.distinct,
               duplicateWrites: summary.duplicateWrites,
+              internalOverwrites: summary.internalOverwrites,
+              worldSample: worldMeta,
               maxOps: result.stats.maxOps,
               opsUsed: result.stats.ops,
               opsHeadroom: result.stats.maxOps - result.stats.ops,
@@ -407,6 +506,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             anchorApplied: result.anchorApplied,
             bbox: job.bbox ?? result.bbox,
             playerBlock: result.playerBlock,
+            worldSample: worldMeta,
             warnings: mergedWarnings,
             logs: result.logs,
           };

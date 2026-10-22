@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { renderIsometric } from "../src/preview.js";
+import {
+  previewBlockAlpha,
+  previewBlockBoxes,
+  renderIsometric,
+} from "../src/preview.js";
 import type { Op, Palette } from "../src/types.js";
 
 const palette: Palette = {
@@ -57,6 +61,20 @@ test("handles empty builds and air ops", () => {
   assert.equal(result.visibleBlocks, 0);
   assert.equal(result.bbox, null);
   assert.equal(result.png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+});
+
+test("block shapes distinguish slabs, stairs, panes and transparent blocks", () => {
+  const slab = previewBlockBoxes("minecraft:oak_slab[type=bottom]");
+  assert.equal(slab.length, 1);
+  assert.equal(slab[0].y1, 0.5);
+  const stairs = previewBlockBoxes("minecraft:oak_stairs[facing=north,half=bottom]");
+  assert.equal(stairs.length, 2);
+  assert.ok(stairs[1].z0 >= 0.5);
+  const pane = previewBlockBoxes("minecraft:glass_pane[east=true,north=false,south=false,west=false]");
+  assert.equal(pane.length, 1);
+  assert.ok(pane[0].z1 - pane[0].z0 < 0.2);
+  assert.ok(previewBlockAlpha("minecraft:glass_pane") < 1);
+  assert.equal(previewBlockAlpha("minecraft:stone"), 1);
 });
 
 test("renders larger structures within the size limit", () => {

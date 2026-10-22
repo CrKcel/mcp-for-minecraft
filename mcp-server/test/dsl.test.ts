@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runBuildScript } from "../src/sandbox.js";
+import { runBuildScript, runBuildScriptInline } from "../src/sandbox.js";
 
 const allBlocks = [
   "minecraft:air",
@@ -20,6 +20,8 @@ const allBlocks = [
   "minecraft:oak_fence",
   "minecraft:oak_fence_gate",
   "minecraft:oak_log",
+  "minecraft:oak_door",
+  "minecraft:iron_bars",
   "minecraft:glass",
   "minecraft:glass_pane",
   "minecraft:deepslate_tiles",
@@ -45,12 +47,72 @@ const colors: Record<string, string> = {
   "minecraft:white_wool": "#e9ecec",
 };
 
+const bool = ["true", "false"];
+const schemas: Record<string, Record<string, string[]>> = {
+  "minecraft:stone_brick_stairs": {
+    facing: ["north", "east", "south", "west"],
+    half: ["top", "bottom"],
+    shape: ["straight", "inner_left", "inner_right", "outer_left", "outer_right"],
+    waterlogged: bool,
+  },
+  "minecraft:stone_brick_wall": {
+    north: ["none", "low", "tall"],
+    east: ["none", "low", "tall"],
+    south: ["none", "low", "tall"],
+    west: ["none", "low", "tall"],
+    up: bool,
+    waterlogged: bool,
+  },
+  "minecraft:oak_stairs": {
+    facing: ["north", "east", "south", "west"],
+    half: ["top", "bottom"],
+    shape: ["straight", "inner_left", "inner_right", "outer_left", "outer_right"],
+    waterlogged: bool,
+  },
+  "minecraft:oak_log": { axis: ["x", "y", "z"] },
+  "minecraft:oak_door": {
+    facing: ["north", "east", "south", "west"],
+    half: ["upper", "lower"],
+    hinge: ["left", "right"],
+    open: bool,
+    powered: bool,
+  },
+  "minecraft:iron_bars": {
+    north: bool,
+    east: bool,
+    south: bool,
+    west: bool,
+    waterlogged: bool,
+  },
+  "minecraft:oak_fence": {
+    north: bool,
+    east: bool,
+    south: bool,
+    west: bool,
+    waterlogged: bool,
+  },
+  "minecraft:glass_pane": {
+    north: bool,
+    east: bool,
+    south: bool,
+    west: bool,
+    waterlogged: bool,
+  },
+};
+
 const palette = {
   mc: "test",
   hash: "test",
+  propsVersion: 1,
   blocks: allBlocks
     .filter((id) => id !== "minecraft:air")
-    .map((id) => ({ id, hex: colors[id] ?? "#777777", category: "other", tags: [] })),
+    .map((id) => ({
+      id,
+      hex: colors[id] ?? "#777777",
+      category: "other",
+      tags: [],
+      ...(schemas[id] ? { props: schemas[id] } : {}),
+    })),
   allBlocks,
 };
 
@@ -70,7 +132,7 @@ const player = {
 };
 
 function run(script: string, anchor: [number, number, number] = [0, 0, 0]) {
-  return runBuildScript(script, { player, palette, anchor, timeoutMs: 5000, maxOps: 200000 });
+  return runBuildScriptInline(script, { player, palette, anchor, timeoutMs: 5000, maxOps: 200000 });
 }
 
 function find(result: ReturnType<typeof run>, x: number, y: number, z: number) {
@@ -224,7 +286,7 @@ test("window carves glass with a frame", () => {
   `);
   assert.equal(
     find(result, 1, 1, 0),
-    "minecraft:glass_pane[east=true,north=false,south=false,west=true]",
+    "minecraft:glass_pane[east=true,north=false,south=false,west=false]",
   );
   assert.equal(find(result, 0, 0, 0), "minecraft:oak_planks");
   assert.equal(find(result, 3, 3, 0), "minecraft:oak_planks");
@@ -270,7 +332,7 @@ test("finalizeConnections wires adjacent walls automatically", () => {
 
 test("pattern callback and noise are available", () => {
   const result = run(`
-    b.each([0, 0, 0], [3, 0, 3], (p, ix, iz) => {
+    b.each([0, 0, 0], [3, 0, 3], (p, ix, iy, iz) => {
       const n = noise2(ix, iz, { scale: 2, seed: 7 });
       return n > 0 ? 'stone_bricks' : 'white_wool';
     });
@@ -278,4 +340,211 @@ test("pattern callback and noise are available", () => {
   `);
   assert.equal(result.ops.length, 16);
   assert.ok(result.logs[0].length > 0);
+  assert.ok(result.ops.some((op) => op.block === "minecraft:white_wool"));
+  assert.ok(result.ops.some((op) => op.block === "minecraft:stone_bricks"));
+});
+
+test("group repeats use local variant patterns by default", () => {
+  const result = run(`
+    const m = mat({ block: 'stone', variants: [['white_wool', 0.5]], seed: 1 });
+    b.group({ repeat: { count: 3, step: [10, 0, 0] } }, () => {
+      b.each([0, 0, 0], [4, 0, 4], () => m);
+    });
+  `);
+  const pattern = (baseX: number) =>
+    result.ops
+      .filter((op) => op.x >= baseX && op.x < baseX + 5)
+      .map((op) => op.block)
+      .join("|");
+  assert.equal(pattern(0), pattern(10));
+  assert.equal(pattern(0), pattern(20));
+});
+
+test("hip and pyramid produce different silhouettes on a rectangular base", () => {
+  const hip = run(
+    `b.roof({ base:[0,0,0], size:[9,5], height:3, type:'hip', material: mat.family('stone_bricks') });`,
+  );
+  const pyramid = run(
+    `b.roof({ base:[0,0,0], size:[9,5], height:3, type:'pyramid', material: mat.family('stone_bricks') });`,
+  );
+  const top = (result: ReturnType<typeof run>) => result.ops.filter((op) => op.y === 2);
+  assert.equal(top(hip).length, 5);
+  assert.equal(top(pyramid).length, 1);
+});
+
+test("gableEnds fills the end panels with a separate material", () => {
+  const result = run(`
+    b.roof({ base:[0,0,0], size:[7,5], height:3, type:'gable',
+             material: mat.family('stone_bricks'), gableEnds: 'oak_planks' });
+  `);
+  assert.equal(find(result, 0, 1, 2), "minecraft:oak_planks");
+});
+
+test("adjacent railings connect at their shared end", () => {
+  const result = run(`
+    b.railing({ from:[0,0,0], to:[2,0,0], material:'oak_planks' });
+    b.railing({ from:[3,0,0], to:[5,0,0], material:'oak_planks' });
+  `);
+  assert.match(find(result, 2, 0, 0) ?? "", /east=true/);
+  assert.match(find(result, 3, 0, 0) ?? "", /west=true/);
+});
+
+test("window panes connect to adjacent window panes", () => {
+  const result = run(`
+    b.box([0,0,0],[6,2,0], 'stone_bricks');
+    b.window({ at:[1,1,0], facing:'south', width:2, height:1, glass:'glass_pane' });
+    b.window({ at:[3,1,0], facing:'south', width:2, height:1, glass:'glass_pane' });
+  `);
+  assert.match(find(result, 2, 1, 0) ?? "", /east=true/);
+  assert.match(find(result, 3, 1, 0) ?? "", /west=true/);
+});
+
+test("component rewrites are reported separately from user duplicates", () => {
+  const result = run(`
+    b.box([0,0,0],[4,4,0], 'stone_bricks');
+    b.window({ at:[1,1,0], facing:'south', width:2, height:2,
+               glass:'glass_pane', frame:'dark_oak_planks' });
+  `);
+  assert.equal(result.stats.duplicateWrites, 0);
+  assert.ok(result.stats.internalOverwrites > 0);
+});
+
+test("stairsRun rejects vertical deltas larger than the run", () => {
+  const result = run(`b.stairsRun({ from:[0,0,0], to:[2,5,0], material:'oak_planks' });`);
+  assert.match(result.error ?? "", /rises\/falls faster/);
+});
+
+test("railing rejects a sloped run", () => {
+  const result = run(`b.railing({ from:[0,0,0], to:[2,1,0], material:'oak_planks' });`);
+  assert.match(result.error ?? "", /level run/);
+});
+
+test("script errors include a source location", () => {
+  const result = run(`b.set([0,0,0], 'stone');\nthrow new Error('boom');`);
+  assert.equal(result.error, "boom");
+  assert.match(result.errorLocation ?? "", /^build\.js:\d+:\d+$/);
+  assert.match(result.errorStack ?? "", /boom/);
+});
+
+test("log output is capped", () => {
+  const result = run(`for (let i = 0; i < 500; i++) console.log('line ' + i);`);
+  assert.ok(result.logs.length <= 200);
+  assert.ok(result.logs.some((line) => line.includes("truncated")));
+});
+
+test("copyRegion and moveRegion transform recorded blocks", () => {
+  const copied = run(`
+    b.box([0,0,0],[1,0,1], 'stone_bricks');
+    console.log('copied=' + b.copyRegion([0,0,0],[1,0,1], { offset:[10,0,0] }));
+  `);
+  assert.equal(copied.ops.filter((op) => op.x >= 10 && op.x <= 11).length, 4);
+  assert.ok(find(copied, 0, 0, 0));
+
+  const moved = run(`
+    b.box([0,0,0],[1,0,1], 'stone_bricks');
+    b.moveRegion([0,0,0],[1,0,1], { offset:[10,0,0] });
+  `);
+  assert.equal(find(moved, 0, 0, 0), undefined);
+  assert.ok(find(moved, 10, 0, 0));
+});
+
+test("door places lower and upper halves", () => {
+  const result = run(`b.door({ at:[0,0,0], facing:'east', hinge:'right', open:true, block:'oak_door' });`);
+  assert.equal(
+    find(result, 0, 0, 0),
+    "minecraft:oak_door[facing=east,half=lower,hinge=right,open=true]",
+  );
+  assert.equal(
+    find(result, 0, 1, 0),
+    "minecraft:oak_door[facing=east,half=upper,hinge=right,open=true]",
+  );
+});
+
+test("block property values are validated before submission", () => {
+  const unknown = run(`b.set([0,0,0], 'stone_brick_stairs[facing=up]');`);
+  assert.match(unknown.error ?? "", /invalid value 'up'/);
+  const typo = run(`b.set([0,0,0], 'stone_brick_stairs[facing=north,hal=top]');`);
+  assert.match(typo.error ?? "", /unknown property 'hal'/);
+  const duplicate = run(`b.set([0,0,0], 'stone_brick_stairs[facing=north,facing=east]');`);
+  assert.match(duplicate.error ?? "", /duplicate block property/);
+});
+
+test("world sample exposes height, top block and loaded columns", () => {
+  const result = runBuildScriptInline(
+    `
+      console.log(JSON.stringify({
+        h: world.height(1, 1),
+        top: world.topBlock([1, 1]),
+        loaded: world.loaded(1, 1),
+        missing: world.height(99, 99),
+        from: world.from,
+        to: world.to
+      }));
+    `,
+    {
+      player,
+      palette,
+      anchor: [0, 0, 0],
+      world: {
+        heightmap: {
+          from: [0, 0],
+          to: [2, 2],
+          width: 3,
+          depth: 3,
+          ys: [64, 65, null, 66, 67, 68, null, 69, 70],
+          blocks: [
+            "minecraft:grass_block",
+            "minecraft:stone",
+            null,
+            "minecraft:dirt",
+            "minecraft:grass_block",
+            "minecraft:stone",
+            null,
+            "minecraft:sand",
+            "minecraft:stone",
+          ],
+        },
+      },
+    },
+  );
+  const payload = JSON.parse(result.logs[0]);
+  assert.equal(payload.h, 67);
+  assert.equal(payload.top, "minecraft:grass_block");
+  assert.equal(payload.loaded, true);
+  assert.equal(payload.missing, null);
+  assert.deepEqual(payload.from, [0, 0]);
+  assert.deepEqual(payload.to, [2, 2]);
+});
+
+test("worker sandbox returns results", async () => {
+  const result = await runBuildScript(`b.set([0,0,0], 'stone');`, {
+    player,
+    palette,
+    anchor: [0, 0, 0],
+    timeoutMs: 5000,
+    maxOps: 200000,
+  });
+  assert.equal(result.ops.length, 1);
+  assert.equal(result.ops[0].block, "minecraft:stone");
+});
+
+test("b.mesh supports InstancedMesh and skips invisible nodes", () => {
+  const result = run(`
+    const geometry = new THREE.BoxGeometry(2, 2, 2);
+    const material = new THREE.MeshStandardMaterial({ color: 0x888888 });
+    const instanced = new THREE.InstancedMesh(geometry, material, 2);
+    const matrix = new THREE.Matrix4();
+    instanced.setMatrixAt(0, matrix.makeTranslation(10, 10, 10));
+    instanced.setMatrixAt(1, matrix.makeTranslation(20, 10, 10));
+    instanced.instanceMatrix.needsUpdate = true;
+    b.mesh(instanced);
+    const hidden = new THREE.Mesh(geometry, material);
+    hidden.visible = false;
+    hidden.position.set(30, 0, 0);
+    b.mesh(hidden);
+  `);
+  assert.equal(result.error, undefined);
+  assert.ok(find(result, 10, 10, 10));
+  assert.ok(find(result, 20, 10, 10));
+  assert.equal(find(result, 30, 0, 0), undefined);
 });

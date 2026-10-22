@@ -12,9 +12,41 @@ export const DSL_BOOTSTRAP = String.raw`
   var allBlockIds = globalThis.__palette.allBlocks || [];
   var playerData = globalThis.__player;
   var anchorData = globalThis.__anchor;
+  var worldData = globalThis.__world || null;
+  var MAX_LOG_ENTRIES = 200;
+  var MAX_LOG_LENGTH = 4000;
   var logs = [];
+  var logsTruncated = 0;
   var ops = new Map();
   var duplicateWrites = 0;
+  var internalOverwrites = 0;
+
+  function formatLogArg(value) {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) return value.message;
+    if (typeof value === 'undefined') return 'undefined';
+    if (typeof value === 'function') return '[function]';
+    try {
+      var json = JSON.stringify(value);
+      return json === undefined ? String(value) : json;
+    } catch (e) {
+      return String(value);
+    }
+  }
+
+  function addLog(level, args) {
+    if (logs.length >= MAX_LOG_ENTRIES - 1) {
+      logsTruncated++;
+      return;
+    }
+    var line = Array.prototype.slice.call(args).map(formatLogArg).join(' ');
+    if (level === 'warn') line = 'warn: ' + line;
+    else if (level === 'error') line = 'error: ' + line;
+    if (line.length > MAX_LOG_LENGTH) {
+      line = line.slice(0, MAX_LOG_LENGTH) + '… [truncated]';
+    }
+    logs.push(line);
+  }
 
   function num(value, label) {
     var v = Number(value);
@@ -55,8 +87,12 @@ export const DSL_BOOTSTRAP = String.raw`
     : new Vec(Math.floor(playerData.x), Math.floor(playerData.y), Math.floor(playerData.z));
 
   var known = Object.create(null);
+  var propSchemas = Object.create(null);
   for (var ki = 0; ki < allBlockIds.length; ki++) known[allBlockIds[ki]] = true;
-  for (var kj = 0; kj < paletteEntries.length; kj++) known[paletteEntries[kj].id] = true;
+  for (var kj = 0; kj < paletteEntries.length; kj++) {
+    known[paletteEntries[kj].id] = true;
+    if (paletteEntries[kj].props) propSchemas[paletteEntries[kj].id] = paletteEntries[kj].props;
+  }
   known['minecraft:air'] = true;
 
   function blockSpec(value) {
@@ -64,9 +100,25 @@ export const DSL_BOOTSTRAP = String.raw`
     var s = value.trim();
     if (s.charAt(0) === '#') throw new Error('tags cannot be placed directly, use a concrete block id');
     if (s.indexOf(':') < 0) s = 'minecraft:' + s;
-    var base = s.split('[')[0];
+    var parts = splitSpec(s);
+    var base = parts.base;
     if (!known[base]) {
       throw new Error("unknown block id '" + base + "' (not in the block registry; use get_palette / palette.list(); tags are not allowed)");
+    }
+    var schema = propSchemas[base];
+    for (var key in parts.props) {
+      if (!schema || schema[key] === undefined) {
+        var allowed = schema ? Object.keys(schema).join(', ') : 'none';
+        throw new Error(
+          "unknown property '" + key + "' for " + base + ' (allowed: ' + allowed + ')'
+        );
+      }
+      if (schema[key].indexOf(parts.props[key]) < 0) {
+        throw new Error(
+          "invalid value '" + parts.props[key] + "' for " + base + '.' + key +
+          ' (allowed: ' + schema[key].join(', ') + ')'
+        );
+      }
     }
     return s;
   }
@@ -326,7 +378,11 @@ export const DSL_BOOTSTRAP = String.raw`
       for (var i = 0; i < pairs.length; i++) {
         var eq = pairs[i].indexOf('=');
         if (eq <= 0) throw new Error('invalid block property: ' + pairs[i]);
-        props[pairs[i].slice(0, eq).trim()] = pairs[i].slice(eq + 1).trim();
+        var key = pairs[i].slice(0, eq).trim();
+        var value = pairs[i].slice(eq + 1).trim();
+        if (!key || !value) throw new Error('invalid block property: ' + pairs[i]);
+        if (props[key] !== undefined) throw new Error('duplicate block property: ' + key);
+        props[key] = value;
       }
     }
     return { base: text.slice(0, bracket), props: props };
@@ -377,6 +433,8 @@ export const DSL_BOOTSTRAP = String.raw`
     if (value === 'bottom') return 'top';
     if (value === 'up') return 'down';
     if (value === 'down') return 'up';
+    if (value === 'upper') return 'lower';
+    if (value === 'lower') return 'upper';
     return value;
   }
 
@@ -439,23 +497,36 @@ export const DSL_BOOTSTRAP = String.raw`
     return { x: x, y: y, z: z };
   }
 
-  function commit(x, y, z, spec) {
+  function commit(x, y, z, spec, internal) {
     var key = x + ',' + y + ',' + z;
     if (!ops.has(key) && ops.size >= MAX_OPS) {
       throw new Error('operation limit exceeded (' + MAX_OPS + ' blocks); split the build into smaller jobs');
     }
-    if (ops.has(key)) duplicateWrites++;
-    ops.set(key, { x: x, y: y, z: z, block: resolveBlock(spec, x, y, z) });
+    if (ops.has(key)) {
+      if (internal) internalOverwrites++;
+      else duplicateWrites++;
+    }
+    var block;
+    try {
+      block = resolveBlock(spec, x, y, z);
+    } catch (error) {
+      throw new Error(error.message + ' (at ' + x + ', ' + y + ', ' + z + ')');
+    }
+    ops.set(key, { x: x, y: y, z: z, block: block });
   }
 
   var capture = null;
 
-  function put(v, spec) {
+  function put(v, spec, internal) {
     if (capture) {
-      capture.push({ x: v.x, y: v.y, z: v.z, spec: spec });
+      capture.push({ x: v.x, y: v.y, z: v.z, spec: spec, internal: !!internal });
       return;
     }
-    commit(v.x, v.y, v.z, spec);
+    commit(v.x, v.y, v.z, spec, internal);
+  }
+
+  function putInternal(v, spec) {
+    put(v, spec, true);
   }
 
   function group(options, fn) {
@@ -486,6 +557,7 @@ export const DSL_BOOTSTRAP = String.raw`
       repeatCount = Math.max(1, Math.floor(Number(repeat.count) || 1));
       if (repeat.step !== undefined) step = toVec(repeat.step);
     }
+    var variantSpace = opts.variantSpace === 'world' ? 'world' : 'local';
     var buffer = [];
     var previous = capture;
     capture = buffer;
@@ -501,8 +573,16 @@ export const DSL_BOOTSTRAP = String.raw`
         var wx = base.x + point.x + step.x * r;
         var wy = base.y + point.y + step.y * r;
         var wz = base.z + point.z + step.z * r;
-        var spec = transformState(resolveBlock(op.spec, wx, wy, wz), quarter, mirrorAxis);
-        put(new Vec(wx, wy, wz), spec);
+        var resolved;
+        try {
+          resolved = variantSpace === 'world'
+            ? resolveBlock(op.spec, wx, wy, wz)
+            : resolveBlock(op.spec, op.x, op.y, op.z);
+        } catch (error) {
+          throw new Error(error.message + ' (at ' + wx + ', ' + wy + ', ' + wz + ')');
+        }
+        var spec = transformState(resolved, quarter, mirrorAxis);
+        put(new Vec(wx, wy, wz), spec, op.internal);
       }
     }
     return b;
@@ -645,7 +725,10 @@ export const DSL_BOOTSTRAP = String.raw`
     var changed = [];
     ops.forEach(function (op) {
       var base = baseOf(op.block);
-      var kind = /_wall$/.test(base) ? 'wall' : /_fence$/.test(base) ? 'fence' : /_pane$/.test(base) ? 'pane' : null;
+      var kind = /_wall$/.test(base) ? 'wall'
+        : /_fence$/.test(base) ? 'fence'
+          : /_pane$/.test(base) ? 'pane'
+            : /_bars$/.test(base) ? 'bars' : null;
       if (!kind) return;
       var current = splitSpec(op.block).props;
       var props = {};
@@ -659,7 +742,14 @@ export const DSL_BOOTSTRAP = String.raw`
           var neighborBase = baseOf(neighbor.block);
           if (kind === 'wall') connect = /_wall$/.test(neighborBase);
           else if (kind === 'fence') connect = neighborBase === base || /_fence$/.test(neighborBase);
-          else connect = neighborBase === base || /_pane$/.test(neighborBase) || neighborBase === 'minecraft:glass';
+          else if (kind === 'bars') {
+            connect = /_bars$/.test(neighborBase) || /_pane$/.test(neighborBase) ||
+              neighborBase === 'minecraft:glass' || /_glass$/.test(neighborBase);
+          } else {
+            connect = neighborBase === base || /_pane$/.test(neighborBase) ||
+              /_bars$/.test(neighborBase) || neighborBase === 'minecraft:glass' ||
+              /_glass$/.test(neighborBase);
+          }
         }
         if (current[name] === undefined) {
           props[name] = kind === 'wall' ? (connect ? 'low' : 'none') : (connect ? 'true' : 'false');
@@ -706,20 +796,124 @@ export const DSL_BOOTSTRAP = String.raw`
       patterns = [];
       for (var i = 0; i < list.length; i++) patterns.push(list[i]);
     }
+    function matches(opBlock) {
+      if (!patterns) return true;
+      for (var p = 0; p < patterns.length; p++) {
+        if (matchesRecorded(opBlock, patterns[p])) return true;
+      }
+      return false;
+    }
     var changed = 0;
+    if (capture) {
+      for (var c = 0; c < capture.length; c++) {
+        var entry = capture[c];
+        if (entry.x < r.x1 || entry.x > r.x2 || entry.y < r.y1 || entry.y > r.y2 || entry.z < r.z1 || entry.z > r.z2) continue;
+        if (!matches(resolveBlock(entry.spec, entry.x, entry.y, entry.z))) continue;
+        entry.spec = spec;
+        changed++;
+      }
+      return changed;
+    }
     ops.forEach(function (op) {
       if (op.x < r.x1 || op.x > r.x2 || op.y < r.y1 || op.y > r.y2 || op.z < r.z1 || op.z > r.z2) return;
-      if (patterns) {
-        var ok = false;
-        for (var p = 0; p < patterns.length; p++) {
-          if (matchesRecorded(op.block, patterns[p])) { ok = true; break; }
-        }
-        if (!ok) return;
-      }
+      if (!matches(op.block)) return;
       op.block = resolveBlock(spec, op.x, op.y, op.z);
       changed++;
     });
     return changed;
+  }
+
+  function copyOrMoveRegion(from, to, options, removeSource) {
+    var r = region(from, to);
+    var opts = options || {};
+    var offset = opts.offset !== undefined ? toVec(opts.offset) : new Vec(0, 0, 0);
+    var quarter = 0;
+    if (opts.rotate !== undefined) {
+      var degrees = Number(opts.rotate);
+      if (!isFinite(degrees) || Math.abs(degrees / 90 - Math.round(degrees / 90)) > 1e-6) {
+        throw new Error('region rotate must be a multiple of 90 degrees');
+      }
+      quarter = ((Math.round(degrees / 90) % 4) + 4) % 4;
+    }
+    var mirrorAxis = opts.mirror ? String(opts.mirror).toLowerCase() : null;
+    if (mirrorAxis && mirrorAxis !== 'x' && mirrorAxis !== 'y' && mirrorAxis !== 'z') {
+      throw new Error("region mirror must be 'x', 'y' or 'z'");
+    }
+    var patterns = null;
+    if (opts.match !== undefined && opts.match !== true) {
+      var list = Array.isArray(opts.match) ? opts.match : [opts.match];
+      patterns = list;
+    }
+    var includeAir = !!opts.includeAir;
+    var entries = [];
+    ops.forEach(function (op) {
+      if (op.x < r.x1 || op.x > r.x2 || op.y < r.y1 || op.y > r.y2 || op.z < r.z1 || op.z > r.z2) return;
+      var base = baseOf(op.block);
+      if (!includeAir && (base === 'minecraft:air' || base === 'minecraft:cave_air' || base === 'minecraft:void_air')) return;
+      if (patterns) {
+        var matched = false;
+        for (var i = 0; i < patterns.length; i++) {
+          if (matchesRecorded(op.block, patterns[i])) { matched = true; break; }
+        }
+        if (!matched) return;
+      }
+      entries.push({ x: op.x, y: op.y, z: op.z, block: op.block });
+    });
+    if (removeSource) {
+      for (var d = 0; d < entries.length; d++) {
+        ops.delete(entries[d].x + ',' + entries[d].y + ',' + entries[d].z);
+      }
+    }
+    var w = r.x2 - r.x1 + 1;
+    var depth = r.z2 - r.z1 + 1;
+    var height = r.y2 - r.y1 + 1;
+    var cx = (w - 1) / 2;
+    var cz = (depth - 1) / 2;
+    var count = 0;
+    for (var e = 0; e < entries.length; e++) {
+      var entry = entries[e];
+      var lx = entry.x - r.x1;
+      var ly = entry.y - r.y1;
+      var lz = entry.z - r.z1;
+      if (mirrorAxis === 'x') lx = w - 1 - lx;
+      else if (mirrorAxis === 'y') ly = height - 1 - ly;
+      else if (mirrorAxis === 'z') lz = depth - 1 - lz;
+      if (quarter) {
+        var dx = lx - cx;
+        var dz = lz - cz;
+        var nx = lx;
+        var nz = lz;
+        if (quarter === 1) { nx = -dz + (depth - 1) / 2; nz = dx + (w - 1) / 2; }
+        else if (quarter === 2) { nx = -dx + (w - 1) / 2; nz = -dz + (depth - 1) / 2; }
+        else { nx = dz + (depth - 1) / 2; nz = -dx + (w - 1) / 2; }
+        lx = Math.round(nx);
+        lz = Math.round(nz);
+      }
+      var wx = r.x1 + lx + offset.x;
+      var wy = r.y1 + ly + offset.y;
+      var wz = r.z1 + lz + offset.z;
+      put(new Vec(wx, wy, wz), transformState(entry.block, quarter, mirrorAxis));
+      count++;
+    }
+    return count;
+  }
+
+  function doorComponent(arg) {
+    if (!arg || typeof arg !== 'object' || arg.at === undefined) {
+      throw new Error('door expects { at, facing?, hinge?, block?, open? }');
+    }
+    var at = toVec(arg.at);
+    var facing = String(arg.facing || 'south').toLowerCase();
+    if (DIRS.indexOf(facing) < 0) throw new Error('door facing must be north, east, south or west');
+    var hinge = String(arg.hinge || 'left').toLowerCase();
+    if (hinge !== 'left' && hinge !== 'right') throw new Error("door hinge must be 'left' or 'right'");
+    var block = arg.block || arg.material || 'minecraft:oak_door';
+    var base = materialBlock(block);
+    var open = !!arg.open;
+    var common = { facing: facing, hinge: hinge, open: open ? 'true' : 'false' };
+    putInternal(at, withProps(base, { facing: common.facing, hinge: common.hinge, open: common.open, half: 'lower' }));
+    putInternal(at.above(1), withProps(base, { facing: common.facing, hinge: common.hinge, open: common.open, half: 'upper' }));
+    return b;
   }
 
   function cone(arg) {
@@ -965,27 +1159,25 @@ export const DSL_BOOTSTRAP = String.raw`
 
     var meshes = [];
     (function collect(node) {
-      if (!node) return;
+      if (!node || node.visible === false) return;
       if (node.isMesh && node.geometry) meshes.push(node);
       var children = node.children || [];
       for (var i = 0; i < children.length; i++) collect(children[i]);
     })(root);
-    if (!meshes.length) throw new Error('mesh has no THREE.Mesh children');
+    if (!meshes.length) return 0;
 
     var vec = new THREE.Vector3();
     var threshold = thickness * thickness;
     var tri = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
     var totalCells = 0;
     var warnedOpen = false;
+    var inverseRoot = opts.local ? root.matrixWorld.clone().invert() : null;
 
-    for (var mi = 0; mi < meshes.length; mi++) {
-      var mesh = meshes[mi];
-      var materials = meshMaterialList(mesh, opts);
+    function voxelize(mesh, matrix, materials) {
       var position = mesh.geometry.attributes && mesh.geometry.attributes.position;
-      if (!position) continue;
+      if (!position) return;
       var index = mesh.geometry.index ? mesh.geometry.index.array : null;
       var triangleCount = index ? index.length / 3 : position.count / 3;
-      var matrix = mesh.matrixWorld;
       var surface = Object.create(null);
       var surfaceCells = [];
       var minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -1046,7 +1238,7 @@ export const DSL_BOOTSTRAP = String.raw`
       if (mode === 'solid' && surfaceCells.length > 0) {
         interior = solidInterior(surfaceCells, minX, minY, minZ, maxX, maxY, maxZ, maxGridCells, opts, mesh, materials);
         if (interior.length === 0 && !warnedOpen) {
-          logs.push('warn: mesh solid fill found no interior; the mesh may be open');
+          addLog('warn', ['mesh solid fill found no interior; the mesh may be open']);
           warnedOpen = true;
         }
       }
@@ -1065,6 +1257,27 @@ export const DSL_BOOTSTRAP = String.raw`
         }
       }
       totalCells += addCount;
+    }
+
+    for (var mi = 0; mi < meshes.length; mi++) {
+      var mesh = meshes[mi];
+      var materials = meshMaterialList(mesh, opts);
+      if (!materials.length) materials = ['minecraft:stone'];
+      var instanceCount = mesh.isInstancedMesh ? Math.max(0, Math.floor(Number(mesh.count) || 0)) : 1;
+      for (var ii = 0; ii < instanceCount; ii++) {
+        var matrix;
+        if (mesh.isInstancedMesh) {
+          matrix = new THREE.Matrix4();
+          mesh.getMatrixAt(ii, matrix);
+          matrix.premultiply(mesh.matrixWorld);
+        } else {
+          matrix = mesh.matrixWorld;
+        }
+        if (inverseRoot) {
+          matrix = matrix.clone().premultiply(inverseRoot);
+        }
+        voxelize(mesh, matrix, materials);
+      }
     }
     return totalCells;
   }
@@ -1111,15 +1324,21 @@ export const DSL_BOOTSTRAP = String.raw`
     var axis = arg.axis ? String(arg.axis).toLowerCase() : (width >= depth ? 'x' : 'z');
     if (axis !== 'x' && axis !== 'z') throw new Error("roof axis must be 'x' or 'z'");
     var half = arg.half === 'top' ? 'top' : 'bottom';
+    var shell = !!arg.shell || arg.filled === false;
     var stair = materialForm(material, 'stairs');
     var rangeX = x2 - x1 + 1;
     var rangeZ = z2 - z1 + 1;
     var maxLayers = type === 'gable'
       ? Math.ceil((axis === 'x' ? rangeZ : rangeX) / 2)
       : type === 'shed' ? (axis === 'x' ? rangeZ : rangeX)
-        : Math.ceil(Math.min(rangeX, rangeZ) / 2);
+        : type === 'pyramid' ? Math.max(1, Math.min(rangeX, rangeZ))
+          : Math.ceil(Math.min(rangeX, rangeZ) / 2);
     var height = Math.max(1, num(arg.height === undefined ? maxLayers : arg.height, 'roof height'));
     if (height > maxLayers) height = maxLayers;
+    if (shell && !stair) {
+      addLog('warn', ['roof shell requested but material has no stairs form; keeping a filled roof']);
+      shell = false;
+    }
 
     for (var h = 0; h < height; h++) {
       var y = base.y + h;
@@ -1127,16 +1346,39 @@ export const DSL_BOOTSTRAP = String.raw`
       if (type === 'gable') {
         if (axis === 'x') { r.z1 += h; r.z2 -= h; }
         else { r.x1 += h; r.x2 -= h; }
-      } else if (type === 'hip' || type === 'pyramid') {
+      } else if (type === 'hip') {
         r.x1 += h; r.x2 -= h; r.z1 += h; r.z2 -= h;
+      } else if (type === 'pyramid') {
+        var denominator = Math.max(1, height - 1);
+        var insetX = Math.floor((h * (rangeX - 1)) / (2 * denominator));
+        var insetZ = Math.floor((h * (rangeZ - 1)) / (2 * denominator));
+        r.x1 += insetX; r.x2 -= insetX;
+        r.z1 += insetZ; r.z2 -= insetZ;
       } else if (type === 'shed') {
         if (axis === 'x') r.z1 += h;
         else r.x1 += h;
       }
       if (r.x1 > r.x2 || r.z1 > r.z2) break;
 
-      for (var x = r.x1; x <= r.x2; x++) {
-        for (var z = r.z1; z <= r.z2; z++) put(new Vec(x, y, z), material);
+      var fillLayer = !shell || h === height - 1;
+      if (fillLayer) {
+        for (var x = r.x1; x <= r.x2; x++) {
+          for (var z = r.z1; z <= r.z2; z++) put(new Vec(x, y, z), material);
+        }
+      }
+      if (type === 'gable' && arg.gableEnds) {
+        var endMaterial = arg.gableEnds === true ? material : arg.gableEnds;
+        if (axis === 'x') {
+          for (var ez = r.z1; ez <= r.z2; ez++) {
+            putInternal(new Vec(r.x1, y, ez), endMaterial);
+            putInternal(new Vec(r.x2, y, ez), endMaterial);
+          }
+        } else {
+          for (var ex = r.x1; ex <= r.x2; ex++) {
+            putInternal(new Vec(ex, y, r.z1), endMaterial);
+            putInternal(new Vec(ex, y, r.z2), endMaterial);
+          }
+        }
       }
       if (!stair) continue;
 
@@ -1144,35 +1386,35 @@ export const DSL_BOOTSTRAP = String.raw`
         if (axis === 'x') {
           if (r.z1 === r.z2) continue;
           for (var gx = r.x1; gx <= r.x2; gx++) {
-            put(new Vec(gx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
-            put(new Vec(gx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
+            putInternal(new Vec(gx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+            putInternal(new Vec(gx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
           }
         } else {
           if (r.x1 === r.x2) continue;
           for (var gz = r.z1; gz <= r.z2; gz++) {
-            put(new Vec(r.x1, y, gz), withProps(stair, { facing: 'west', half: half }));
-            put(new Vec(r.x2, y, gz), withProps(stair, { facing: 'east', half: half }));
+            putInternal(new Vec(r.x1, y, gz), withProps(stair, { facing: 'west', half: half }));
+            putInternal(new Vec(r.x2, y, gz), withProps(stair, { facing: 'east', half: half }));
           }
         }
       } else if (type === 'hip' || type === 'pyramid') {
         for (var hx = r.x1; hx <= r.x2; hx++) {
           if (hx !== r.x1 && hx !== r.x2) {
-            put(new Vec(hx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
-            put(new Vec(hx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
+            putInternal(new Vec(hx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+            putInternal(new Vec(hx, y, r.z2), withProps(stair, { facing: 'south', half: half }));
           }
         }
         for (var hz = r.z1 + 1; hz <= r.z2 - 1; hz++) {
-          put(new Vec(r.x1, y, hz), withProps(stair, { facing: 'west', half: half }));
-          put(new Vec(r.x2, y, hz), withProps(stair, { facing: 'east', half: half }));
+          putInternal(new Vec(r.x1, y, hz), withProps(stair, { facing: 'west', half: half }));
+          putInternal(new Vec(r.x2, y, hz), withProps(stair, { facing: 'east', half: half }));
         }
       } else if (type === 'shed') {
         if (axis === 'x') {
           for (var sx = r.x1; sx <= r.x2; sx++) {
-            put(new Vec(sx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
+            putInternal(new Vec(sx, y, r.z1), withProps(stair, { facing: 'north', half: half }));
           }
         } else {
           for (var sz = r.z1; sz <= r.z2; sz++) {
-            put(new Vec(r.x1, y, sz), withProps(stair, { facing: 'west', half: half }));
+            putInternal(new Vec(r.x1, y, sz), withProps(stair, { facing: 'west', half: half }));
           }
         }
       }
@@ -1196,7 +1438,6 @@ export const DSL_BOOTSTRAP = String.raw`
     var glass = arg.glass || 'glass';
     var glassBlock = materialBlock(glass);
     var pane = materialForm(glass, 'pane');
-    var isPane = !!pane || /_pane$/.test(glassBlock);
     var glassSpec = pane || glassBlock;
 
     for (var i = 0; i < width; i++) {
@@ -1204,15 +1445,9 @@ export const DSL_BOOTSTRAP = String.raw`
         var cx = at.x + dirX * i;
         var cy = at.y + j;
         var cz = at.z + dirZ * i;
-        put(new Vec(cx, cy, cz), 'minecraft:air');
-        if (isPane) {
-          var props = { north: 'false', south: 'false', east: 'false', west: 'false' };
-          if (horizontal) { props.east = 'true'; props.west = 'true'; }
-          else { props.north = 'true'; props.south = 'true'; }
-          put(new Vec(cx, cy, cz), withProps(glassSpec, props));
-        } else {
-          put(new Vec(cx, cy, cz), glassSpec);
-        }
+        putInternal(new Vec(cx, cy, cz), 'minecraft:air');
+        // Let finalizeConnections derive pane connections from the final layout.
+        putInternal(new Vec(cx, cy, cz), glassSpec);
       }
     }
 
@@ -1222,7 +1457,7 @@ export const DSL_BOOTSTRAP = String.raw`
         for (var fj = -1; fj <= height; fj++) {
           var border = fi === -1 || fi === width || fj === -1 || fj === height;
           if (!border) continue;
-          put(new Vec(at.x + dirX * fi, at.y + fj, at.z + dirZ * fi), frame);
+          putInternal(new Vec(at.x + dirX * fi, at.y + fj, at.z + dirZ * fi), frame);
         }
       }
     }
@@ -1241,6 +1476,9 @@ export const DSL_BOOTSTRAP = String.raw`
     if (Math.abs(dx) + Math.abs(dz) !== 1) throw new Error('stairsRun supports an axis-aligned x or z run');
     var steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
     if (steps === 0) return b;
+    if (Math.abs(to.y - from.y) > steps) {
+      throw new Error('stairsRun rises/falls faster than one block per step; shorten the vertical delta or lengthen the run');
+    }
     var descending = to.y < from.y;
     var facing;
     if (dx === 1) facing = descending ? 'east' : 'west';
@@ -1269,37 +1507,14 @@ export const DSL_BOOTSTRAP = String.raw`
     var dx = Math.sign(to.x - from.x);
     var dz = Math.sign(to.z - from.z);
     if (Math.abs(dx) + Math.abs(dz) !== 1) throw new Error('railing supports an axis-aligned x or z run');
+    if (to.y !== from.y) throw new Error('railing supports a level run only; split sloped rails into one railing per level');
     var steps = Math.max(Math.abs(to.x - from.x), Math.abs(to.z - from.z));
     var fence = materialForm(material, 'fence');
     var wall = materialForm(material, 'wall');
     var pane = materialForm(material, 'pane');
     var block = fence || wall || pane || materialBlock(material);
-    var kind = fence ? 'fence' : wall ? 'wall' : pane ? 'pane' : null;
     for (var i = 0; i <= steps; i++) {
-      var x = from.x + dx * i;
-      var z = from.z + dz * i;
-      var props = {};
-      if (kind === 'wall') {
-        props.north = 'none'; props.south = 'none'; props.east = 'none'; props.west = 'none';
-        if (dx !== 0) {
-          props.east = i < steps ? 'low' : 'none';
-          props.west = i > 0 ? 'low' : 'none';
-        } else {
-          props.south = i < steps ? 'low' : 'none';
-          props.north = i > 0 ? 'low' : 'none';
-        }
-        props.up = 'false';
-      } else if (kind === 'fence' || kind === 'pane') {
-        props.north = 'false'; props.south = 'false'; props.east = 'false'; props.west = 'false';
-        if (dx !== 0) {
-          props.east = i < steps ? 'true' : 'false';
-          props.west = i > 0 ? 'true' : 'false';
-        } else {
-          props.south = i < steps ? 'true' : 'false';
-          props.north = i > 0 ? 'true' : 'false';
-        }
-      }
-      put(new Vec(x, from.y, z), withProps(block, props));
+      put(new Vec(from.x + dx * i, from.y, from.z + dz * i), block);
     }
     return b;
   }
@@ -1407,6 +1622,15 @@ export const DSL_BOOTSTRAP = String.raw`
     column: function (arg) {
       return columnComponent(arg);
     },
+    door: function (arg) {
+      return doorComponent(arg);
+    },
+    copyRegion: function (from, to, options) {
+      return copyOrMoveRegion(from, to, options, false);
+    },
+    moveRegion: function (from, to, options) {
+      return copyOrMoveRegion(from, to, options, true);
+    },
     each: function (from, to, fn) {
       return each(from, to, fn);
     },
@@ -1425,7 +1649,7 @@ export const DSL_BOOTSTRAP = String.raw`
       return box(u.from, u.to, 'minecraft:air');
     },
     count: function () { return ops.size; },
-    log: function (message) { logs.push(String(message)); }
+    log: function (message) { addLog('info', [message]); }
   };
   Object.freeze(b);
 
@@ -1481,6 +1705,7 @@ export const DSL_BOOTSTRAP = String.raw`
     return out;
   }
 
+  var paletteRandomCounter = 0;
   var palette = {
     nearest: function (hex, opts) {
       var found = nearestEntries(hex, 1, opts);
@@ -1497,7 +1722,13 @@ export const DSL_BOOTSTRAP = String.raw`
     },
     random: function (opts) {
       var pool = filterEntries(opts);
-      return pool.length ? pool[Math.floor(Math.random() * pool.length)].id : null;
+      if (!pool.length) return null;
+      if (opts && opts.seed !== undefined) {
+        var seed = Number(opts.seed) | 0;
+        var index = Math.floor(hash01(seed, paletteRandomCounter++, 0, 0) * pool.length);
+        return pool[index].id;
+      }
+      return pool[Math.floor(Math.random() * pool.length)].id;
     },
     categories: function () {
       var counts = Object.create(null);
@@ -1517,10 +1748,10 @@ export const DSL_BOOTSTRAP = String.raw`
   Object.freeze(palette);
 
   var consoleObject = {
-    log: function () { logs.push(Array.prototype.slice.call(arguments).map(String).join(' ')); },
-    info: function () { logs.push(Array.prototype.slice.call(arguments).map(String).join(' ')); },
-    warn: function () { logs.push('warn: ' + Array.prototype.slice.call(arguments).map(String).join(' ')); },
-    error: function () { logs.push('error: ' + Array.prototype.slice.call(arguments).map(String).join(' ')); }
+    log: function () { addLog('info', arguments); },
+    info: function () { addLog('info', arguments); },
+    warn: function () { addLog('warn', arguments); },
+    error: function () { addLog('error', arguments); }
   };
 
   var player = Object.freeze({
@@ -1542,7 +1773,61 @@ export const DSL_BOOTSTRAP = String.raw`
     })
   });
 
+  var world = null;
+  if (worldData && worldData.heightmap) {
+    (function () {
+      var hm = worldData.heightmap;
+      var x0 = hm.from[0];
+      var z0 = hm.from[1];
+      var width = hm.width;
+      var depth = hm.depth;
+      var ys = hm.ys;
+      var topBlocks = hm.blocks || null;
+      function sampleCoords(a, b) {
+        if (a && typeof a === 'object') {
+          if (Array.isArray(a)) return [Math.floor(Number(a[0])), Math.floor(Number(a[1]))];
+          return [Math.floor(Number(a.x)), Math.floor(Number(a.z))];
+        }
+        return [Math.floor(Number(a)), Math.floor(Number(b))];
+      }
+      function sampleIndex(x, z) {
+        var ix = x - x0;
+        var iz = z - z0;
+        if (ix < 0 || iz < 0 || ix >= width || iz >= depth) return -1;
+        return iz * width + ix;
+      }
+      function heightAt(a, b) {
+        var c = sampleCoords(a, b);
+        var index = sampleIndex(c[0], c[1]);
+        if (index < 0) return null;
+        return ys[index] === undefined ? null : ys[index];
+      }
+      function topBlockAt(a, b) {
+        var c = sampleCoords(a, b);
+        var index = sampleIndex(c[0], c[1]);
+        if (index < 0 || !topBlocks) return null;
+        return topBlocks[index] === undefined ? null : topBlocks[index];
+      }
+      function loadedAt(a, b) {
+        return heightAt(a, b) !== null;
+      }
+      world = Object.freeze({
+        height: heightAt,
+        heightAt: heightAt,
+        topBlock: topBlockAt,
+        topBlockAt: topBlockAt,
+        loaded: loadedAt,
+        loadedAt: loadedAt,
+        from: Object.freeze([x0, z0]),
+        to: Object.freeze([x0 + width - 1, z0 + depth - 1]),
+        width: width,
+        depth: depth
+      });
+    })();
+  }
+
   Object.defineProperty(globalThis, 'b', { value: b, writable: false, configurable: false });
+  Object.defineProperty(globalThis, 'world', { value: world, writable: false, configurable: false });
   Object.defineProperty(globalThis, 'palette', { value: palette, writable: false, configurable: false });
   Object.defineProperty(globalThis, 'player', { value: player, writable: false, configurable: false });
   Object.defineProperty(globalThis, 'console', { value: consoleObject, writable: false, configurable: false });
@@ -1571,6 +1856,9 @@ export const DSL_BOOTSTRAP = String.raw`
         }
         bbox = { minX: minX, minY: minY, minZ: minZ, maxX: maxX, maxY: maxY, maxZ: maxZ };
       }
+      if (logsTruncated > 0) {
+        logs.push('… ' + logsTruncated + ' log line(s) truncated');
+      }
       return JSON.stringify({
         ops: list,
         logs: logs,
@@ -1578,7 +1866,12 @@ export const DSL_BOOTSTRAP = String.raw`
         anchorApplied: !!anchorData,
         bbox: bbox,
         playerBlock: [Math.floor(playerData.x), Math.floor(playerData.y), Math.floor(playerData.z)],
-        stats: { duplicateWrites: duplicateWrites, ops: ops.size, maxOps: MAX_OPS }
+        stats: {
+          duplicateWrites: duplicateWrites,
+          internalOverwrites: internalOverwrites,
+          ops: ops.size,
+          maxOps: MAX_OPS
+        }
       });
     },
     writable: false,
@@ -1587,6 +1880,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   delete globalThis.__palette;
   delete globalThis.__player;
+  delete globalThis.__world;
   delete globalThis.__anchor;
   delete globalThis.__maxOps;
 })();

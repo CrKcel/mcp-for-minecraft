@@ -16,6 +16,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,6 +40,7 @@ import java.util.concurrent.TimeoutException;
  */
 public final class PaletteService {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/palette");
+    private static final int PROPS_VERSION = 1;
 
     private static final List<Category> CATEGORIES = List.of(
             new Category("wool", BlockTags.WOOL),
@@ -112,7 +114,10 @@ public final class PaletteService {
             String hash = computeHash();
             if (Files.exists(cachePath)) {
                 JsonObject cached = JsonParser.parseString(Files.readString(cachePath)).getAsJsonObject();
-                if (hash.equals(cached.get("hash").getAsString()) && cached.has("allBlocks")) {
+                if (hash.equals(cached.get("hash").getAsString())
+                        && cached.has("allBlocks")
+                        && cached.has("propsVersion")
+                        && cached.get("propsVersion").getAsInt() == PROPS_VERSION) {
                     return cached;
                 }
             }
@@ -183,11 +188,19 @@ public final class PaletteService {
             JsonArray tagArray = new JsonArray();
             tags.forEach(tagArray::add);
             entry.add("tags", tagArray);
+            JsonObject props = new JsonObject();
+            for (Property<?> property : block.getStateDefinition().getProperties()) {
+                props.add(property.getName(), propertyValues(property));
+            }
+            if (!props.isEmpty()) {
+                entry.add("props", props);
+            }
             blocks.add(entry);
         }
         JsonObject root = new JsonObject();
         root.addProperty("mc", "26.2");
         root.addProperty("hash", hash);
+        root.addProperty("propsVersion", PROPS_VERSION);
         root.add("blocks", blocks);
         JsonArray allBlocks = new JsonArray();
         for (Identifier id : ids) {
@@ -248,6 +261,15 @@ public final class PaletteService {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static JsonArray propertyValues(Property property) {
+        JsonArray values = new JsonArray();
+        for (Object value : property.getPossibleValues()) {
+            values.add(property.getName((Comparable) value));
+        }
+        return values;
     }
 
     private record Category(String name, TagKey<Block> tag) {

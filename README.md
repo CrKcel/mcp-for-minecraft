@@ -22,7 +22,7 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 # MCP server
 cd mcp-server
 npm install
-npm run build   # 同时生成 vendor/three.iife.js（three.js 核心，MIT）
+npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-viewer.iife.js（HTML 预览，MIT）
 ```
 
 ## 使用
@@ -45,6 +45,8 @@ npm run build   # 同时生成 vendor/three.iife.js（three.js 核心，MIT）
 
 - `MCP_MC_PORT`（默认 25585）
 - `MCP_MC_EAGER`：设为 `1`/`true` 时在启动时注册全部工具，关闭渐进式披露。适用于不转发 `notifications/tools/list_changed` 的客户端（例如经 HTTP 代理接入的客户端）。
+- `MCP_MC_SANDBOX_MAX_MB`：沙箱 worker 的堆上限（默认 768 MB）。
+- `MCP_MC_SANDBOX_INLINE=1`：在当前线程直接执行沙箱（调试用；没有堆隔离）。
 
 3. 进入创造模式世界（单人、联机均可）。默认模式下让 AI 先调用 `get_status`，再调用解锁后的工具；设置 `MCP_MC_EAGER=1` 时工具已全部注册，可直接调用。
 
@@ -84,7 +86,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数 |
 | `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需创造/OP） |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`；`worldSample` 预取高度图并注入 `world.height/topBlock/loaded`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需创造/OP），`previewHtml:true` 额外生成 three.js 交互预览文件 |
 | `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
@@ -93,7 +95,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
-> mod 与 MCP server 使用 **protocol 3**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
+> mod 与 MCP server 使用 **protocol 4**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 的 job 数据使用方块字典 + 整数数组编码（仍兼容旧的 `{x,y,z,block}` 对象）。
 
 ## 查询与落地
 
@@ -103,20 +105,38 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 2. `query_blocks` 检查区域内已有方块或结构。
 3. 调用 `run_build_script` 时传 `anchor: [x, y, z]`，脚本里的 `b.origin()` 就是该坐标；`player.block` 始终是玩家的真实脚下方块。未传 `anchor` 时，`b.origin()` 退化为脚本开始时的玩家位置快照。
 
+也可以让 `run_build_script` 在运行沙箱前直接预取高度图，脚本内用 `world.height(x,z)` / `world.topBlock(x,z)` / `world.loaded(x,z)` 贴合地形，避免手工抄写：
+
+```js
+{
+  anchor: [x, y, z],
+  worldSample: { heightmap: { from: [x1, z1], to: [x2, z2], includeTopBlock: true } },
+  script: `
+    const o = b.origin();
+    for (let dx = 0; dx < 8; dx++) {
+      const h = world.height(o.x + dx, o.z);
+      if (h !== null) b.set([o.x + dx, h + 1, o.z], 'stone');
+    }
+  `
+}
+```
+
+未传 `worldSample` 时 `world` 为 `null`；采样范围外或未加载列为 `null`。
+
 单人时查询直接读整合服务端，即使客户端画面暂停/失焦也返回权威数据；联机时回退到客户端世界，并在结果中标记 `source: "client"`。查询不会强制加载或生成区块，未加载区块会被跳过并报告。
 
 ## 预览与诊断
 
-`run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色并做简单面明暗，适合快速确认体量、朝向和开窗位置；它不渲染楼梯/台阶的模型形状，最终效果仍以 `capture_view` 为准。
+`run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色并做简单面明暗；楼梯、台阶、栏杆/玻璃板按近似几何绘制，玻璃/水等半透明，适合确认体量、朝向和开窗位置。它是简化模型，最终效果仍以 `capture_view` 为准。`previewHtml:true` 会额外生成一个自包含的 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，可在浏览器里旋转/缩放查看。
 
 `preview` 和 `dryRun` 都不要求创造/OP。`dryRun` 返回：
 
-- `blocks / nonAir / air / distinct / duplicateWrites` 与按 base id 的 `counts`；
+- `blocks / nonAir / air / distinct / duplicateWrites / internalOverwrites` 与按 base id 的 `counts`；`internalOverwrites` 是构件内部（窗框、屋顶楼梯等）的覆盖写入，不计入用户层面的 `duplicateWrites`；
 - `maxOps / opsUsed / opsHeadroom`；
 - `playerOverlap`（bbox 是否与玩家相交、盒内空气 op 数）与 `emulatedReach`；
 - `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear、emulated 超距等）。
 
-dry-run 只检查 base id；方块属性是否合法由游戏在提交任务时确认，非法项会出现在 `jobQueued.invalidSamples`。未知 base id 会直接抛错。正式任务结果还会给出：
+脚本编译阶段会按调色板携带的属性 schema 校验方块 id、属性名和值（未知属性、非法值、重复属性会直接抛错并带坐标）；构件自动生成的连接/楼梯状态仍由游戏在提交任务时确认，剩余非法项会出现在 `jobQueued.invalidSamples`。正式任务结果还会给出：
 
 - `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`out_of_reach`、`no_support`、`no_item_form`、`rejected` 等；
 - `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
@@ -125,7 +145,7 @@ dry-run 只检查 base id；方块属性是否合法由游戏在提交任务时�
 
 ## 脚本 DSL
 
-全局对象：`b`（builder）、`mat`（材质）、`palette`、`player`、`console`、`rng/noise2/noise3/fbm2`、`THREE`（three.js 核心）。坐标均为绝对方块整数。
+全局对象：`b`（builder）、`mat`（材质）、`palette`、`player`、`world`（传入 `worldSample` 时可用）、`console`、`rng/noise2/noise3/fbm2`、`THREE`（three.js 核心）。坐标均为绝对方块整数。
 
 ```js
 const o = b.origin();                       // run_build_script 传入的 anchor；未传时为脚本开始时的玩家位置
@@ -144,28 +164,36 @@ console.log(b.count());                     // 已记录方块数
 
 - 区域/向量：`b.at(x,y,z)`、`.add(dx,dy,dz)`、`.above(n)`、`.below(n)`、`.north/south/east/west(n)`
 - 形状：`b.box / b.fill / b.hollow / b.walls / b.line / b.sphere / b.cylinder / b.cone / b.clear / b.each`
-- 构件：`b.roof`（gable/hip/shed/pyramid/flat）、`b.window`、`b.stairsRun`、`b.railing`、`b.column`
-  - 屋顶自动使用材质的 stairs 形式；窗会挖开 1 块厚的墙并放置玻璃/窗框
-  - 墙/栅栏/玻璃板的连接状态在脚本结束时自动补全（已有属性不会被覆盖）
+- 构件：`b.roof`（gable/hip/shed/pyramid/flat）、`b.window`、`b.door`、`b.stairsRun`、`b.railing`、`b.column`
+  - 屋顶自动使用材质的 stairs 形式；`gableEnds` 可指定山墙端面材质，`shell:true` 生成空心屋顶（省 op）
+  - `hip` 会在矩形底座上形成短屋脊；`pyramid` 按比例收缩到中心，二者不再等价
+  - 窗会挖开 1 块厚的墙并放置玻璃/窗框；玻璃板连接在脚本结束时由最终布局推导
+  - `b.door` 一次放置上下两格，支持 facing/hinge/open
+  - 墙/栅栏/玻璃板/铁栏杆的连接状态在脚本结束时自动补全
+- 区域编辑：`b.copyRegion(from, to, {offset, rotate?, mirror?, match?, includeAir?})`、`b.moveRegion(...)`
+  - 对已提交的方块做复制/移动/旋转/镜像，适合“造一半再镜像”；返回处理的方块数
+  - `moveRegion` 会先删除源区域，再写入目标区域
 - 材质：`mat.family(id, opts?)` 按名称查找同族的 `_stairs/_slab/_wall/_fence/_pane`；`mat({block, variants, stairs, slab, wall, fence, pane, seed})`
   - `variants` 支持 `[block, weight]`、`{block, weight}` 或字符串；权重总和 ≤1 时剩余部分用主方块，>1 时按权重归一化
-  - 变体按坐标确定，固定 `seed` 可复现
-- 变换/重复：`b.group({at, rotate, mirror, repeat:{count, step}}, fn)`，`rotate` 必须是 90 的倍数
+  - 变体按坐标确定，固定 `seed` 可复现；`group` 默认在局部坐标选取变体，重复副本花纹一致
+- 变换/重复：`b.group({at, rotate, mirror, variantSpace, repeat:{count, step}}, fn)`，`rotate` 必须是 90 的倍数
   - 回调内坐标相对 group 原点；方块状态（facing/axis/shape/hinge/连接）会随旋转/镜像重映射
-  - `b.array` 是 `b.group` 的别名
+  - `repeat.step` 是世界坐标方向；`variantSpace:"world"` 让每个副本按世界坐标取变体
+  - `b.array` 是 `b.group` 的别名；`copyRegion` 看不到 group 回调内尚未提交的方块
 - 模式/噪声：`b.each(from, to, (pos, ix, iy, iz) => blockSpec)`；`rng(seed)`、`noise2/3`、`fbm2`
 - three.js 网格：沙箱内注入了真实 `THREE` 核心，可写
   `const m = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, {depth:12}), new THREE.MeshStandardMaterial({color:0x8b5a2b})); m.position.set(...); b.mesh(m, {thickness:0.75})`
-  - `THREE.Group` 的变换会生效；1 单位 = 1 方块；任意旋转通过体素化近似
+  - `THREE.Group` 的变换会生效；`InstancedMesh` 会按实例矩阵展开；`visible:false` 的节点会被跳过
+  - 1 单位 = 1 方块；任意旋转通过体素化近似；`local:true` 忽略 root 自身变换，便于在 `b.group` 内使用
   - 材质颜色自动映射到最接近的调色板方块，也可传 `{material}` 覆盖；材质数组 + geometry groups 会按分组取材质
   - `mode:"shell"`（默认）生成空心壳；`mode:"solid"` 对封闭网格做内部 flood fill（开放网格会警告且不填充），可用 `interiorMaterial` 指定内部材质
   - 支持 `thickness`（默认 0.75）、`maxCells`（默认 400000）、`maxGridCells`（默认 8000000）；`b.mesh` 返回体素格数
   - 大网格可通过 `run_build_script` 的 `scriptTimeoutSeconds` 放宽沙箱时间
 - 锥体：`b.cone({base, height, radius, topRadius?, block, hollow?})`，`topRadius` 缺省 0 形成尖端，`hollow` 为 1 块厚壳
 - 重着色：`b.replaceRecorded(from, to, match, block)` **只修改已记录的方块**；`match` 支持 base id、完整状态（属性顺序无关）、`"minecraft:oak_*"`、数组或 `true`
-- 未知 base 方块 id 会直接抛错；属性错误在提交任务后通过 `invalidSamples` 报告
+- 未知方块 id、未知属性、非法属性值会在脚本阶段抛错；构件生成的剩余非法状态在提交任务后通过 `invalidSamples` 报告
 - 带属性方块：`"oak_stairs[facing=north,half=bottom]"`
-- 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`
+- 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`（支持 `seed` 固定序列）
 - 材质族依赖方块注册表；`mat.family` 只按命名查找存在的形式，找不到时回退到主方块（例如混凝土没有楼梯）
 
 ## 放置策略与限制
@@ -173,7 +201,7 @@ console.log(b.count());                     // 已记录方块数
 | 策略 | 条件 | 速率 | 说明 |
 |---|---|---|---|
 | `direct` | 单人/整合服务端 | 8192 方块/tick | 直接调用 `ServerLevel.setBlock` |
-| `command` | 权限等级 ≥ 2 | 256 方块/tick | 合并为 `/fill` 区间，单条上限 32768 |
+| `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill` |
 | `emulated` | 创造模式、无 OP | ~5 方块/s | 切手持物品 + 发 use-on-block 包；仅限触及范围内；目标需有相邻支撑方块 |
 
 - 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告；`skipReasons` 会区分超距、无支撑、无物品形态、目标已存在、被拒绝等原因。
@@ -192,11 +220,14 @@ console.log(b.count());                     // 已记录方块数
 cd mcp-server && npm run check   # 类型检查
 ```
 
-沙箱通过 `node:vm` 隔离：DSL 在上下文内定义，用户代码接触不到宿主对象（无 `require/process`）。WebSocket 仅绑定 `127.0.0.1` 且不做鉴权，本机任意进程都可以连接并操作游戏。
+沙箱通过 `node:vm` 隔离：DSL 在上下文内定义，用户代码接触不到宿主对象（无 `require/process`）。脚本默认在 `worker_threads` 中执行，带 768 MB 堆上限和硬超时（`MCP_MC_SANDBOX_MAX_MB` 可调）；`MCP_MC_SANDBOX_INLINE=1` 可绕过 worker 调试。WebSocket 仅绑定 `127.0.0.1` 且不做鉴权，本机任意进程都可以连接并操作游戏。
 
 ## TODO
 
 - 截图使用 `renderLevel` 离屏路径，不包含屏幕空间后处理/overlay；需要 HUD 或后处理效果的场景请用游戏内截图。
-- three.js 网格目前未实现 InstancedMesh、骨骼/形态键、贴图采样和 glTF/OBJ 加载。
-- 预览用平均色和简化立方体渲染，不显示楼梯/台阶的实际模型形状；最终效果以 `capture_view` 为准。
+- three.js 网格暂未实现骨骼/形态键、贴图采样和 glTF/OBJ 加载；glTF 需要先解决沙箱无网络/异步加载的问题。
+- 预览用简化几何和平均色渲染，楼梯/台阶/玻璃是近似形状；最终效果以 `capture_view` 为准。
 - 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。
+- command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4），但每个 op 仍单独参与进度和撤销记录。
+- glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
+- 预览 HTML 使用简化的全方块体素（不区分楼梯/半砖形状），仅用于人工查看体量。

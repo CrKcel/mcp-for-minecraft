@@ -243,7 +243,10 @@ public final class MessageRouter {
             }
         }
         if (message.has("ops")) {
-            pending.addOps(message.getAsJsonArray("ops"));
+            JsonArray blockTable = message.has("blockTable") && message.get("blockTable").isJsonArray()
+                    ? message.getAsJsonArray("blockTable")
+                    : null;
+            pending.addOps(message.getAsJsonArray("ops"), blockTable);
         }
         pending.touch();
         boolean last = message.has("last") && message.get("last").getAsBoolean();
@@ -542,9 +545,24 @@ public final class MessageRouter {
             lastSeen = System.currentTimeMillis();
         }
 
-        synchronized void addOps(JsonArray array) {
+        synchronized void addOps(JsonArray array, JsonArray blockTable) {
             for (int i = 0; i < array.size(); i++) {
-                ops.add(array.get(i).getAsJsonObject());
+                var element = array.get(i);
+                if (element.isJsonArray()) {
+                    JsonArray packed = element.getAsJsonArray();
+                    JsonObject op = new JsonObject();
+                    op.addProperty("x", packed.get(0).getAsInt());
+                    op.addProperty("y", packed.get(1).getAsInt());
+                    op.addProperty("z", packed.get(2).getAsInt());
+                    int index = packed.get(3).getAsInt();
+                    String block = blockTable != null && index >= 0 && index < blockTable.size()
+                            ? blockTable.get(index).getAsString()
+                            : "";
+                    op.addProperty("block", block);
+                    ops.add(op);
+                } else {
+                    ops.add(element.getAsJsonObject());
+                }
             }
             lastSeen = System.currentTimeMillis();
         }

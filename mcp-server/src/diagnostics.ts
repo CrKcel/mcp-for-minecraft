@@ -10,7 +10,12 @@ export function isAirBlock(spec: string): boolean {
   return id === "minecraft:air" || id === "minecraft:cave_air" || id === "minecraft:void_air";
 }
 
-export function summarizeOps(ops: Op[], duplicateWrites: number, top = 50): OpSummary {
+export function summarizeOps(
+  ops: Op[],
+  duplicateWrites: number,
+  internalOverwrites = 0,
+  top = 50,
+): OpSummary {
   let air = 0;
   const counts = new Map<string, number>();
   for (const op of ops) {
@@ -31,6 +36,7 @@ export function summarizeOps(ops: Op[], duplicateWrites: number, top = 50): OpSu
     counts: sorted,
     distinct: counts.size,
     duplicateWrites,
+    internalOverwrites,
   };
 }
 

@@ -1,0 +1,174 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { baseBlockId, isAirBlock } from "./diagnostics.js";
+import type { Op, Palette } from "./types.js";
+
+let threeSource: string | null | undefined;
+
+function getThreeSource(): string | null {
+  if (threeSource !== undefined) {
+    return threeSource;
+  }
+  try {
+    threeSource = readFileSync(new URL("../vendor/three-viewer.iife.js", import.meta.url), "utf8");
+  } catch {
+    threeSource = null;
+  }
+  return threeSource;
+}
+
+export interface HtmlPreviewResult {
+  path: string;
+  bytes: number;
+  blocks: number;
+}
+
+/**
+ * Writes a self-contained three.js viewer for humans. The AI continues to use
+ * the PNG preview; this file is for orbiting/zooming a build in a browser.
+ */
+export function writeHtmlPreview(ops: Op[], palette: Palette): HtmlPreviewResult | null {
+  const three = getThreeSource();
+  if (!three) {
+    return null;
+  }
+  const fallback = "#969491";
+  const colors = new Map<string, string>();
+  for (const entry of palette.blocks) {
+    colors.set(entry.id, entry.hex);
+  }
+  const visible = ops.filter((op) => !isAirBlock(op.block));
+  const blocks = visible.map((op) => [
+    op.x,
+    op.y,
+    op.z,
+    colors.get(baseBlockId(op.block)) ?? fallback,
+  ]);
+  const source = JSON.stringify(blocks);
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minecraft build preview</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#151a21;color:#c9d1d9;font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  canvas{display:block;width:100%;height:100%}
+  #info{position:fixed;left:12px;top:10px;padding:6px 10px;background:#10151bcc;border:1px solid #2a3440;border-radius:6px;pointer-events:none}
+  #hint{position:fixed;right:12px;bottom:10px;opacity:.65}
+</style>
+</head>
+<body>
+<div id="info">${visible.length} blocks · drag to orbit · wheel to zoom</div>
+<div id="hint">MCP for Minecraft · three.js</div>
+<script>${three.replace(/<\/script/gi, "<\\/script")}</script>
+<script>
+(function () {
+  "use strict";
+  var BLOCKS = ${source};
+  if (!BLOCKS.length) {
+    document.getElementById("info").textContent = "No non-air blocks";
+    return;
+  }
+  var renderer = new THREE.WebGLRenderer({ antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  document.body.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x151a21);
+  var camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 5000);
+  scene.add(new THREE.AmbientLight(0xffffff, 1.15));
+  var sun = new THREE.DirectionalLight(0xffffff, 1.8);
+  sun.position.set(1, 2, 1.5);
+  scene.add(sun);
+  var fill = new THREE.DirectionalLight(0x9bb8ff, 0.55);
+  fill.position.set(-1, 0.5, -1);
+  scene.add(fill);
+
+  var minX = Infinity, minY = Infinity, minZ = Infinity;
+  var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  var i;
+  for (i = 0; i < BLOCKS.length; i++) {
+    var b = BLOCKS[i];
+    if (b[0] < minX) minX = b[0];
+    if (b[1] < minY) minY = b[1];
+    if (b[2] < minZ) minZ = b[2];
+    if (b[0] > maxX) maxX = b[0];
+    if (b[1] > maxY) maxY = b[1];
+    if (b[2] > maxZ) maxZ = b[2];
+  }
+  var target = new THREE.Vector3((minX + maxX + 1) / 2, (minY + maxY + 1) / 2, (minZ + maxZ + 1) / 2);
+  var diagonal = Math.sqrt(
+    Math.pow(maxX - minX + 1, 2) + Math.pow(maxY - minY + 1, 2) + Math.pow(maxZ - minZ + 1, 2)
+  );
+  var radius = Math.max(8, diagonal * 1.15);
+  var theta = Math.PI * 0.25;
+  var phi = Math.PI * 0.32;
+  var geometry = new THREE.BoxGeometry(1, 1, 1);
+  var material = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  var mesh = new THREE.InstancedMesh(geometry, material, BLOCKS.length);
+  var matrix = new THREE.Matrix4();
+  var color = new THREE.Color();
+  for (i = 0; i < BLOCKS.length; i++) {
+    var block = BLOCKS[i];
+    matrix.makeTranslation(block[0] + 0.5, block[1] + 0.5, block[2] + 0.5);
+    mesh.setMatrixAt(i, matrix);
+    mesh.setColorAt(i, color.set(block[3]));
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+
+  function update() {
+    var sinPhi = Math.sin(phi);
+    camera.position.set(
+      target.x + radius * sinPhi * Math.sin(theta),
+      target.y + radius * Math.cos(phi),
+      target.z + radius * sinPhi * Math.cos(theta)
+    );
+    camera.lookAt(target);
+    renderer.render(scene, camera);
+  }
+  var dragging = false;
+  var lastX = 0, lastY = 0;
+  renderer.domElement.addEventListener("pointerdown", function (event) {
+    dragging = true;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    renderer.domElement.setPointerCapture(event.pointerId);
+  });
+  renderer.domElement.addEventListener("pointermove", function (event) {
+    if (!dragging) return;
+    theta -= (event.clientX - lastX) * 0.008;
+    phi -= (event.clientY - lastY) * 0.008;
+    phi = Math.max(0.08, Math.min(Math.PI - 0.08, phi));
+    lastX = event.clientX;
+    lastY = event.clientY;
+    update();
+  });
+  renderer.domElement.addEventListener("pointerup", function () {
+    dragging = false;
+  });
+  renderer.domElement.addEventListener("wheel", function (event) {
+    event.preventDefault();
+    radius = Math.max(2, Math.min(radius * Math.exp(event.deltaY * 0.001), Math.max(50, diagonal * 8)));
+    update();
+  }, { passive: false });
+  window.addEventListener("resize", function () {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    update();
+  });
+  update();
+})();
+</script>
+</body>
+</html>`;
+  const dir = mkdtempSync(join(tmpdir(), "mcp-minecraft-preview-"));
+  const path = join(dir, "preview.html");
+  writeFileSync(path, html, "utf8");
+  return { path, bytes: Buffer.byteLength(html), blocks: visible.length };
+}

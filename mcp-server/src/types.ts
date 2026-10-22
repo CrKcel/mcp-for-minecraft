@@ -19,11 +19,26 @@ export interface PaletteEntry {
   hex: string;
   category: string;
   tags: string[];
+  props?: Record<string, string[]>;
+}
+
+export interface HeightmapSample {
+  from: [number, number];
+  to: [number, number];
+  width: number;
+  depth: number;
+  ys: Array<number | null>;
+  blocks?: Array<string | null>;
+}
+
+export interface WorldSample {
+  heightmap?: HeightmapSample;
 }
 
 export interface Palette {
   mc: string;
   hash: string;
+  propsVersion?: number;
   blocks: PaletteEntry[];
   allBlocks: string[];
 }
@@ -211,6 +226,7 @@ export interface OpSummary {
   counts: Array<{ block: string; count: number }>;
   distinct: number;
   duplicateWrites: number;
+  internalOverwrites: number;
 }
 
 export interface PlayerOverlap {

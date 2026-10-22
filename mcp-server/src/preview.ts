@@ -60,7 +60,17 @@ function fillBackground(fb: Uint8Array, width: number, height: number, color: Rg
   }
 }
 
-function fillPolygon(fb: Uint8Array, width: number, height: number, points: Point[], color: Rgb255): void {
+function fillPolygon(
+  fb: Uint8Array,
+  width: number,
+  height: number,
+  points: Point[],
+  color: Rgb255,
+  alpha = 1,
+): void {
+  if (alpha <= 0) {
+    return;
+  }
   let minY = Infinity;
   let maxY = -Infinity;
   for (const point of points) {
@@ -89,9 +99,15 @@ function fillPolygon(fb: Uint8Array, width: number, height: number, points: Poin
       const x1 = Math.min(width - 1, Math.floor(crossings[i + 1] - 0.5));
       for (let x = x0; x <= x1; x++) {
         const offset = (y * width + x) * 4;
-        fb[offset] = color[0];
-        fb[offset + 1] = color[1];
-        fb[offset + 2] = color[2];
+        if (alpha >= 1) {
+          fb[offset] = color[0];
+          fb[offset + 1] = color[1];
+          fb[offset + 2] = color[2];
+        } else {
+          fb[offset] = Math.round(color[0] * alpha + fb[offset] * (1 - alpha));
+          fb[offset + 1] = Math.round(color[1] * alpha + fb[offset + 1] * (1 - alpha));
+          fb[offset + 2] = Math.round(color[2] * alpha + fb[offset + 2] * (1 - alpha));
+        }
         fb[offset + 3] = 255;
       }
     }
@@ -172,6 +188,148 @@ function boundsOf(ops: Op[]): Bounds | null {
   return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
+export interface PreviewBlockBox {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
+  z0: number;
+  z1: number;
+}
+
+function propertyMap(spec: string): Record<string, string> {
+  const bracket = spec.indexOf("[");
+  if (bracket < 0) {
+    return {};
+  }
+  const body = spec.slice(bracket + 1, spec.endsWith("]") ? -1 : undefined);
+  const props: Record<string, string> = {};
+  for (const pair of body.split(",")) {
+    const eq = pair.indexOf("=");
+    if (eq > 0) {
+      props[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+    }
+  }
+  return props;
+}
+
+function connected(props: Record<string, string>, name: string): boolean {
+  const value = props[name];
+  return value !== undefined && value !== "false" && value !== "none";
+}
+
+function fullBox(): PreviewBlockBox {
+  return { x0: 0, x1: 1, y0: 0, y1: 1, z0: 0, z1: 1 };
+}
+
+/** Approximate block geometry used by the preview; coordinates are cell-local. */
+export function previewBlockBoxes(spec: string): PreviewBlockBox[] {
+  const base = baseBlockId(spec);
+  const props = propertyMap(spec);
+  if (/_slab$/.test(base)) {
+    const half = props.type ?? props.half;
+    if (half === "double") {
+      return [fullBox()];
+    }
+    if (half === "top") {
+      return [{ x0: 0, x1: 1, y0: 0.5, y1: 1, z0: 0, z1: 1 }];
+    }
+    return [{ x0: 0, x1: 1, y0: 0, y1: 0.5, z0: 0, z1: 1 }];
+  }
+  if (/_carpet$/.test(base)) {
+    return [{ x0: 0, x1: 1, y0: 0, y1: 0.0625, z0: 0, z1: 1 }];
+  }
+  if (/_stairs$/.test(base)) {
+    const facing = props.facing ?? "north";
+    const top = props.half === "top";
+    const upper =
+      facing === "north"
+        ? { x0: 0, x1: 1, z0: 0.5, z1: 1 }
+        : facing === "south"
+          ? { x0: 0, x1: 1, z0: 0, z1: 0.5 }
+          : facing === "east"
+            ? { x0: 0, x1: 0.5, z0: 0, z1: 1 }
+            : { x0: 0.5, x1: 1, z0: 0, z1: 1 };
+    const lower = { x0: 0, x1: 1, z0: 0, z1: 1 };
+    if (top) {
+      return [
+        { ...lower, y0: 0.5, y1: 1 },
+        { ...upper, y0: 0, y1: 0.5 },
+      ];
+    }
+    return [
+      { ...lower, y0: 0, y1: 0.5 },
+      { ...upper, y0: 0.5, y1: 1 },
+    ];
+  }
+  if (/_fence_gate$/.test(base)) {
+    return [{ x0: 0.375, x1: 0.625, y0: 0, y1: 1, z0: 0.375, z1: 0.625 }];
+  }
+  if (/_fence$/.test(base)) {
+    const boxes: PreviewBlockBox[] = [
+      { x0: 0.375, x1: 0.625, y0: 0, y1: 1, z0: 0.375, z1: 0.625 },
+    ];
+    const rail = { y0: 0.375, y1: 0.75 };
+    if (connected(props, "east")) boxes.push({ x0: 0.625, x1: 1, z0: 0.4375, z1: 0.5625, ...rail });
+    if (connected(props, "west")) boxes.push({ x0: 0, x1: 0.375, z0: 0.4375, z1: 0.5625, ...rail });
+    if (connected(props, "south")) boxes.push({ x0: 0.4375, x1: 0.5625, z0: 0.625, z1: 1, ...rail });
+    if (connected(props, "north")) boxes.push({ x0: 0.4375, x1: 0.5625, z0: 0, z1: 0.375, ...rail });
+    return boxes;
+  }
+  if (/_wall$/.test(base)) {
+    const boxes: PreviewBlockBox[] = [
+      { x0: 0.25, x1: 0.75, y0: 0, y1: 1, z0: 0.25, z1: 0.75 },
+    ];
+    const rail = { y0: 0.5, y1: 1 };
+    if (connected(props, "east")) boxes.push({ x0: 0.75, x1: 1, z0: 0.375, z1: 0.625, ...rail });
+    if (connected(props, "west")) boxes.push({ x0: 0, x1: 0.25, z0: 0.375, z1: 0.625, ...rail });
+    if (connected(props, "south")) boxes.push({ x0: 0.375, x1: 0.625, z0: 0.75, z1: 1, ...rail });
+    if (connected(props, "north")) boxes.push({ x0: 0.375, x1: 0.625, z0: 0, z1: 0.25, ...rail });
+    return boxes;
+  }
+  if (/_pane$/.test(base) || /_bars$/.test(base)) {
+    const boxes: PreviewBlockBox[] = [];
+    const xConnected = connected(props, "east") || connected(props, "west");
+    const zConnected = connected(props, "north") || connected(props, "south");
+    const thickness = /_bars$/.test(base) ? 0.0625 : 0.03125;
+    const center0 = 0.5 - thickness;
+    const center1 = 0.5 + thickness;
+    if (xConnected) {
+      const x0 = connected(props, "west") ? 0 : 0.5;
+      const x1 = connected(props, "east") ? 1 : 0.5;
+      boxes.push({ x0, x1, y0: 0, y1: 1, z0: center0, z1: center1 });
+    }
+    if (zConnected) {
+      const z0 = connected(props, "north") ? 0 : 0.5;
+      const z1 = connected(props, "south") ? 1 : 0.5;
+      boxes.push({ x0: center0, x1: center1, y0: 0, y1: 1, z0, z1 });
+    }
+    if (boxes.length === 0) {
+      boxes.push({ x0: center0, x1: center1, y0: 0, y1: 1, z0: center0, z1: center1 });
+    }
+    return boxes;
+  }
+  return [fullBox()];
+}
+
+/** Approximate transparency used by the preview. */
+export function previewBlockAlpha(spec: string): number {
+  const base = baseBlockId(spec);
+  if (base === "minecraft:water") {
+    return 0.55;
+  }
+  if (base === "minecraft:ice" || base.endsWith("_ice") || base === "minecraft:blue_ice") {
+    return 0.6;
+  }
+  if (base.includes("glass")) {
+    return 0.4;
+  }
+  if (base === "minecraft:slime_block" || base === "minecraft:honey_block") {
+    return 0.7;
+  }
+  return 1;
+}
+
 /**
  * Renders an isometric preview of the final block volume. Fully enclosed
  * blocks are culled; the rest are painted far-to-near with simple face
@@ -236,13 +394,13 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
     }
   }
 
-  function project(op: Op): { px: number; py: number } {
-    const x = view === "back" ? -op.x : op.x;
-    const z = view === "back" ? -op.z : op.z;
+  function projectPoint(x: number, y: number, z: number): { px: number; py: number } {
     if (view === "top") {
       return { px: x, py: z };
     }
-    return { px: x - z, py: (x + z) * 0.5 - op.y };
+    const ax = view === "back" ? -x : x;
+    const az = view === "back" ? -z : z;
+    return { px: ax - az, py: (ax + az) * 0.5 - y + 0.5 };
   }
 
   let minPx = Infinity;
@@ -250,16 +408,16 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
   let minPy = Infinity;
   let maxPy = -Infinity;
   for (const op of visible) {
-    const projected = project(op);
-    const extent = view === "top" ? 0.5 : 1;
-    if (projected.px - extent < minPx) minPx = projected.px - extent;
-    if (projected.px + extent > maxPx) maxPx = projected.px + extent;
-    if (view === "top") {
-      if (projected.py - extent < minPy) minPy = projected.py - extent;
-      if (projected.py + extent > maxPy) maxPy = projected.py + extent;
-    } else {
-      if (projected.py - 0.5 < minPy) minPy = projected.py - 0.5;
-      if (projected.py + 1.5 > maxPy) maxPy = projected.py + 1.5;
+    for (const dx of [0, 1]) {
+      for (const dy of [0, 1]) {
+        for (const dz of [0, 1]) {
+          const projected = projectPoint(op.x + dx, op.y + dy, op.z + dz);
+          if (projected.px < minPx) minPx = projected.px;
+          if (projected.px > maxPx) maxPx = projected.px;
+          if (projected.py < minPy) minPy = projected.py;
+          if (projected.py > maxPy) maxPy = projected.py;
+        }
+      }
     }
   }
   const margin = 8;
@@ -284,42 +442,56 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
     });
   }
 
+  function screenPoint(x: number, y: number, z: number): Point {
+    const projected = projectPoint(x, y, z);
+    return [offsetX + projected.px * scale, offsetY + projected.py * scale];
+  }
+
   for (const op of visible) {
     const color = colors.get(baseBlockId(op.block)) ?? [150, 148, 145];
-    const projected = project(op);
-    const cx = offsetX + projected.px * scale;
-    const cy = offsetY + projected.py * scale;
+    const alpha = previewBlockAlpha(op.block);
+    const boxes = previewBlockBoxes(op.block);
     if (view === "top") {
-      const square: Point[] = [
-        [cx - scale * 0.5, cy - scale * 0.5],
-        [cx + scale * 0.5, cy - scale * 0.5],
-        [cx + scale * 0.5, cy + scale * 0.5],
-        [cx - scale * 0.5, cy + scale * 0.5],
-      ];
-      fillPolygon(fb, width, height, square, shade(color, 1.05));
+      for (const box of boxes) {
+        const square: Point[] = [
+          screenPoint(op.x + box.x0, 0, op.z + box.z0),
+          screenPoint(op.x + box.x1, 0, op.z + box.z0),
+          screenPoint(op.x + box.x1, 0, op.z + box.z1),
+          screenPoint(op.x + box.x0, 0, op.z + box.z1),
+        ];
+        fillPolygon(fb, width, height, square, shade(color, 1.05), alpha);
+      }
       continue;
     }
-    const top: Point[] = [
-      [cx, cy - scale * 0.5],
-      [cx + scale, cy],
-      [cx, cy + scale * 0.5],
-      [cx - scale, cy],
-    ];
-    const left: Point[] = [
-      [cx - scale, cy],
-      [cx, cy + scale * 0.5],
-      [cx, cy + scale * 1.5],
-      [cx - scale, cy + scale],
-    ];
-    const right: Point[] = [
-      [cx, cy + scale * 0.5],
-      [cx + scale, cy],
-      [cx + scale, cy + scale],
-      [cx, cy + scale * 1.5],
-    ];
-    fillPolygon(fb, width, height, top, shade(color, 1.14));
-    fillPolygon(fb, width, height, left, shade(color, 0.72));
-    fillPolygon(fb, width, height, right, shade(color, 0.9));
+    for (const box of boxes) {
+      const x0 = op.x + box.x0;
+      const x1 = op.x + box.x1;
+      const y0 = op.y + box.y0;
+      const y1 = op.y + box.y1;
+      const z0 = op.z + box.z0;
+      const z1 = op.z + box.z1;
+      const top: Point[] = [
+        screenPoint(x0, y1, z0),
+        screenPoint(x1, y1, z0),
+        screenPoint(x1, y1, z1),
+        screenPoint(x0, y1, z1),
+      ];
+      const left: Point[] = [
+        screenPoint(x0, y0, z1),
+        screenPoint(x1, y0, z1),
+        screenPoint(x1, y1, z1),
+        screenPoint(x0, y1, z1),
+      ];
+      const right: Point[] = [
+        screenPoint(x1, y0, z0),
+        screenPoint(x1, y1, z0),
+        screenPoint(x1, y1, z1),
+        screenPoint(x1, y0, z1),
+      ];
+      fillPolygon(fb, width, height, left, shade(color, 0.72), alpha);
+      fillPolygon(fb, width, height, right, shade(color, 0.9), alpha);
+      fillPolygon(fb, width, height, top, shade(color, 1.14), alpha);
+    }
   }
 
   return {

@@ -1,5 +1,6 @@
 import WebSocket from "ws";
 import { randomUUID } from "node:crypto";
+import { packOps } from "./opCodec.js";
 import type {
   Bounds,
   JobHistoryResult,
@@ -52,7 +53,7 @@ export interface ReconnectInfo {
   scheduled: boolean;
 }
 
-const PROTOCOL = 3;
+const PROTOCOL = 4;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
@@ -542,13 +543,15 @@ export class ModClient {
     try {
       for (let offset = 0, seq = 0; offset < ops.length; offset += CHUNK_SIZE, seq++) {
         const chunk = ops.slice(offset, offset + CHUNK_SIZE);
+        const packed = packOps(chunk);
         await this.sendRaw({
           type: "buildJob",
           jobId,
           seq,
           last: offset + CHUNK_SIZE >= ops.length,
           origin,
-          ops: chunk,
+          blockTable: packed.blockTable,
+          ops: packed.ops,
         });
       }
     } catch (error) {
