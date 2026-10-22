@@ -6,6 +6,7 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 - **两级放置策略**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时拒绝建造。
 - **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
 - **精细结构支持**：自动推导楼梯 `shape`/连接状态；提供 `mount/stamp`、线脚、栏杆、活板门、拱等 helper；预览按真实子方块几何渲染楼梯、半砖、活板门、门、栅栏和墙。
+- **地形检查与整备**：`inspect_terrain` 报告高度、坡度、地表材质、水域和生物群系，并可搜索可建造的平地站点；`terraform` 与 `b.terrain.*` 支持平整、平滑、换肤、清理植被和边缘过渡。
 - **Freecam 视觉验证**：独立相机渲染截图，HUD/菜单自动隐藏。
 
 ## 环境要求
@@ -87,8 +88,10 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
-| `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
+| `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y；需要植被/水下的地面或找平地时用 `inspect_terrain` |
+| `inspect_terrain` | 地形报告 + 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点（地面高度、建议 Y、填挖量、评分）；大区域自动降采样并标注 |
 | `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewFocus` 放大细节区域，`previewContext` 以暗色画出周围已有方块，`previewHtml:true` 额外生成 three.js 交互预览；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
+| `terraform` | 参数化地形整备：`flatten` 平整到 `y`（或 mean/median/min/max）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、`dryRun`/`preview`；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
 | `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
@@ -98,7 +101,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
-> mod 与 MCP server 使用 **protocol 7**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据。
+> mod 与 MCP server 使用 **protocol 8**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备。
 
 ## 查询与落地
 
@@ -135,9 +138,63 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 `b.snapshotRegion(from,to,{offset,rotate,mirror,match,includeAir,deriveStates,overwrite})` 会把已有方块导入为本次任务的写入；`deriveStates` 默认剥离楼梯 `shape` 与栏杆连接状态，让它们在新位置重新推导；`deriveStates:false` 可保留原状态。脚本未传 `worldSample` 时 `world` 为 `null`。
 
+`worldSample.terrain` 预取地形地面数据（忽略树叶、原木、雪层、植物和流体），注入 `world.groundY(x,z)`、`world.surface(x,z)`、`world.waterDepth(x,z)`、`world.biome(x,z)` 和 `world.terrainLoaded(x,z)`。`world.height` 仍返回最高的非空气方块（可能是树冠或水面），地基请用 `world.groundY`。`b.terrain.*` 使用绝对 `[x,z]` 坐标，要求地形采样 `step=1`，且只能在脚本顶层调用：
+
+```js
+const stats = b.terrain.flatten({
+  from: [o.x - 8, o.z - 8], to: [o.x + 20, o.z + 20],
+  y: o.y, edgeBlend: 4, clearAbove: 6,
+  layers: { top: 'grass_block', filler: 'dirt', deep: 'stone' }
+});
+console.log(stats.modified);   // 返回 columns/loaded/modified/filled/carved/cleared/skipped/ops/warnings
+```
+
+`b.terrain.smooth({...})` 先对邻域高度做平均，再按同一套填挖规则落地；`b.terrain.paint({from,to,material,depth,skipWater})` 只替换地表方块、不改变高度。它们与 `terraform` 使用同一实现；不传 `worldSample.terrain` 或 step>1 会明确报错。
+
 未传 `worldSample` 时 `world` 为 `null`；采样范围外或未加载列为 `null`。
 
 单人时查询直接读整合服务端，即使客户端画面暂停/失焦也返回权威数据；联机时回退到客户端世界，并在结果中标记 `source: "client"`。查询不会强制加载或生成区块，未加载区块会被跳过并报告。
+
+## 地形检查与整备
+
+先 `inspect_terrain` 了解区域，需要选址时传 `site`：
+
+```json
+{
+  "from": [0, 0], "to": [127, 127],
+  "maxSamples": 65536,
+  "site": { "width": 32, "depth": 24, "tolerance": 3, "maxWater": 0, "maxVegetation": 0.1 }
+}
+```
+
+- 地面高度取“植被、雪层、流体之下的完整固体方块”，不是树叶或水面；报告同时给出地表材质、`waterDepth` 和植被 `clearance`。建筑屋顶/平台会被当作地面，必要时先 `query_blocks` 核实。
+- 大区域按 `maxSamples` 自动降采样，`region.step > 1` 时结果标记为近似；需要精确列数据时缩小区域或提高 `maxSamples`。
+- 选址返回互不重叠的候选矩形，包含 `groundY{min,max,mean,median}`、`suggestedGroundY`、`buildBaseY`、`estimatedFillBlocks/estimatedCutBlocks`、评分和地表统计；`near` 默认玩家位置，评分越低越好。
+- 只读已加载区块；联机时 `source:"client"`，结果可能缺少未加载区块或存在延迟。
+
+选好站点后可用 `terraform` 整备：
+
+```json
+{
+  "operation": "flatten",
+  "from": [32, 48], "to": [63, 79],
+  "y": 64,
+  "edgeBlend": 4,
+  "clearAbove": 6,
+  "layers": { "top": "grass_block", "filler": "dirt", "deep": "stone" },
+  "dryRun": true
+}
+```
+
+推荐流程：`inspect_terrain` → 选站点 → `terraform dryRun:true` 查看填挖量 → `preview:true`（默认绘制周围方块）→ 正式放置 → 如需回滚用 `undo_last_job`。
+
+- `y` 是最终地面**顶方块**的 Y；建筑地板从 `y+1` 开始。省略 `y` 时按 `mode`（默认 median）从区域内地面高度取目标。
+- `edgeBlend` 在区域外侧加一圈平滑过渡，避免整齐的悬崖；`clearAbove` 清理目标上方植被，超过高度的列会计入 `unclearedColumns`。
+- `skipWater` 默认 true，不修改水域；设为 false 时只填高于水面的目标，无法排水。
+- `layers` 缺省时填方沿用每列采样到的地表方块；挖方默认不重铺顶层，需要新地表时显式给 `layers.top`。
+- `smooth` 使用 `iterations`/`strength`；`paint` 只换地表、不改高度，需要 `material` 和可选 `depth`。
+- 正式放置要求目标区域全部加载，并会拒绝把玩家埋进新地面；`dryRun`/`preview` 只给出警告。
+- 区域 + `edgeBlend` 最多 65,536 列；地形任务 op 数可能较大，建议先 dryRun，必要时提高 `maxOps`。
 
 ## 预览与诊断
 
@@ -205,6 +262,7 @@ console.log(b.count());                     // 已记录方块数
   - 对已提交的方块做复制/移动/旋转/镜像，适合“造一半再镜像”；返回处理的方块数
   - `moveRegion` 会先删除源区域，再写入目标区域
 - 世界读取与复用：传入 `worldSample.blocks` 后可用 `world.getBlock(x,y,z)`、`world.blocks(from,to)`、`world.eachBlock(from,to,fn)`；`b.snapshotRegion(from,to,{offset,rotate,mirror,match,includeAir,deriveStates,overwrite})` 导入已有结构
+- 地形：传入 `worldSample.terrain` 后可用 `world.groundY/surface/waterDepth/biome/terrainLoaded`；`b.terrain.flatten/smooth/paint` 支持平整、平滑和换地表，`y` 是最终地面顶方块，`edgeBlend` 在区域外侧过渡，返回统计对象；需要 `step=1` 且不要放进 `b.group`
   - `deriveStates` 默认剥离楼梯 `shape` 与栏杆连接，让它们在新位置重新推导；`deriveStates:false` 保留原状态
   - `snapshotRegion` 使用世界坐标，建议在脚本顶层调用，不要放进 `b.group` 回调
 - 材质：`mat.family(id, opts?)` 按名称查找同族的 `_stairs/_slab/_wall/_fence/_fence_gate/_pane/_trapdoor/_door`；`mat({block, variants, stairs, slab, wall, fence, fence_gate, pane, trapdoor, door, seed})`

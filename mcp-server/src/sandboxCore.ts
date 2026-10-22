@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { DSL_BOOTSTRAP } from "./dsl.js";
 import { solveStates, type AutoStateStats } from "./stateSolver.js";
+import { validateTerrainSample } from "./terrain.js";
 import type { Bounds, DataOp, EntityOp, Op, Palette, PlayerState, WorldSample } from "./types.js";
 
 let threeSource: string | null | undefined;
@@ -47,6 +48,7 @@ export interface SandboxResult {
   bbox: Bounds | null;
   playerBlock: [number, number, number];
   stats: SandboxStats;
+  meta?: unknown;
   autoState?: AutoStateStats;
   error?: string;
   errorLocation?: string;
@@ -87,6 +89,9 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   };
   const anchor = options.anchor ?? null;
   const world = options.world ?? null;
+  if (world?.terrain) {
+    validateTerrainSample(world.terrain);
+  }
   vm.runInContext(
     `globalThis.__player = ${JSON.stringify(player)};` +
       `globalThis.__palette = ${JSON.stringify(paletteData)};` +
@@ -136,6 +141,15 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   const parsed = JSON.parse(json) as SandboxResult;
   if (!Array.isArray(parsed.ops) || !Array.isArray(parsed.logs)) {
     throw new Error("sandbox returned malformed result");
+  }
+  if (parsed.meta !== undefined && parsed.meta !== null && typeof parsed.meta !== "object") {
+    throw new Error("sandbox returned malformed meta");
+  }
+  if (parsed.meta !== undefined && parsed.meta !== null) {
+    const metaText = JSON.stringify(parsed.meta);
+    if (metaText.length > 65_536) {
+      throw new Error("sandbox meta is larger than 64 KB");
+    }
   }
   if (parsed.dataOps === undefined) {
     parsed.dataOps = [];

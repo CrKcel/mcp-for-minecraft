@@ -14,7 +14,14 @@ import {
 import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "./modClient.js";
 import { renderIsometric } from "./preview.js";
-import { runBuildScript } from "./sandbox.js";
+import { runBuildScript, type SandboxResult } from "./sandbox.js";
+import {
+  analyzeTerrain,
+  findFlatSites,
+  terrainIndex,
+  terrainSampleFromResult,
+  type FlatSite,
+} from "./terrain.js";
 import type {
   BlockQueryResult,
   Bounds,
@@ -28,6 +35,8 @@ import type {
   PaletteEntry,
   PlayerState,
   ScreenshotResult,
+  TerrainQueryResult,
+  TerrainSample,
   WorldSample,
 } from "./types.js";
 
@@ -36,10 +45,15 @@ const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials)
 Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
 player's block position at script start when no anchor is given. player.block is always the player's
 real block position. The sandbox is synchronous. For terrain-adaptive builds pass worldSample
-(heightmap and/or blocks) to run_build_script; heightmaps are exposed as world.height(x,z),
+(heightmap, blocks and/or terrain) to run_build_script; heightmaps are exposed as world.height(x,z),
 world.topBlock(x,z) and world.loaded(x,z); block samples add world.getBlock(x,y,z),
 world.blocks(from,to) and world.eachBlock(from,to,fn). Query first, then pass an explicit anchor for
 reproducible, ground-aligned builds.
+
+Terrain samples (worldSample.terrain) expose ground below vegetation, snow layers and fluids:
+world.groundY(x,z), world.surface(x,z), world.waterDepth(x,z), world.biome(x,z),
+world.terrainLoaded(x,z). world.height is the highest non-air block and may be a tree canopy or
+water, so use world.groundY for foundations. b.terrain.* requires a terrain sample with step 1.
 
 Orientation: stair facing is the high/ascend direction (the full side of the step); half=bottom|top selects the slab half.
 Slab type=bottom|top|double. b.trapdoor({on}) takes the supporting face (north/east/south/west/up/
@@ -71,7 +85,26 @@ Builder:
   b.group({at, rotate, mirror, variantSpace?, repeat:{count, step}}, fn)  transform + repeat; b.array is an alias
   b.mount({at, face}, fn)                             face-local detail frame (x=right, y=up, z=outward)
   b.stamp(patternRows, {at, face, legend, mirror?})  character-matrix facade; space/. skip, _ air
+  b.meta(value)                                       attach JSON metadata to the tool result (max 64 KB)
   b.count(); b.log("...")
+
+Terrain (requires worldSample.terrain with step 1; call at top level, not inside b.group):
+  b.terrain.flatten({from:[x,z], to:[x,z], y?, mode?:"median"|"mean"|"min"|"max",
+                     tolerance?=0, edgeBlend?=0, layers?:{top,filler,deep},
+                     topDepth?=1, fillerDepth?=3, clearAbove?=0, skipWater?=true})
+      y is the final ground surface Y (build floors at y+1). The main region becomes level;
+      edgeBlend adds a ring OUTSIDE the region that fades back to natural terrain; the terrain
+      sample must cover the region plus this ring. Layers default top=each column's sampled
+      surface, filler=top, deep=filler.
+  b.terrain.smooth({...same options, iterations?=1, strength?=0.5, tolerance?=1})
+      Neighborhood-average the ground before applying; flat areas produce no ops.
+  b.terrain.paint({from,to, material, depth?=1, skipWater?=true})
+      Replace the top "depth" ground blocks without changing height.
+      flatten/smooth/paint return {columns, loaded, modified, filled, carved, painted, cleared,
+      skipped:{unloaded,water,tolerance,same}, targetY, mode, ops, warnings}.
+      clearAbove clears vegetation up to target+clearAbove; taller columns are reported.
+      skipWater leaves water columns untouched; with skipWater:false only targets above the
+      local water surface are filled.
 
 Fine-detail helpers:
   b.stair({at, facing?, half?, shape?, material})    omit shape (or shape:"auto") to let the solver decide
@@ -167,7 +200,16 @@ Example (anchor [x, groundY, z] is passed to run_build_script):
   b.box(o, o.add(11, 4, 9), stone);
   b.clear(o.add(2, 1, 2), o.add(9, 3, 8));
   b.window({at:o.add(3, 1, 0), facing:"south", width:2, height:2, glass:"glass_pane", frame:"dark_oak_planks"});
-  b.roof({base:o.add(-1, 5, -1), size:[13, 11], height:4, type:"hip", material:roofMat});`;
+  b.roof({base:o.add(-1, 5, -1), size:[13, 11], height:4, type:"hip", material:roofMat});
+
+Terrain example (with worldSample.terrain covering the region + edgeBlend):
+  const o = b.origin();
+  const stats = b.terrain.flatten({
+    from: [o.x - 8, o.z - 8], to: [o.x + 20, o.z + 20],
+    y: o.y, edgeBlend: 4, clearAbove: 6,
+    layers: {top:"grass_block", filler:"dirt", deep:"stone"}
+  });
+  b.log("levelled " + stats.modified + " columns");`;
 
 const textResult = (value: unknown): CallToolResult => ({
   content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
@@ -347,6 +389,477 @@ function defineTool<S extends z.ZodRawShape>(definition: {
   return definition as ToolDefinition;
 }
 
+interface BuildDeliveryOptions {
+  mod: ModClient;
+  player: PlayerState;
+  palette: Palette;
+  result: SandboxResult;
+  worldMeta?: Record<string, unknown>;
+  sampleWarnings: string[];
+  dryRun?: boolean;
+  preview?: {
+    size?: number;
+    view?: "iso" | "back" | "top";
+    html?: boolean;
+    focus?: { from: [number, number, number]; to: [number, number, number] };
+    context?: boolean;
+    contextRadius?: number;
+  };
+  jobTimeoutSeconds?: number;
+  extraHints?: string[];
+  extraResponse?: Record<string, unknown>;
+}
+
+async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallToolResult> {
+  const {
+    mod,
+    player,
+    palette,
+    result,
+    worldMeta,
+    sampleWarnings,
+    dryRun,
+    preview,
+    jobTimeoutSeconds,
+    extraHints = [],
+    extraResponse = {},
+  } = options;
+
+  const summary = summarizeOps(
+    result.ops,
+    result.stats.duplicateWrites,
+    result.stats.internalOverwrites,
+  );
+  const overlap = playerOverlap(result.bbox, player, result.ops);
+  const warnings = [
+    ...dryRunWarnings(summary, overlap),
+    ...sampleWarnings,
+    ...(result.autoState?.warnings ?? []),
+  ];
+  const decor = decorSummary(result.dataOps, result.entityOps);
+
+  if (result.error) {
+    return textResult({
+      dryRun: Boolean(dryRun),
+      ...extraResponse,
+      error: result.error,
+      errorLocation: result.errorLocation,
+      errorStack: result.errorStack,
+      blocks: summary.blocks,
+      nonAir: summary.nonAir,
+      air: summary.air,
+      counts: summary.counts,
+      distinct: summary.distinct,
+      duplicateWrites: summary.duplicateWrites,
+      internalOverwrites: summary.internalOverwrites,
+      worldSample: worldMeta,
+      origin: result.origin,
+      anchorApplied: result.anchorApplied,
+      bbox: result.bbox,
+      playerBlock: result.playerBlock,
+      playerOverlap: overlap,
+      decor,
+      autoState: result.autoState,
+      warnings: [...warnings, "The script threw; no blocks or decorations were placed.", ...extraHints],
+      logs: result.logs,
+      hint: "Fix the script error and retry.",
+    });
+  }
+  if (result.ops.length === 0 && result.dataOps.length === 0 && result.entityOps.length === 0) {
+    return textResult({
+      ...extraResponse,
+      message: "The script produced no blocks or decorations.",
+      origin: result.origin,
+      anchorApplied: result.anchorApplied,
+      bbox: result.bbox,
+      playerBlock: result.playerBlock,
+      worldSample: worldMeta,
+      stats: result.stats,
+      autoState: result.autoState,
+      logs: result.logs,
+      ...(extraHints.length > 0 ? { hint: extraHints.join(" ") } : {}),
+    });
+  }
+  if (preview) {
+    const previewView = preview.view ?? "iso";
+    const previewFocus = preview.focus
+      ? boundsFromCorners(preview.focus.from, preview.focus.to)
+      : undefined;
+    if (result.ops.length === 0) {
+      return textResult({
+        preview: true,
+        ...extraResponse,
+        blocks: 0,
+        decor,
+        autoState: result.autoState,
+        origin: result.origin,
+        anchorApplied: result.anchorApplied,
+        bbox: result.bbox,
+        playerBlock: result.playerBlock,
+        worldSample: worldMeta,
+        logs: result.logs,
+        hint:
+          "This script only produced block-entity/entity decorations. The isometric preview renders blocks only; " +
+          "remove preview:true to place them, then verify with capture_view, query_blocks includeData or query_entities.",
+      });
+    }
+    let contextOps: Op[] | undefined;
+    let contextMeta: Record<string, unknown> | undefined;
+    const previewHints: string[] = [...extraHints];
+    if (preview.context) {
+      const contextBase = previewFocus ?? result.bbox;
+      if (!contextBase) {
+        previewHints.push("previewContext was requested but the build has no bounds to sample around.");
+      } else {
+        const region = expandBounds(contextBase, preview.contextRadius ?? 4);
+        try {
+          const sampled = (await mod.worldQuery({
+            kind: "blocks",
+            from: [region.minX, region.minY, region.minZ],
+            to: [region.maxX, region.maxY, region.maxZ],
+            skipAir: true,
+            compact: true,
+            limit: 100_000,
+          })) as BlockQueryResult;
+          contextOps = compactToOps(sampled);
+          contextMeta = {
+            from: [region.minX, region.minY, region.minZ],
+            to: [region.maxX, region.maxY, region.maxZ],
+            blocks: contextOps.length,
+            truncated: sampled.truncated,
+          };
+          if (sampled.truncated) {
+            previewHints.push(
+              "Preview context was truncated; narrow previewFocus or reduce previewContextRadius.",
+            );
+          }
+          if (sampled.unloadedChunks > 0) {
+            previewHints.push(
+              `${sampled.unloadedChunks} unloaded chunk(s) were skipped in the preview context.`,
+            );
+          }
+        } catch (error) {
+          contextMeta = { error: (error as Error).message };
+          previewHints.push(`Preview context could not be read: ${(error as Error).message}`);
+        }
+      }
+    }
+    const rendered = renderIsometric(result.ops, palette, {
+      size: preview.size ?? 768,
+      view: previewView,
+      focus: previewFocus,
+      contextOps,
+    });
+    const htmlPreview = preview.html
+      ? writeHtmlPreview(result.ops, palette, { focus: previewFocus, contextOps })
+      : null;
+    const response: Record<string, unknown> = {
+      preview: true,
+      ...extraResponse,
+      blocks: summary.blocks,
+      nonAir: summary.nonAir,
+      air: summary.air,
+      counts: summary.counts,
+      distinct: summary.distinct,
+      duplicateWrites: summary.duplicateWrites,
+      internalOverwrites: summary.internalOverwrites,
+      worldSample: worldMeta,
+      strategy: player.strategy,
+      origin: result.origin,
+      anchorApplied: result.anchorApplied,
+      bbox: result.bbox,
+      playerBlock: result.playerBlock,
+      playerOverlap: overlap,
+      decor,
+      autoState: result.autoState,
+      previewFocus: previewFocus ?? null,
+      previewContext: contextMeta ?? null,
+      warnings,
+      image: {
+        view: previewView,
+        width: rendered.width,
+        height: rendered.height,
+        scale: rendered.scale,
+        visibleBlocks: rendered.visibleBlocks,
+        totalBlocks: rendered.totalBlocks,
+        contextBlocks: rendered.contextBlocks,
+      },
+      htmlPreview,
+      logs: result.logs,
+    };
+    const hints: string[] = [
+      "This is a preview; no blocks were placed. Remove preview:true to build.",
+    ];
+    if (previewHints.length > 0) {
+      hints.push(...previewHints);
+    }
+    const autoHint = autoStateHint(result.autoState);
+    if (autoHint) {
+      hints.push(autoHint);
+    }
+    if (decor.dataOps > 0 || decor.entityOps > 0) {
+      hints.push(
+        `Preview renders blocks only; ${decor.dataOps} block-entity op(s) and ${decor.entityOps} entity op(s) ` +
+          "are not shown. Use capture_view after placing to inspect them.",
+      );
+    }
+    if (preview.html) {
+      hints.push(
+        htmlPreview
+          ? `Open ${htmlPreview.path} in a browser for an interactive three.js view.`
+          : "HTML preview requested but vendor/three.iife.js is unavailable; run npm run build:vendor.",
+      );
+    }
+    if (!result.anchorApplied) {
+      hints.push(
+        "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
+          "Pass anchor for reproducible builds.",
+      );
+    }
+    if (hints.length > 0) {
+      response.hint = hints.join(" ");
+    }
+    return {
+      content: [
+        { type: "image" as const, data: rendered.png.toString("base64"), mimeType: "image/png" },
+        { type: "text" as const, text: JSON.stringify(response, null, 2) },
+      ],
+    };
+  }
+  if (dryRun) {
+    const response: Record<string, unknown> = {
+      dryRun: true,
+      ...extraResponse,
+      blocks: summary.blocks,
+      nonAir: summary.nonAir,
+      air: summary.air,
+      counts: summary.counts,
+      distinct: summary.distinct,
+      duplicateWrites: summary.duplicateWrites,
+      internalOverwrites: summary.internalOverwrites,
+      worldSample: worldMeta,
+      maxOps: result.stats.maxOps,
+      opsUsed: result.stats.ops,
+      opsHeadroom: result.stats.maxOps - result.stats.ops,
+      strategy: player.strategy,
+      origin: result.origin,
+      anchorApplied: result.anchorApplied,
+      bbox: result.bbox,
+      playerBlock: result.playerBlock,
+      playerOverlap: overlap,
+      decor,
+      autoState: result.autoState,
+      warnings,
+      sample: result.ops.slice(0, 10),
+      logs: result.logs,
+    };
+    const hints: string[] = [...extraHints];
+    if (!result.anchorApplied) {
+      hints.push(
+        "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
+          "Pass anchor for reproducible builds.",
+      );
+    }
+    hints.push(
+      "Dry-run checks block ids only. Property validity and decoration NBT/entity ids are confirmed by the game " +
+        "on submission; use query_blocks first to inspect existing blocks.",
+    );
+    const autoHint = autoStateHint(result.autoState);
+    if (autoHint) {
+      hints.push(autoHint);
+    }
+    if (hints.length > 0) {
+      response.hint = hints.join(" ");
+    }
+    return textResult(response);
+  }
+
+  if (player.strategy === "command" && result.entityOps.length > 0) {
+    return errorResult(
+      "Decoration entities (item frames, armor stands, paintings, …) require the direct singleplayer strategy. " +
+        "Run the script in a singleplayer world, or move the entity part to run_command /summon.",
+    );
+  }
+  const job = await mod.runJob(
+    { ops: result.ops, dataOps: result.dataOps, entityOps: result.entityOps },
+    (jobTimeoutSeconds ?? 120) * 1000,
+    { origin: result.origin, bbox: result.bbox },
+  );
+  const mergedWarnings = [...new Set([...warnings, ...(job.warnings ?? [])])];
+  const response: Record<string, unknown> = {
+    ...job,
+    ...extraResponse,
+    requestedBlocks: result.ops.length,
+    decor,
+    autoState: result.autoState,
+    origin: job.origin ?? result.origin,
+    anchorApplied: result.anchorApplied,
+    bbox: job.bbox ?? result.bbox,
+    playerBlock: result.playerBlock,
+    worldSample: worldMeta,
+    warnings: mergedWarnings,
+    logs: result.logs,
+  };
+  const hints: string[] = [...extraHints];
+  const autoHint = autoStateHint(result.autoState);
+  if (autoHint) {
+    hints.push(autoHint);
+  }
+  if (job.status === "running") {
+    hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
+  }
+  for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
+    const explanation = SKIP_HINTS[reason];
+    if (explanation && count > 0) {
+      hints.push(`${count} × ${reason}: ${explanation}`);
+    }
+  }
+  if ((job.unverified ?? 0) > 0) {
+    hints.push(
+      `${job.unverified} blocks were sent via commands and cannot be verified per-block; use query_blocks to confirm.`,
+    );
+  }
+  if ((job.invalid ?? 0) > 0) {
+    const samples = job.invalidSamples?.length ? ` (e.g. ${job.invalidSamples.join(", ")})` : "";
+    hints.push(`${job.invalid} invalid block entries were dropped${samples}.`);
+  }
+  if ((job.invalidData ?? 0) > 0) {
+    const samples = job.invalidDataSamples?.length ? ` (e.g. ${job.invalidDataSamples.join(", ")})` : "";
+    hints.push(`${job.invalidData} invalid block-entity entries were dropped${samples}.`);
+  }
+  if ((job.invalidEntities ?? 0) > 0) {
+    const samples = job.invalidEntitySamples?.length
+      ? ` (e.g. ${job.invalidEntitySamples.join(", ")})`
+      : "";
+    hints.push(`${job.invalidEntities} invalid entity entries were dropped${samples}.`);
+  }
+  if (job.viewMayBeStale) {
+    hints.push(
+      "Placement finished while the game was paused or unfocused and focus-loss pause suppression did not apply. " +
+        "Verify with query_blocks or focus the game window before capture_view.",
+    );
+  }
+  if (!result.anchorApplied) {
+    hints.push(
+      "No anchor was provided; b.origin() was the player position snapshot at script start. " +
+        "Pass anchor for reproducible builds.",
+    );
+  }
+  if (mergedWarnings.length > 0) {
+    hints.push(...mergedWarnings);
+  }
+  if (hints.length > 0) {
+    response.hint = hints.join(" ");
+  }
+  return textResult(response);
+}
+
+const MAX_TERRAFORM_SAMPLES = 65_536;
+
+export interface TerraformSampleRegion {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  width: number;
+  depth: number;
+  margin: number;
+  sampleX1: number;
+  sampleZ1: number;
+  sampleX2: number;
+  sampleZ2: number;
+  sampleColumns: number;
+}
+
+export function computeTerraformRegion(
+  from: [number, number],
+  to: [number, number],
+  edgeBlend: number | undefined,
+  operation: "flatten" | "smooth" | "paint",
+): TerraformSampleRegion {
+  const x1 = Math.min(from[0], to[0]);
+  const x2 = Math.max(from[0], to[0]);
+  const z1 = Math.min(from[1], to[1]);
+  const z2 = Math.max(from[1], to[1]);
+  const margin = operation === "paint" ? 0 : Math.max(0, Math.min(64, edgeBlend ?? 0));
+  const sampleX1 = x1 - margin;
+  const sampleZ1 = z1 - margin;
+  const sampleX2 = x2 + margin;
+  const sampleZ2 = z2 + margin;
+  const sampleColumns = (sampleX2 - sampleX1 + 1) * (sampleZ2 - sampleZ1 + 1);
+  if (sampleColumns > MAX_TERRAFORM_SAMPLES) {
+    throw new Error(
+      `Terrain region plus edgeBlend is ${sampleColumns} columns; maximum is ${MAX_TERRAFORM_SAMPLES}. ` +
+        "Reduce the region or edgeBlend.",
+    );
+  }
+  return {
+    x1,
+    z1,
+    x2,
+    z2,
+    width: x2 - x1 + 1,
+    depth: z2 - z1 + 1,
+    margin,
+    sampleX1,
+    sampleZ1,
+    sampleX2,
+    sampleZ2,
+    sampleColumns,
+  };
+}
+
+export function buildTerraformScript(
+  operation: "flatten" | "smooth" | "paint",
+  options: Record<string, unknown>,
+): string {
+  return `var __terrainStats = b.terrain.${operation}(${JSON.stringify(options)});\nb.meta({ terrain: __terrainStats });\n`;
+}
+
+function pickTerraformGround(
+  sample: TerrainSample,
+  region: TerraformSampleRegion,
+  mode: "mean" | "median" | "min" | "max",
+  skipWater: boolean,
+): number | null {
+  const values: number[] = [];
+  for (let z = region.z1; z <= region.z2; z++) {
+    for (let x = region.x1; x <= region.x2; x++) {
+      const index = terrainIndex(sample, x, z);
+      if (index < 0) {
+        continue;
+      }
+      const ground = sample.groundY[index];
+      if (typeof ground !== "number") {
+        continue;
+      }
+      const water = sample.waterDepth[index];
+      if (skipWater && typeof water === "number" && water > 0) {
+        continue;
+      }
+      values.push(ground);
+    }
+  }
+  if (values.length === 0) {
+    return null;
+  }
+  values.sort((a, b) => a - b);
+  if (mode === "mean") {
+    return Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
+  }
+  if (mode === "min") {
+    return values[0];
+  }
+  if (mode === "max") {
+    return values[values.length - 1];
+  }
+  const middle = Math.floor(values.length / 2);
+  const median = values.length % 2 === 1
+    ? values[middle]
+    : (values[middle - 1] + values[middle]) / 2;
+  return Math.round(median);
+}
+
 function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
     defineTool({
@@ -361,7 +874,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         "without placing blocks (previewView: iso/back/top); set dryRun:true for statistics only. " +
         "Stair shapes and fence/wall/pane connections are derived automatically; previewFocus zooms into a detail region, " +
         "previewContext draws existing world blocks dimmed around it, and worldSample.blocks exposes existing states to " +
-        "the script for edits and b.snapshotRegion.\n\n" +
+        "the script for edits and b.snapshotRegion. worldSample.terrain exposes groundY/surface/waterDepth/biome and " +
+        "enables b.terrain.flatten/smooth/paint (sample must cover the region plus edgeBlend).\n\n" +
         SCRIPTING_GUIDE,
       inputSchema: {
         script: z.string().describe("JavaScript source using b, palette and player"),
@@ -462,6 +976,37 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               .describe(
                 "Prefetch existing block states and expose world.getBlock(x,y,z), world.blocks(from,to), world.eachBlock(...) plus b.snapshotRegion",
               ),
+            terrain: z
+              .object({
+                from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
+                to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+                step: z
+                  .number()
+                  .int()
+                  .min(1)
+                  .max(512)
+                  .optional()
+                  .describe("Sampling step; b.terrain.* requires 1. Omit to derive it from maxSamples"),
+                maxSamples: z
+                  .number()
+                  .int()
+                  .min(64)
+                  .max(65_536)
+                  .optional()
+                  .describe("Cap on sampled columns (default 16384); also caps explicit steps"),
+                includeBiome: z.boolean().optional().describe("Include biome ids (default true)"),
+                maxScanDepth: z
+                  .number()
+                  .int()
+                  .min(16)
+                  .max(256)
+                  .optional()
+                  .describe("How far below the surface to search for ground (default 96)"),
+              })
+              .optional()
+              .describe(
+                "Prefetch ground below vegetation/fluids and expose world.groundY/surface/waterDepth/biome plus b.terrain.*",
+              ),
           })
           .optional()
           .describe("Read world data before running the script; the sandbox itself stays synchronous"),
@@ -493,6 +1038,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           let worldSample: WorldSample | undefined;
           const sampleWarnings: string[] = [];
           let blockSampleMeta: Record<string, unknown> | undefined;
+          let terrainSampleMeta: Record<string, unknown> | undefined;
           if (args.worldSample?.heightmap) {
             try {
               const sampled = (await mod.worldQuery({
@@ -552,6 +1098,51 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               return errorResult(`World block sample failed: ${(error as Error).message}`);
             }
           }
+          if (args.worldSample?.terrain) {
+            const request = args.worldSample.terrain;
+            try {
+              const sampled = await mod.worldQuery(
+                {
+                  kind: "terrain",
+                  ...request,
+                },
+                60_000,
+              );
+              if (sampled.kind !== "terrain") {
+                throw new Error("the mod did not return a terrain sample");
+              }
+              const sample = terrainSampleFromResult(sampled);
+              worldSample = { ...(worldSample ?? {}), terrain: sample };
+              terrainSampleMeta = {
+                from: sample.from,
+                to: sample.to,
+                step: sample.step,
+                width: sample.width,
+                depth: sample.depth,
+                samples: sampled.samples,
+                loaded: sampled.loadedSamples,
+                unloaded: sampled.unloadedSamples,
+              };
+              if (sampled.unloadedSamples > 0) {
+                sampleWarnings.push(
+                  `${sampled.unloadedSamples} unloaded terrain column(s) were skipped.`,
+                );
+              }
+              if (sampled.noGroundColumns > 0) {
+                sampleWarnings.push(
+                  `${sampled.noGroundColumns} terrain column(s) had no solid ground within the scan depth.`,
+                );
+              }
+              if (sample.step > 1) {
+                sampleWarnings.push(
+                  `Terrain sample uses step ${sample.step}; b.terrain.* requires step 1 ` +
+                    "(raise maxSamples or narrow the region).",
+                );
+              }
+            } catch (error) {
+              return errorResult(`World terrain sample failed: ${(error as Error).message}`);
+            }
+          }
           if (args.previewFocus && !args.preview) {
             return errorResult("previewFocus requires preview:true.");
           }
@@ -573,11 +1164,6 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult(`Script failed: ${(error as Error).message}`);
           }
 
-          const summary = summarizeOps(
-            result.ops,
-            result.stats.duplicateWrites,
-            result.stats.internalOverwrites,
-          );
           const worldMeta = worldSample
             ? {
                 ...(worldSample.heightmap
@@ -589,323 +1175,346 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                     }
                   : {}),
                 ...(blockSampleMeta ? { blocks: blockSampleMeta } : {}),
+                ...(terrainSampleMeta ? { terrain: terrainSampleMeta } : {}),
               }
             : undefined;
-          const overlap = playerOverlap(result.bbox, player, result.ops);
-          const warnings = [
-            ...dryRunWarnings(summary, overlap),
-            ...sampleWarnings,
-            ...(result.autoState?.warnings ?? []),
-          ];
-          const decor = decorSummary(result.dataOps, result.entityOps);
-
-          if (result.error) {
-            return textResult({
-              dryRun: Boolean(args.dryRun),
-              error: result.error,
-              errorLocation: result.errorLocation,
-              errorStack: result.errorStack,
-              blocks: summary.blocks,
-              nonAir: summary.nonAir,
-              air: summary.air,
-              counts: summary.counts,
-              distinct: summary.distinct,
-              duplicateWrites: summary.duplicateWrites,
-              internalOverwrites: summary.internalOverwrites,
-              worldSample: worldMeta,
-              origin: result.origin,
-              anchorApplied: result.anchorApplied,
-              bbox: result.bbox,
-              playerBlock: result.playerBlock,
-              playerOverlap: overlap,
-              decor,
-              autoState: result.autoState,
-              warnings: [...warnings, "The script threw; no blocks or decorations were placed."],
-              logs: result.logs,
-              hint: "Fix the script error and retry.",
-            });
-          }
-          if (result.ops.length === 0 && result.dataOps.length === 0 && result.entityOps.length === 0) {
-            return textResult({
-              message: "The script produced no blocks or decorations.",
-              origin: result.origin,
-              anchorApplied: result.anchorApplied,
-              bbox: result.bbox,
-              playerBlock: result.playerBlock,
-              worldSample: worldMeta,
-              stats: result.stats,
-              autoState: result.autoState,
-              logs: result.logs,
-            });
-          }
-          if (args.preview) {
-            const previewView = args.previewView ?? "iso";
-            const previewFocus = args.previewFocus
-              ? boundsFromCorners(args.previewFocus.from, args.previewFocus.to)
-              : undefined;
-            if (result.ops.length === 0) {
-              return textResult({
-                preview: true,
-                blocks: 0,
-                decor,
-                autoState: result.autoState,
-                origin: result.origin,
-                anchorApplied: result.anchorApplied,
-                bbox: result.bbox,
-                playerBlock: result.playerBlock,
-                worldSample: worldMeta,
-                logs: result.logs,
-                hint:
-                  "This script only produced block-entity/entity decorations. The isometric preview renders blocks only; " +
-                  "remove preview:true to place them, then verify with capture_view, query_blocks includeData or query_entities.",
-              });
-            }
-            let contextOps: Op[] | undefined;
-            let contextMeta: Record<string, unknown> | undefined;
-            const previewHints: string[] = [];
-            if (args.previewContext) {
-              const contextBase = previewFocus ?? result.bbox;
-              if (!contextBase) {
-                previewHints.push("previewContext was requested but the build has no bounds to sample around.");
-              } else {
-                const region = expandBounds(contextBase, args.previewContextRadius ?? 4);
-                try {
-                  const sampled = (await mod.worldQuery({
-                    kind: "blocks",
-                    from: [region.minX, region.minY, region.minZ],
-                    to: [region.maxX, region.maxY, region.maxZ],
-                    skipAir: true,
-                    compact: true,
-                    limit: 100_000,
-                  })) as BlockQueryResult;
-                  contextOps = compactToOps(sampled);
-                  contextMeta = {
-                    from: [region.minX, region.minY, region.minZ],
-                    to: [region.maxX, region.maxY, region.maxZ],
-                    blocks: contextOps.length,
-                    truncated: sampled.truncated,
-                  };
-                  if (sampled.truncated) {
-                    previewHints.push(
-                      "Preview context was truncated; narrow previewFocus or reduce previewContextRadius.",
-                    );
-                  }
-                  if (sampled.unloadedChunks > 0) {
-                    previewHints.push(
-                      `${sampled.unloadedChunks} unloaded chunk(s) were skipped in the preview context.`,
-                    );
-                  }
-                } catch (error) {
-                  contextMeta = { error: (error as Error).message };
-                  previewHints.push(`Preview context could not be read: ${(error as Error).message}`);
+          return deliverBuildResult({
+            mod,
+            player,
+            palette,
+            result,
+            worldMeta,
+            sampleWarnings,
+            dryRun: Boolean(args.dryRun),
+            preview: args.preview
+              ? {
+                  size: args.previewSize,
+                  view: args.previewView,
+                  html: Boolean(args.previewHtml),
+                  focus: args.previewFocus,
+                  context: Boolean(args.previewContext),
+                  contextRadius: args.previewContextRadius,
                 }
+              : undefined,
+            jobTimeoutSeconds: args.jobTimeoutSeconds,
+            extraResponse: result.meta !== undefined ? { meta: result.meta } : undefined,
+          });
+        } catch (error) {
+          return errorResult((error as Error).message);
+        }
+      },
+    }),
+
+    defineTool({
+      name: "terraform",
+      title: "Terraform terrain",
+      description:
+        "Edit terrain in an inclusive X/Z region with a single call. operation flatten levels the whole region to y " +
+        "(or to the mean/median/min/max ground height); smooth averages the ground; paint replaces the top layers without " +
+        "changing height. Ground is read at step 1 and ground levels come from below vegetation/fluids. " +
+        "y is the final ground surface Y (build floors at y+1). edgeBlend adds a ring OUTSIDE the region that fades back " +
+        "to natural terrain. layers:{top,filler,deep} controls the materials; clearAbove removes vegetation; skipWater " +
+        "(default true) leaves water columns untouched. Placement requires the target columns to be loaded and refuses to " +
+        "bury the player. Use dryRun:true for statistics without placing, or preview:true for an isometric PNG. " +
+        "Returns the terrain statistics plus the normal job/preview result; undo_last_job works as usual. " +
+        "For custom combinations use run_build_script with worldSample.terrain and b.terrain.*.",
+      inputSchema: {
+        operation: z.enum(["flatten", "smooth", "paint"]).describe("Terrain operation"),
+        from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
+        to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+        y: z
+          .number()
+          .int()
+          .optional()
+          .describe("flatten: final ground surface Y; omit to use mode. Ignored by smooth/paint"),
+        mode: z
+          .enum(["fixed", "mean", "median", "min", "max"])
+          .optional()
+          .describe("flatten target when y is omitted (default median); fixed requires y"),
+        tolerance: z
+          .number()
+          .int()
+          .min(0)
+          .max(64)
+          .optional()
+          .describe("Skip columns already within this many blocks of the target (default 0 flatten / 1 smooth)"),
+        edgeBlend: z
+          .number()
+          .int()
+          .min(0)
+          .max(64)
+          .optional()
+          .describe("Ring outside the region that fades back to natural terrain (default 0)"),
+        layers: z
+          .object({
+            top: z.string().optional().describe("Top layer block, e.g. minecraft:grass_block"),
+            filler: z.string().optional().describe("Filler layer block, e.g. minecraft:dirt"),
+            deep: z.string().optional().describe("Deep layer block, e.g. minecraft:stone"),
+          })
+          .optional()
+          .describe("Fill materials; top defaults to each column's sampled surface"),
+        topDepth: z.number().int().min(0).max(16).optional().describe("Top layer thickness (default 1)"),
+        fillerDepth: z.number().int().min(0).max(16).optional().describe("Filler layer thickness (default 3)"),
+        clearAbove: z
+          .number()
+          .int()
+          .min(0)
+          .max(64)
+          .optional()
+          .describe("Clear vegetation up to target+clearAbove (default 0)"),
+        skipWater: z.boolean().optional().describe("Leave water columns untouched (default true)"),
+        iterations: z.number().int().min(1).max(8).optional().describe("smooth passes (default 1)"),
+        strength: z.number().min(0).max(1).optional().describe("smooth blend strength (default 0.5)"),
+        material: z.string().optional().describe("paint: replacement block id (required for paint)"),
+        depth: z.number().int().min(1).max(16).optional().describe("paint: layers to replace (default 1)"),
+        dryRun: z.boolean().optional().describe("Compile and return statistics without placing (does not require op)"),
+        preview: z.boolean().optional().describe("Return an isometric PNG instead of placing (does not require op)"),
+        previewSize: z.number().int().min(128).max(2048).optional().describe("Preview image size (default 768)"),
+        previewView: z.enum(["iso", "back", "top"]).optional().describe("Preview camera (default iso)"),
+        previewContext: z
+          .boolean()
+          .optional()
+          .describe("With preview:true, draw existing world blocks dimmed (default true for terrain)"),
+        previewContextRadius: z
+          .number()
+          .int()
+          .min(0)
+          .max(32)
+          .optional()
+          .describe("Padding around the preview bounds (default 4)"),
+        scriptTimeoutSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(60)
+          .optional()
+          .describe("Sandbox execution limit (default 20)"),
+        jobTimeoutSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(1800)
+          .optional()
+          .describe("How long to wait for placement (default 180)"),
+        maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
+        autoState: z
+          .boolean()
+          .optional()
+          .describe("Fill layout-dependent states after the terrain edit (default true)"),
+      },
+      async handler(args) {
+        try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
+          const player = await mod.getPlayerState();
+          const worldError = args.dryRun || args.preview ? requireInWorld(player) : requireWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          if (args.operation === "paint" && !args.material) {
+            return errorResult("terraform paint requires material (a block id).");
+          }
+          if (args.operation === "flatten" && args.mode === "fixed" && args.y === undefined) {
+            return errorResult('terraform flatten with mode:"fixed" requires y.');
+          }
+          if (args.y !== undefined) {
+            const minY = player.minY ?? -64;
+            const maxY = player.maxY ?? 319;
+            if (args.y < minY || args.y > maxY) {
+              return errorResult(`y ${args.y} is outside the world height range ${minY}..${maxY}.`);
+            }
+          }
+
+          let region: TerraformSampleRegion;
+          try {
+            region = computeTerraformRegion(args.from, args.to, args.edgeBlend, args.operation);
+          } catch (error) {
+            return errorResult((error as Error).message);
+          }
+
+          let sample: TerrainSample;
+          try {
+            const sampled = await mod.worldQuery(
+              {
+                kind: "terrain",
+                from: [region.sampleX1, region.sampleZ1],
+                to: [region.sampleX2, region.sampleZ2],
+                step: 1,
+                maxSamples: MAX_TERRAFORM_SAMPLES,
+                includeBiome: false,
+                maxScanDepth: 96,
+              },
+              60_000,
+            );
+            if (sampled.kind !== "terrain") {
+              throw new Error("the mod did not return a terrain sample");
+            }
+            sample = terrainSampleFromResult(sampled);
+          } catch (error) {
+            return errorResult(`Terrain sample failed: ${(error as Error).message}`);
+          }
+
+          const extraHints: string[] = [];
+          const sampleWarnings: string[] = [];
+          let unloadedMain = 0;
+          for (let z = region.z1; z <= region.z2; z++) {
+            for (let x = region.x1; x <= region.x2; x++) {
+              const index = terrainIndex(sample, x, z);
+              if (index < 0 || typeof sample.groundY[index] !== "number") {
+                unloadedMain++;
               }
             }
-            const preview = renderIsometric(result.ops, palette, {
-              size: args.previewSize ?? 768,
-              view: previewView,
-              focus: previewFocus,
-              contextOps,
-            });
-            const htmlPreview = args.previewHtml
-              ? writeHtmlPreview(result.ops, palette, { focus: previewFocus, contextOps })
-              : null;
-            const response: Record<string, unknown> = {
-              preview: true,
-              blocks: summary.blocks,
-              nonAir: summary.nonAir,
-              air: summary.air,
-              counts: summary.counts,
-              distinct: summary.distinct,
-              duplicateWrites: summary.duplicateWrites,
-              internalOverwrites: summary.internalOverwrites,
-              worldSample: worldMeta,
-              strategy: player.strategy,
-              origin: result.origin,
-              anchorApplied: result.anchorApplied,
-              bbox: result.bbox,
-              playerBlock: result.playerBlock,
-              playerOverlap: overlap,
-              decor,
-              autoState: result.autoState,
-              previewFocus: previewFocus ?? null,
-              previewContext: contextMeta ?? null,
-              warnings,
-              image: {
-                view: previewView,
-                width: preview.width,
-                height: preview.height,
-                scale: preview.scale,
-                visibleBlocks: preview.visibleBlocks,
-                totalBlocks: preview.totalBlocks,
-                contextBlocks: preview.contextBlocks,
-              },
-              htmlPreview,
-              logs: result.logs,
-            };
-            const hints: string[] = [
-              "This is a preview; no blocks were placed. Remove preview:true to build.",
-            ];
-            if (previewHints.length > 0) {
-              hints.push(...previewHints);
-            }
-            const autoHint = autoStateHint(result.autoState);
-            if (autoHint) {
-              hints.push(autoHint);
-            }
-            if (decor.dataOps > 0 || decor.entityOps > 0) {
-              hints.push(
-                `Preview renders blocks only; ${decor.dataOps} block-entity op(s) and ${decor.entityOps} entity op(s) ` +
-                  "are not shown. Use capture_view after placing to inspect them.",
-              );
-            }
-            if (args.previewHtml) {
-              hints.push(
-                htmlPreview
-                  ? `Open ${htmlPreview.path} in a browser for an interactive three.js view.`
-                  : "HTML preview requested but vendor/three.iife.js is unavailable; run npm run build:vendor.",
-              );
-            }
-            if (!result.anchorApplied) {
-              hints.push(
-                "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
-                  "Pass anchor for reproducible builds.",
-              );
-            }
-            if (hints.length > 0) {
-              response.hint = hints.join(" ");
-            }
-            return {
-              content: [
-                { type: "image" as const, data: preview.png.toString("base64"), mimeType: "image/png" },
-                { type: "text" as const, text: JSON.stringify(response, null, 2) },
-              ],
-            };
           }
-          if (args.dryRun) {
-            const response: Record<string, unknown> = {
-              dryRun: true,
-              blocks: summary.blocks,
-              nonAir: summary.nonAir,
-              air: summary.air,
-              counts: summary.counts,
-              distinct: summary.distinct,
-              duplicateWrites: summary.duplicateWrites,
-              internalOverwrites: summary.internalOverwrites,
-              worldSample: worldMeta,
-              maxOps: result.stats.maxOps,
-              opsUsed: result.stats.ops,
-              opsHeadroom: result.stats.maxOps - result.stats.ops,
-              strategy: player.strategy,
-              origin: result.origin,
-              anchorApplied: result.anchorApplied,
-              bbox: result.bbox,
-              playerBlock: result.playerBlock,
-              playerOverlap: overlap,
-              decor,
-              autoState: result.autoState,
-              warnings,
-              sample: result.ops.slice(0, 10),
-              logs: result.logs,
-            };
-            const hints: string[] = [];
-            if (!result.anchorApplied) {
-              hints.push(
-                "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
-                  "Pass anchor for reproducible builds.",
-              );
+          if (unloadedMain > 0) {
+            const message = `${unloadedMain} column(s) in the target region are unloaded or have no ground.`;
+            if (!args.dryRun && !args.preview) {
+              return errorResult(`${message} Move closer or narrow the region, or use dryRun:true.`);
             }
-            hints.push(
-              "Dry-run checks block ids only. Property validity and decoration NBT/entity ids are confirmed by the game " +
-                "on submission; use query_blocks first to inspect existing blocks.",
+            sampleWarnings.push(`${message} Those columns will be skipped.`);
+          }
+          if (sample.coverage && sample.coverage.unloadedSamples > unloadedMain) {
+            extraHints.push(
+              `${sample.coverage.unloadedSamples - unloadedMain} unloaded column(s) in the edgeBlend ring will be skipped.`,
             );
-            const autoHint = autoStateHint(result.autoState);
-            if (autoHint) {
-              hints.push(autoHint);
-            }
-            if (hints.length > 0) {
-              response.hint = hints.join(" ");
-            }
-            return textResult(response);
           }
 
-          if (player.strategy === "command" && result.entityOps.length > 0) {
-            return errorResult(
-              "Decoration entities (item frames, armor stands, paintings, …) require the direct singleplayer strategy. " +
-                "Run the script in a singleplayer world, or move the entity part to run_command /summon.",
+          const playerInside = typeof player.x === "number"
+            && typeof player.z === "number"
+            && Math.floor(player.x) >= region.x1
+            && Math.floor(player.x) <= region.x2
+            && Math.floor(player.z) >= region.z1
+            && Math.floor(player.z) <= region.z2;
+          if (playerInside && args.operation === "flatten") {
+            const targetY = args.y ?? pickTerraformGround(
+              sample,
+              region,
+              args.mode && args.mode !== "fixed" ? args.mode : "median",
+              args.skipWater !== false,
+            );
+            const feetY = Math.floor(player.y ?? 0);
+            if (targetY !== null && targetY >= feetY) {
+              const message = `The target ground Y ${targetY} is at/above the player's feet (y=${feetY}).`;
+              if (!args.dryRun && !args.preview) {
+                return errorResult(`${message} Move out of the region or lower the target, or use dryRun:true.`);
+              }
+              sampleWarnings.push(message);
+            }
+          } else if (playerInside && args.operation === "smooth" && !args.dryRun && !args.preview) {
+            extraHints.push(
+              "The player is inside the smoothed region; terrain changes near the player may push or trap them.",
             );
           }
-          const job = await mod.runJob(
-            { ops: result.ops, dataOps: result.dataOps, entityOps: result.entityOps },
-            (args.jobTimeoutSeconds ?? 120) * 1000,
-            { origin: result.origin, bbox: result.bbox },
-          );
-          const mergedWarnings = [...new Set([...warnings, ...(job.warnings ?? [])])];
-          const response: Record<string, unknown> = {
-            ...job,
-            requestedBlocks: result.ops.length,
-            decor,
-            autoState: result.autoState,
-            origin: job.origin ?? result.origin,
-            anchorApplied: result.anchorApplied,
-            bbox: job.bbox ?? result.bbox,
-            playerBlock: result.playerBlock,
-            worldSample: worldMeta,
-            warnings: mergedWarnings,
-            logs: result.logs,
+
+          const scriptOptions: Record<string, unknown> = {
+            from: [region.x1, region.z1],
+            to: [region.x2, region.z2],
+            ...(args.y !== undefined ? { y: args.y } : {}),
+            ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(args.tolerance !== undefined ? { tolerance: args.tolerance } : {}),
+            ...(args.edgeBlend !== undefined ? { edgeBlend: args.edgeBlend } : {}),
+            ...(args.layers ? { layers: args.layers } : {}),
+            ...(args.topDepth !== undefined ? { topDepth: args.topDepth } : {}),
+            ...(args.fillerDepth !== undefined ? { fillerDepth: args.fillerDepth } : {}),
+            ...(args.clearAbove !== undefined ? { clearAbove: args.clearAbove } : {}),
+            ...(args.skipWater !== undefined ? { skipWater: args.skipWater } : {}),
+            ...(args.iterations !== undefined ? { iterations: args.iterations } : {}),
+            ...(args.strength !== undefined ? { strength: args.strength } : {}),
+            ...(args.material !== undefined ? { material: args.material } : {}),
+            ...(args.depth !== undefined ? { depth: args.depth } : {}),
           };
-          const hints: string[] = [];
-          const autoHint = autoStateHint(result.autoState);
-          if (autoHint) {
-            hints.push(autoHint);
+          const script = buildTerraformScript(args.operation, scriptOptions);
+
+          const palette = await mod.getPalette();
+          const anchorY = Math.max(
+            player.minY ?? -64,
+            Math.min(player.maxY ?? 319, Math.floor(player.y ?? 64)),
+          );
+          const anchor: [number, number, number] = [
+            Math.floor((region.x1 + region.x2) / 2),
+            anchorY,
+            Math.floor((region.z1 + region.z2) / 2),
+          ];
+          let result: SandboxResult;
+          try {
+            result = await runBuildScript(script, {
+              player,
+              palette,
+              anchor,
+              world: { terrain: sample },
+              timeoutMs: (args.scriptTimeoutSeconds ?? 20) * 1000,
+              maxOps: args.maxOps ?? 500_000,
+              autoState: args.autoState ?? true,
+            });
+          } catch (error) {
+            return errorResult(`Terraform script failed: ${(error as Error).message}`);
           }
-          if (job.status === "running") {
-            hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
-          }
-          for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
-            const explanation = SKIP_HINTS[reason];
-            if (explanation && count > 0) {
-              hints.push(`${count} × ${reason}: ${explanation}`);
+
+          let terrainStats: Record<string, unknown> | null = null;
+          let terrainStatsError: string | null = null;
+          if (result.meta && typeof result.meta === "object" && !Array.isArray(result.meta)) {
+            const meta = result.meta as Record<string, unknown>;
+            if (meta.terrain && typeof meta.terrain === "object" && !Array.isArray(meta.terrain)) {
+              terrainStats = meta.terrain as Record<string, unknown>;
             }
           }
-          if ((job.unverified ?? 0) > 0) {
-            hints.push(
-              `${job.unverified} blocks were sent via commands and cannot be verified per-block; use query_blocks to confirm.`,
-            );
+          if (!terrainStats && !result.error) {
+            terrainStatsError = "The terrain helper did not return statistics.";
           }
-          if ((job.invalid ?? 0) > 0) {
-            const samples = job.invalidSamples?.length ? ` (e.g. ${job.invalidSamples.join(", ")})` : "";
-            hints.push(`${job.invalid} invalid block entries were dropped${samples}.`);
+          if (terrainStats) {
+            const skipped = terrainStats.skipped as Record<string, number> | undefined;
+            if (skipped?.unloaded) {
+              extraHints.push(`${skipped.unloaded} unloaded column(s) were skipped.`);
+            }
+            if (skipped?.water && args.skipWater !== false) {
+              extraHints.push(
+                `${skipped.water} water column(s) were left untouched; pass skipWater:false to fill above the water surface.`,
+              );
+            }
+            if (terrainStats.modified === 0) {
+              extraHints.push("No columns changed; the terrain already matched the target.");
+            }
+            const warnings = terrainStats.warnings;
+            if (Array.isArray(warnings)) {
+              extraHints.push(...warnings.filter((warning): warning is string => typeof warning === "string"));
+            }
           }
-          if ((job.invalidData ?? 0) > 0) {
-            const samples = job.invalidDataSamples?.length ? ` (e.g. ${job.invalidDataSamples.join(", ")})` : "";
-            hints.push(`${job.invalidData} invalid block-entity entries were dropped${samples}.`);
-          }
-          if ((job.invalidEntities ?? 0) > 0) {
-            const samples = job.invalidEntitySamples?.length
-              ? ` (e.g. ${job.invalidEntitySamples.join(", ")})`
-              : "";
-            hints.push(`${job.invalidEntities} invalid entity entries were dropped${samples}.`);
-          }
-          if (job.viewMayBeStale) {
-            hints.push(
-              "Placement finished while the game was paused or unfocused and focus-loss pause suppression did not apply. " +
-                "Verify with query_blocks or focus the game window before capture_view.",
-            );
-          }
-          if (!result.anchorApplied) {
-            hints.push(
-              "No anchor was provided; b.origin() was the player position snapshot at script start. " +
-                "Pass anchor for reproducible builds.",
-            );
-          }
-          if (mergedWarnings.length > 0) {
-            hints.push(...mergedWarnings);
-          }
-          if (hints.length > 0) {
-            response.hint = hints.join(" ");
-          }
-          return textResult(response);
+
+          const sampleMeta = {
+            from: [region.sampleX1, region.sampleZ1],
+            to: [region.sampleX2, region.sampleZ2],
+            step: sample.step,
+            width: sample.width,
+            depth: sample.depth,
+            samples: sample.width * sample.depth,
+            loaded: sample.coverage?.loadedSamples ?? null,
+            unloaded: sample.coverage?.unloadedSamples ?? null,
+          };
+
+          return deliverBuildResult({
+            mod,
+            player,
+            palette,
+            result,
+            worldMeta: { terrain: sampleMeta },
+            sampleWarnings,
+            dryRun: Boolean(args.dryRun),
+            preview: args.preview
+              ? {
+                  size: args.previewSize,
+                  view: args.previewView,
+                  context: args.previewContext ?? true,
+                  contextRadius: args.previewContextRadius,
+                }
+              : undefined,
+            jobTimeoutSeconds: args.jobTimeoutSeconds ?? 180,
+            extraHints,
+            extraResponse: {
+              terrain: terrainStats,
+              ...(terrainStatsError ? { terrainStatsError } : {}),
+            },
+          });
         } catch (error) {
           return errorResult((error as Error).message);
         }
@@ -1080,7 +1689,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       description:
         "Read the topmost solid block Y for every column in an inclusive X/Z rectangle. " +
         "In singleplayer the integrated server is read (authoritative). ys is the top block Y " +
-        "(place ground-level structures at ys + 1); unloaded columns are null. Areas above 16,384 columns are rejected.",
+        "(place ground-level structures at ys + 1); unloaded columns are null. Areas above 16,384 columns are rejected. " +
+        "For ground below vegetation/fluids, terrain statistics or flat-site search, use inspect_terrain instead.",
       inputSchema: {
         from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
         to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
@@ -1116,6 +1726,214 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           return textResult(response);
         } catch (error) {
           return errorResult((error as Error).message);
+        }
+      },
+    }),
+
+    defineTool({
+      name: "inspect_terrain",
+      title: "Inspect terrain",
+      description:
+        "Analyze terrain in an inclusive X/Z region and optionally find flat build sites. " +
+        "Ground is the top solid block below vegetation, snow layers and fluids (a heuristic; roofs/platforms count as ground). " +
+        "Returns height statistics, slope/flatness, surface-material and biome histograms, water depth and vegetation clearance. " +
+        "Pass site:{width,depth,tolerance,...} to rank non-overlapping flat sites with cut/fill estimates and a suggested ground Y. " +
+        "Large regions are sampled at an automatic step; coarse results are marked. " +
+        "Use this before terraform or run_build_script with worldSample.terrain. Only loaded chunks are read.",
+      inputSchema: {
+        from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
+        to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+        maxSamples: z
+          .number()
+          .int()
+          .min(64)
+          .max(65_536)
+          .optional()
+          .describe(
+            "Approximate maximum sampled columns; larger areas are sampled at an automatic step (default 16384, or 65536 when site search is requested)",
+          ),
+        includeBiome: z.boolean().optional().describe("Include biome histogram (default true)"),
+        includeSurfaceColors: z
+          .boolean()
+          .optional()
+          .describe("Attach palette hex/category to surface materials (default false)"),
+        site: z
+          .object({
+            width: z.number().int().min(1).max(256).optional().describe("Site width in blocks (default 16)"),
+            depth: z.number().int().min(1).max(256).optional().describe("Site depth in blocks (default 16)"),
+            tolerance: z
+              .number()
+              .int()
+              .min(0)
+              .max(64)
+              .optional()
+              .describe("Maximum ground-height range inside a site (default 2)"),
+            maxWater: z.number().min(0).max(1).optional().describe("Maximum water-column fraction (default 0)"),
+            maxWaterDepth: z
+              .number()
+              .min(0)
+              .max(256)
+              .optional()
+              .describe("Maximum water depth in a site (default 0)"),
+            maxVegetation: z
+              .number()
+              .min(0)
+              .max(1)
+              .optional()
+              .describe("Maximum tall-vegetation fraction (default 0.25)"),
+            vegetationThreshold: z
+              .number()
+              .int()
+              .min(0)
+              .max(64)
+              .optional()
+              .describe("Clearance above this counts as tall vegetation (default 2)"),
+            near: z
+              .tuple([z.number().int(), z.number().int()])
+              .optional()
+              .describe("Rank sites by distance to this [x,z]; defaults to the player"),
+            limit: z.number().int().min(1).max(16).optional().describe("Maximum sites (default 4)"),
+            target: z
+              .enum(["mean", "median", "min", "max"])
+              .optional()
+              .describe("How the suggested ground Y is derived (default median)"),
+          })
+          .optional()
+          .describe("Search for flat build sites inside the inspected region"),
+      },
+      async handler(args) {
+        try {
+          const notReady = await ensureUsable(mod);
+          if (notReady) {
+            return errorResult(notReady);
+          }
+          const player = await mod.getPlayerState();
+          const worldError = requireInWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          const site = args.site;
+          const maxSamples = args.maxSamples ?? (site ? 65_536 : 16_384);
+          const query = await mod.worldQuery(
+            {
+              kind: "terrain",
+              from: args.from,
+              to: args.to,
+              maxSamples,
+              includeBiome: args.includeBiome ?? true,
+            },
+            60_000,
+          );
+          if (query.kind !== "terrain") {
+            return errorResult("The mod returned an unexpected query result.");
+          }
+          const result = query as TerrainQueryResult;
+          const sample = terrainSampleFromResult(result);
+
+          let surfaceColors: Map<string, { hex?: string; category?: string }> | undefined;
+          let paletteWarning: string | null = null;
+          if (args.includeSurfaceColors) {
+            try {
+              const palette = await mod.getPalette();
+              surfaceColors = new Map(
+                palette.blocks.map((entry) => [entry.id, { hex: entry.hex, category: entry.category }]),
+              );
+            } catch (error) {
+              paletteWarning = `Surface colors are unavailable: ${(error as Error).message}`;
+            }
+          }
+
+          const analysis = analyzeTerrain(sample, {
+            flatTolerance: 1,
+            vegetationThreshold: site?.vegetationThreshold ?? 2,
+            surfaceColors,
+          });
+          let sites: FlatSite[] | null = null;
+          if (site) {
+            const playerX = typeof player.x === "number" ? Math.round(player.x) : null;
+            const playerZ = typeof player.z === "number" ? Math.round(player.z) : null;
+            const playerInside = playerX !== null && playerZ !== null
+              && playerX >= sample.from[0] && playerX <= sample.to[0]
+              && playerZ >= sample.from[1] && playerZ <= sample.to[1];
+            const near = site.near
+              ?? (playerInside && playerX !== null && playerZ !== null
+                ? [playerX, playerZ] as [number, number]
+                : [
+                    Math.floor((sample.from[0] + sample.to[0]) / 2),
+                    Math.floor((sample.from[1] + sample.to[1]) / 2),
+                  ] as [number, number]);
+            sites = findFlatSites(sample, {
+              width: site.width ?? 16,
+              depth: site.depth ?? 16,
+              tolerance: site.tolerance ?? 2,
+              maxWater: site.maxWater ?? 0,
+              maxWaterDepth: site.maxWaterDepth ?? 0,
+              maxVegetation: site.maxVegetation ?? 0.25,
+              vegetationThreshold: site.vegetationThreshold ?? 2,
+              near,
+              limit: site.limit ?? 4,
+              target: site.target ?? "median",
+            });
+          }
+
+          const warnings = analysis.warnings.map((warning) => warning.message);
+          if (paletteWarning) {
+            warnings.push(paletteWarning);
+          }
+          if (result.source === "client") {
+            warnings.push(
+              "Multiplayer: terrain was read from the client world; unloaded or stale chunks may be missing.",
+            );
+          }
+          if (result.jobActive) {
+            warnings.push("A build job is running; the terrain snapshot may include a partial build.");
+          }
+          const hints: string[] = [];
+          if (sample.step > 1) {
+            hints.push("Increase maxSamples or narrow the region for an exact column-level report.");
+          }
+          if (site && sites && sites.length === 0) {
+            hints.push(
+              "No site matched. Increase tolerance, shrink width/depth, or allow some water/vegetation.",
+            );
+          }
+          if (site && sites && sites.length > 0) {
+            const first = sites[0];
+            hints.push(
+              `Run terraform with operation:"flatten", from:${JSON.stringify(first.from)}, ` +
+                `to:${JSON.stringify(first.to)}, y:${first.suggestedGroundY}, dryRun:true to preview the cut/fill.`,
+            );
+          }
+
+          return textResult({
+            kind: "terrainReport",
+            dimension: result.dimension,
+            source: result.source,
+            authoritative: result.authoritative,
+            jobActive: result.jobActive,
+            region: {
+              from: sample.from,
+              to: sample.to,
+              step: sample.step,
+              width: sample.width,
+              depth: sample.depth,
+              samples: result.samples,
+              sampledTo: result.sampledTo,
+              requestedColumns: result.requestedColumns,
+            },
+            coverage: analysis.coverage,
+            height: analysis.height,
+            slope: analysis.slope,
+            water: analysis.water,
+            vegetation: analysis.vegetation,
+            surfaces: analysis.surfaces,
+            biomes: analysis.biomes,
+            sites,
+            warnings,
+            ...(hints.length > 0 ? { hint: hints.join(" ") } : {}),
+          });
+        } catch (error) {
+          return errorResult(`inspect_terrain failed: ${(error as Error).message}`);
         }
       },
     }),

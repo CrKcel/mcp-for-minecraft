@@ -198,6 +198,7 @@ public final class MessageRouter {
             supports.addProperty("dataOps", true);
             supports.addProperty("entityOps", "direct".equals(strategy));
             supports.addProperty("multiView", true);
+            supports.addProperty("terrainQuery", true);
             result.add("supports", supports);
             result.addProperty("minY", mc.level.getMinY());
             result.addProperty("maxY", mc.level.getMaxY());

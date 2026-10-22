@@ -69,9 +69,34 @@ export interface CompactBlockSample {
   cells: Array<[number, number, number, number]>;
 }
 
+export interface TerrainSample {
+  from: [number, number];
+  to: [number, number];
+  step: number;
+  width: number;
+  depth: number;
+  sampledTo?: [number, number];
+  groundY: Array<number | null>;
+  topY: Array<number | null>;
+  waterDepth: Array<number | null>;
+  surface: Array<number | null>;
+  blockTable: string[];
+  biomeIdx?: Array<number | null>;
+  biomeTable?: string[];
+  worldMinY?: number;
+  worldMaxY?: number;
+  coverage?: {
+    loadedSamples: number;
+    unloadedSamples: number;
+    emptyColumns: number;
+    noGroundColumns: number;
+  };
+}
+
 export interface WorldSample {
   heightmap?: HeightmapSample;
   blocks?: CompactBlockSample;
+  terrain?: TerrainSample;
 }
 
 export interface Palette {
@@ -127,6 +152,7 @@ export interface PlayerState {
     dataOps?: boolean;
     entityOps?: boolean;
     multiView?: boolean;
+    terrainQuery?: boolean;
   };
 }
 
@@ -377,6 +403,21 @@ export interface EntityQueryResult extends WorldQueryBase {
   counts: Array<{ type: string; count: number }>;
 }
 
+export interface TerrainQueryResult extends WorldQueryBase, TerrainSample {
+  kind: "terrain";
+  sampledTo: [number, number];
+  requestedColumns: number;
+  samples: number;
+  maxSamples: number;
+  maxScanDepth: number;
+  includeBiome: boolean;
+  loadedSamples: number;
+  unloadedSamples: number;
+  emptyColumns: number;
+  noGroundColumns: number;
+  scanned: number;
+}
+
 export interface HeightmapQueryResult extends WorldQueryBase {
   kind: "heightmap";
   heightmap: string;
@@ -390,4 +431,8 @@ export interface HeightmapQueryResult extends WorldQueryBase {
   blocks?: Array<string | null>;
 }
 
-export type WorldQueryResult = BlockQueryResult | HeightmapQueryResult | EntityQueryResult;
+export type WorldQueryResult =
+  | BlockQueryResult
+  | HeightmapQueryResult
+  | EntityQueryResult
+  | TerrainQueryResult;

@@ -64,12 +64,19 @@ public final class WorldQueryService {
     public void handle(WebSocket connection, JsonObject message) {
         String requestId = message.has("requestId") ? message.get("requestId").getAsString() : null;
         String kind = message.has("kind") ? message.get("kind").getAsString() : "";
-        if (!"blocks".equals(kind) && !"heightmap".equals(kind) && !"entities".equals(kind)) {
+        if (!"blocks".equals(kind) && !"heightmap".equals(kind)
+                && !"entities".equals(kind) && !"terrain".equals(kind)) {
             ws.send(connection, McpWebSocketServer.error(
-                    requestId, "invalid_kind", "kind must be 'blocks', 'heightmap' or 'entities'"));
+                    requestId, "invalid_kind", "kind must be 'blocks', 'heightmap', 'entities' or 'terrain'"));
             return;
         }
-        mc.execute(() -> handleOnClient(connection, requestId, kind, message));
+        mc.execute(() -> {
+            if ("terrain".equals(kind)) {
+                handleTerrainOnClient(connection, requestId, message);
+            } else {
+                handleOnClient(connection, requestId, kind, message);
+            }
+        });
     }
 
     private void handleOnClient(WebSocket connection, String requestId, String kind, JsonObject message) {
@@ -91,24 +98,64 @@ public final class WorldQueryService {
                     executor.currentDone(),
                     executor.currentTotal());
 
-            IntegratedServer integrated = mc.getSingleplayerServer();
-            ServerLevel serverLevel = integrated == null ? null : integrated.getLevel(clientLevel.dimension());
-            if (serverLevel != null) {
-                integrated.execute(() -> {
-                    try {
-                        ws.send(connection, runQuery(serverLevel, context, "server"));
-                    } catch (RuntimeException e) {
-                        ws.send(connection, McpWebSocketServer.error(
-                                requestId, "query_failed", "server query failed: " + e.getMessage()));
-                    }
-                });
-            } else {
-                ws.send(connection, runQuery(clientLevel, context, "client"));
-            }
+            runOnPreferredLevel(connection, requestId, clientLevel,
+                    (level, source) -> runQuery(level, context, source));
         } catch (QueryException e) {
             ws.send(connection, McpWebSocketServer.error(requestId, e.code, e.getMessage()));
         } catch (RuntimeException e) {
             ws.send(connection, McpWebSocketServer.error(requestId, "query_failed", e.getMessage()));
+        }
+    }
+
+    private void handleTerrainOnClient(WebSocket connection, String requestId, JsonObject message) {
+        Level clientLevel = mc.level;
+        if (clientLevel == null) {
+            ws.send(connection, McpWebSocketServer.error(requestId, "no_world", "no world is loaded"));
+            return;
+        }
+        try {
+            TerrainSampler.Request request = parseTerrainRequest(message);
+            RequestMeta meta = new RequestMeta(
+                    requestId,
+                    mc.isPaused(),
+                    mc.isWindowActive(),
+                    isServerPaused(),
+                    executor.isBusy(),
+                    executor.currentJobId(),
+                    executor.currentDone(),
+                    executor.currentTotal());
+            runOnPreferredLevel(connection, requestId, clientLevel,
+                    (level, source) -> queryTerrain(level, meta, request, source));
+        } catch (QueryException e) {
+            ws.send(connection, McpWebSocketServer.error(requestId, e.code, e.getMessage()));
+        } catch (RuntimeException e) {
+            ws.send(connection, McpWebSocketServer.error(requestId, "query_failed", e.getMessage()));
+        }
+    }
+
+    @FunctionalInterface
+    private interface LevelQuery {
+        JsonObject run(Level level, String source);
+    }
+
+    private void runOnPreferredLevel(
+            WebSocket connection,
+            String requestId,
+            Level clientLevel,
+            LevelQuery query) {
+        IntegratedServer integrated = mc.getSingleplayerServer();
+        ServerLevel serverLevel = integrated == null ? null : integrated.getLevel(clientLevel.dimension());
+        if (serverLevel != null) {
+            integrated.execute(() -> {
+                try {
+                    ws.send(connection, query.run(serverLevel, "server"));
+                } catch (RuntimeException e) {
+                    ws.send(connection, McpWebSocketServer.error(
+                            requestId, "query_failed", "server query failed: " + e.getMessage()));
+                }
+            });
+        } else {
+            ws.send(connection, query.run(clientLevel, "client"));
         }
     }
 
@@ -227,7 +274,7 @@ public final class WorldQueryService {
                     .thenComparingInt(o -> o.get("z").getAsInt()));
         }
 
-        JsonObject result = baseResult(level, context, source, loadedChunks.size(), unloadedChunks);
+        JsonObject result = baseResult(level, context.meta(), source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "blocks");
         result.add("from", intArray(spec.x1, spec.y1, spec.z1));
         result.add("to", intArray(spec.x2, spec.y2, spec.z2));
@@ -358,7 +405,7 @@ public final class WorldQueryService {
             entities.add(hit);
         }
 
-        JsonObject result = baseResult(level, context, source, loadedChunks.size(), unloadedChunks);
+        JsonObject result = baseResult(level, context.meta(), source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "entities");
         result.add("from", intArray(spec.x1, spec.y1, spec.z1));
         result.add("to", intArray(spec.x2, spec.y2, spec.z2));
@@ -435,7 +482,7 @@ public final class WorldQueryService {
             }
         }
 
-        JsonObject result = baseResult(level, context, source, loadedChunks.size(), unloadedChunks);
+        JsonObject result = baseResult(level, context.meta(), source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "heightmap");
         result.addProperty("heightmap", spec.heightmap.getSerializedName());
         result.add("from", intArray(spec.x1, spec.z1));
@@ -460,31 +507,72 @@ public final class WorldQueryService {
         return result;
     }
 
+    private JsonObject queryTerrain(
+            Level level,
+            RequestMeta meta,
+            TerrainSampler.Request request,
+            String source) {
+        TerrainSampler.Result scan = TerrainSampler.sample(level, request);
+        JsonObject result = baseResult(level, meta, source, scan.loadedChunks().size(), scan.unloadedChunks());
+        result.addProperty("kind", "terrain");
+        result.add("from", intArray(request.x1(), request.z1()));
+        result.add("to", intArray(request.x2(), request.z2()));
+        result.addProperty("step", scan.step());
+        result.addProperty("width", scan.width());
+        result.addProperty("depth", scan.depth());
+        result.add("sampledTo", intArray(scan.sampledToX(), scan.sampledToZ()));
+        result.addProperty("requestedColumns",
+                (long) (request.x2() - request.x1() + 1) * (request.z2() - request.z1() + 1));
+        result.addProperty("samples", (long) scan.width() * scan.depth());
+        result.addProperty("maxSamples", request.maxSamples());
+        result.addProperty("maxScanDepth", request.maxScanDepth());
+        result.addProperty("includeBiome", request.includeBiome());
+        result.addProperty("loadedSamples", scan.loadedSamples());
+        result.addProperty("unloadedSamples", scan.unloadedSamples());
+        result.addProperty("emptyColumns", scan.emptyColumns());
+        result.addProperty("noGroundColumns", scan.noGroundColumns());
+        result.addProperty("scanned", scan.scannedBlocks());
+        result.add("groundY", nullableIntArray(scan.groundY(), TerrainSampler.NO_VALUE));
+        result.add("topY", nullableIntArray(scan.topY(), TerrainSampler.NO_VALUE));
+        result.add("waterDepth", nullableIntArray(scan.waterDepth(), TerrainSampler.NO_VALUE));
+        result.add("surface", nullableIntArray(scan.surfaceIndex(), -1));
+        result.add("blockTable", stringArray(scan.blockTable()));
+        if (request.includeBiome()) {
+            result.add("biomeIdx", nullableIntArray(scan.biomeIndex(), -1));
+            result.add("biomeTable", stringArray(scan.biomeTable()));
+        }
+        String warning = buildWarning(scan.loadedChunks().size(), scan.unloadedChunks().size(), meta.jobActive());
+        if (warning != null) {
+            result.addProperty("warning", warning);
+        }
+        return result;
+    }
+
     private JsonObject baseResult(
             Level level,
-            QueryContext context,
+            RequestMeta context,
             String source,
             int loadedChunks,
             Set<Long> unloadedChunks) {
         JsonObject result = new JsonObject();
         result.addProperty("type", "worldQueryResult");
-        if (context.requestId != null) {
-            result.addProperty("requestId", context.requestId);
+        if (context.requestId() != null) {
+            result.addProperty("requestId", context.requestId());
         }
         result.addProperty("dimension", level.dimension().identifier().toString());
         result.addProperty("source", source);
         result.addProperty("authoritative", "server".equals(source));
-        result.addProperty("paused", context.paused);
-        result.addProperty("windowActive", context.windowActive);
-        result.addProperty("serverPaused", context.serverPaused);
-        result.addProperty("jobActive", context.jobActive);
-        if (context.jobId == null) {
+        result.addProperty("paused", context.paused());
+        result.addProperty("windowActive", context.windowActive());
+        result.addProperty("serverPaused", context.serverPaused());
+        result.addProperty("jobActive", context.jobActive());
+        if (context.jobId() == null) {
             result.add("jobId", JsonNull.INSTANCE);
         } else {
-            result.addProperty("jobId", context.jobId);
+            result.addProperty("jobId", context.jobId());
         }
-        result.addProperty("jobDone", context.jobDone);
-        result.addProperty("jobTotal", context.jobTotal);
+        result.addProperty("jobDone", context.jobDone());
+        result.addProperty("jobTotal", context.jobTotal());
         result.addProperty("minY", level.getMinY());
         result.addProperty("maxY", level.getMaxY());
         result.addProperty("loadedChunks", loadedChunks);
@@ -530,6 +618,24 @@ public final class WorldQueryService {
         return array;
     }
 
+    private static JsonArray nullableIntArray(int[] values, int sentinel) {
+        JsonArray array = new JsonArray();
+        for (int value : values) {
+            if (value == sentinel) {
+                array.add(JsonNull.INSTANCE);
+            } else {
+                array.add(value);
+            }
+        }
+        return array;
+    }
+
+    private static JsonArray stringArray(List<String> values) {
+        JsonArray array = new JsonArray();
+        values.forEach(array::add);
+        return array;
+    }
+
     private static boolean matches(
             BlockState state,
             List<BlockMatcher> filters,
@@ -561,6 +667,42 @@ public final class WorldQueryService {
             }
         }
         return null;
+    }
+
+    private static TerrainSampler.Request parseTerrainRequest(JsonObject message) {
+        int[] from = readInts(message, "from", 2);
+        int[] to = readInts(message, "to", 2);
+        validateXZ(from[0]);
+        validateXZ(from[1]);
+        validateXZ(to[0]);
+        validateXZ(to[1]);
+        int x1 = Math.min(from[0], to[0]);
+        int x2 = Math.max(from[0], to[0]);
+        int z1 = Math.min(from[1], to[1]);
+        int z2 = Math.max(from[1], to[1]);
+        long area = (long) (x2 - x1 + 1) * (z2 - z1 + 1);
+        if (area > TerrainSampler.MAX_AREA) {
+            throw new QueryException("area_too_large",
+                    "terrain area is " + area + " columns; maximum is " + TerrainSampler.MAX_AREA);
+        }
+        int maxSamples = message.has("maxSamples")
+                ? Math.clamp(message.get("maxSamples").getAsInt(), 64, TerrainSampler.MAX_SAMPLES)
+                : TerrainSampler.DEFAULT_SAMPLES;
+        int step = message.has("step")
+                ? Math.clamp(message.get("step").getAsInt(), 1, TerrainSampler.MAX_STEP)
+                : 0;
+        boolean includeBiome = !message.has("includeBiome") || message.get("includeBiome").getAsBoolean();
+        int maxScanDepth = message.has("maxScanDepth")
+                ? Math.clamp(message.get("maxScanDepth").getAsInt(), 16, 256)
+                : TerrainSampler.DEFAULT_SCAN_DEPTH;
+        TerrainSampler.Request request = new TerrainSampler.Request(
+                x1, z1, x2, z2, step, maxSamples, includeBiome, maxScanDepth);
+        try {
+            TerrainSampler.plan(request);
+        } catch (IllegalArgumentException e) {
+            throw new QueryException("too_many_samples", e.getMessage());
+        }
+        return request;
     }
 
     private static QuerySpec parseSpec(JsonObject message, String kind, Level level) {
@@ -818,6 +960,17 @@ public final class WorldQueryService {
             boolean compact) {
     }
 
+    private record RequestMeta(
+            String requestId,
+            boolean paused,
+            boolean windowActive,
+            boolean serverPaused,
+            boolean jobActive,
+            String jobId,
+            int jobDone,
+            int jobTotal) {
+    }
+
     private record QueryContext(
             QuerySpec spec,
             String requestId,
@@ -828,6 +981,10 @@ public final class WorldQueryService {
             String jobId,
             int jobDone,
             int jobTotal) {
+        RequestMeta meta() {
+            return new RequestMeta(
+                    requestId, paused, windowActive, serverPaused, jobActive, jobId, jobDone, jobTotal);
+        }
     }
 
     private static final class QueryException extends RuntimeException {
