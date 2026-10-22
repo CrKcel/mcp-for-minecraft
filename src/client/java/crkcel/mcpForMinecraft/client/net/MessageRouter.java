@@ -454,8 +454,10 @@ public final class MessageRouter {
             addWarnings(queued, safety.warnings());
             queued.add("safety", safety.toJson());
             server.send(connection, queued);
+            String dimension = mc.level == null ? "unknown" : mc.level.dimension().identifier().toString();
             executor.submit(new BuildJob(
                     jobId,
+                    dimension,
                     ops,
                     dataOps,
                     entityOps,

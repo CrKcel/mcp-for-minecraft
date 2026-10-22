@@ -8,6 +8,7 @@ import java.util.UUID;
 
 public record BuildJob(
         String id,
+        String dimension,
         List<ResolvedOp> ops,
         List<ResolvedDataOp> dataOps,
         List<ResolvedEntityOp> entityOps,
@@ -28,13 +29,14 @@ public record BuildJob(
 
     public BuildJob(
             String id,
+            String dimension,
             List<ResolvedOp> ops,
             boolean undo,
             @Nullable BlockPos origin,
             @Nullable JobBounds bounds,
             @Nullable JobSafety safety,
             long createdAt) {
-        this(id, ops, List.of(), List.of(), List.of(), List.of(), undo, origin, bounds, safety, createdAt);
+        this(id, dimension, ops, List.of(), List.of(), List.of(), List.of(), undo, origin, bounds, safety, createdAt);
     }
 
     public int totalUnits() {

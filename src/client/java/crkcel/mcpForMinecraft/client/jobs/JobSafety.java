@@ -70,12 +70,10 @@ public record JobSafety(
         }
 
         int nearbyEntities = 0;
-        AABB area = playerBox.inflate(12.0);
-        if (area.intersects(jobBox)) {
-            for (Entity entity : mc.level.getEntities(mc.player, area, e -> e != mc.player && e.isAlive())) {
-                if (entity.getBoundingBox().intersects(jobBox)) {
-                    nearbyEntities++;
-                }
+        for (Entity entity : mc.level.getEntities(
+                mc.player, jobBox.inflate(1.0), e -> e != mc.player && e.isAlive())) {
+            if (entity.getBoundingBox().intersects(jobBox)) {
+                nearbyEntities++;
             }
         }
 

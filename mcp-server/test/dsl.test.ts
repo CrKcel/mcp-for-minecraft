@@ -21,6 +21,7 @@ const allBlocks = [
   "minecraft:oak_fence_gate",
   "minecraft:oak_log",
   "minecraft:oak_door",
+  "minecraft:oak_sign",
   "minecraft:iron_bars",
   "minecraft:glass",
   "minecraft:glass_pane",
@@ -76,6 +77,10 @@ const schemas: Record<string, Record<string, string[]>> = {
     hinge: ["left", "right"],
     open: bool,
     powered: bool,
+  },
+  "minecraft:oak_sign": {
+    rotation: Array.from({ length: 16 }, (_, index) => String(index)),
+    waterlogged: bool,
   },
   "minecraft:iron_bars": {
     north: bool,
@@ -186,6 +191,29 @@ test("group mirror flips block states", () => {
     });
   `);
   assert.equal(find(result, -2, 0, 0), "minecraft:oak_stairs[facing=west,shape=outer_right]");
+});
+
+test("group rotates and mirrors standing sign rotation", () => {
+  const rotated = run(`
+    b.group({ rotate: 90 }, () => {
+      b.sign([0, 0, 0], ['A'], { kind: 'standing' });
+    });
+  `);
+  assert.equal(find(rotated, 0, 0, 0), "minecraft:oak_sign[rotation=4,waterlogged=false]");
+
+  const mirroredZ = run(`
+    b.group({ mirror: 'z' }, () => {
+      b.sign([0, 0, 0], ['A'], { kind: 'standing' });
+    });
+  `);
+  assert.equal(find(mirroredZ, 0, 0, 0), "minecraft:oak_sign[rotation=8,waterlogged=false]");
+
+  const mirroredX = run(`
+    b.group({ mirror: 'x' }, () => {
+      b.sign([0, 0, 0], ['A'], { kind: 'standing' });
+    });
+  `);
+  assert.equal(find(mirroredX, 0, 0, 0), "minecraft:oak_sign[rotation=0,waterlogged=false]");
 });
 
 test("nested groups compose transforms", () => {
@@ -370,6 +398,20 @@ test("hip and pyramid produce different silhouettes on a rectangular base", () =
   const top = (result: ReturnType<typeof run>) => result.ops.filter((op) => op.y === 2);
   assert.equal(top(hip).length, 5);
   assert.equal(top(pyramid).length, 1);
+});
+
+test("shell hip roof closes every layer corner", () => {
+  const result = run(`
+    b.roof({ base:[0,0,0], size:[7,7], height:3, type:'hip',
+             material:'stone_bricks', shell:true });
+  `);
+  for (const [x, y, z] of [
+    [0, 0, 0], [6, 0, 0], [0, 0, 6], [6, 0, 6],
+    [1, 1, 1], [5, 1, 1], [1, 1, 5], [5, 1, 5],
+    [2, 2, 2], [4, 2, 2], [2, 2, 4], [4, 2, 4],
+  ]) {
+    assert.ok(find(result, x, y, z), `missing roof corner at ${x},${y},${z}`);
+  }
 });
 
 test("gableEnds fills the end panels with a separate material", () => {

@@ -1,6 +1,7 @@
 package crkcel.mcpForMinecraft.client.jobs.placement;
 
 import crkcel.mcpForMinecraft.client.jobs.BeSnapshot;
+import crkcel.mcpForMinecraft.client.jobs.BlockSnapshot;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedDataOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedEntityOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
@@ -64,9 +65,10 @@ public interface PlacementStrategy {
             Map<String, Integer> reasons,
             List<SkipSample> samples,
             List<UUID> spawnedEntities,
-            List<BeSnapshot> previousBlockEntities) {
+            List<BeSnapshot> previousBlockEntities,
+            List<BlockSnapshot> previousBlocks) {
         public static final BatchResult OK = new BatchResult(
-                0, null, 0, Map.of(), List.of(), List.of(), List.of());
+                0, null, 0, Map.of(), List.of(), List.of(), List.of(), List.of());
 
         public BatchResult(
                 int skipped,
@@ -74,7 +76,7 @@ public interface PlacementStrategy {
                 int unverified,
                 Map<String, Integer> reasons,
                 List<SkipSample> samples) {
-            this(skipped, note, unverified, reasons, samples, List.of(), List.of());
+            this(skipped, note, unverified, reasons, samples, List.of(), List.of(), List.of());
         }
 
         public BatchResult(
@@ -84,7 +86,18 @@ public interface PlacementStrategy {
                 Map<String, Integer> reasons,
                 List<SkipSample> samples,
                 List<UUID> spawnedEntities) {
-            this(skipped, note, unverified, reasons, samples, spawnedEntities, List.of());
+            this(skipped, note, unverified, reasons, samples, spawnedEntities, List.of(), List.of());
+        }
+
+        public BatchResult(
+                int skipped,
+                String note,
+                int unverified,
+                Map<String, Integer> reasons,
+                List<SkipSample> samples,
+                List<UUID> spawnedEntities,
+                List<BeSnapshot> previousBlockEntities) {
+            this(skipped, note, unverified, reasons, samples, spawnedEntities, previousBlockEntities, List.of());
         }
     }
 }

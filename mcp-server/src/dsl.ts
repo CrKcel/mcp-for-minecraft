@@ -591,6 +591,14 @@ export const DSL_BOOTSTRAP = String.raw`
       if (mirrorAxis !== 'y') {
         if (map.shape) map.shape = swapLR(map.shape);
         if (map.hinge) map.hinge = swapLR(map.hinge);
+        if (map.rotation !== undefined) {
+          // 16-step compass rotation: mirror x negates the index, mirror z reflects around 8.
+          var mirroredRotation = parseInt(map.rotation, 10);
+          if (!isNaN(mirroredRotation)) {
+            mirroredRotation = mirrorAxis === 'x' ? -mirroredRotation : 8 - mirroredRotation;
+            map.rotation = String(((mirroredRotation % 16) + 16) % 16);
+          }
+        }
       } else {
         if (map.half) map.half = swapTB(map.half);
         if (map.type) map.type = swapTB(map.type);
@@ -612,7 +620,7 @@ export const DSL_BOOTSTRAP = String.raw`
       }
       if (map.rotation !== undefined) {
         var rotation = parseInt(map.rotation, 10);
-        if (!isNaN(rotation)) map.rotation = String(((rotation - 4 * quarter) % 16 + 16) % 16);
+        if (!isNaN(rotation)) map.rotation = String(((rotation + 4 * quarter) % 16 + 16) % 16);
       }
     }
     var keys = Object.keys(map).sort();
@@ -2270,6 +2278,13 @@ export const DSL_BOOTSTRAP = String.raw`
         for (var hz = r.z1 + 1; hz <= r.z2 - 1; hz++) {
           putInternal(new Vec(r.x1, y, hz), withProps(stair, { facing: 'east', half: half }));
           putInternal(new Vec(r.x2, y, hz), withProps(stair, { facing: 'west', half: half }));
+        }
+        if (shell && !fillLayer && r.x1 < r.x2 && r.z1 < r.z2) {
+          // Edge rows exclude corners; close them so hollow roofs have no holes.
+          putInternal(new Vec(r.x1, y, r.z1), withProps(stair, { facing: 'south', half: half }));
+          putInternal(new Vec(r.x2, y, r.z1), withProps(stair, { facing: 'south', half: half }));
+          putInternal(new Vec(r.x1, y, r.z2), withProps(stair, { facing: 'north', half: half }));
+          putInternal(new Vec(r.x2, y, r.z2), withProps(stair, { facing: 'north', half: half }));
         }
       } else if (type === 'shed') {
         if (axis === 'x') {

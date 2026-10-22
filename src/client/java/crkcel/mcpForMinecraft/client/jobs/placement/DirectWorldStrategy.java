@@ -1,6 +1,7 @@
 package crkcel.mcpForMinecraft.client.jobs.placement;
 
 import crkcel.mcpForMinecraft.client.jobs.BeSnapshot;
+import crkcel.mcpForMinecraft.client.jobs.BlockSnapshot;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedDataOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedEntityOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
@@ -78,8 +79,11 @@ public final class DirectWorldStrategy implements PlacementStrategy {
         server.execute(() -> {
             SkipStats stats = new SkipStats();
             List<BeSnapshot> beSnapshots = new ArrayList<>();
+            List<BlockSnapshot> blockSnapshots = new ArrayList<>();
             for (ResolvedOp op : copy) {
-                if (level.getBlockState(op.pos()).getBlock() instanceof EntityBlock) {
+                BlockState previous = level.getBlockState(op.pos());
+                blockSnapshots.add(new BlockSnapshot(op.pos().immutable(), previous));
+                if (previous.getBlock() instanceof EntityBlock) {
                     BlockEntity blockEntity = level.getBlockEntity(op.pos());
                     if (blockEntity != null) {
                         try {
@@ -109,6 +113,7 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                 stats.add(reason, op, detail);
             }
             List<BeSnapshot> snapshots = List.copyOf(beSnapshots);
+            List<BlockSnapshot> previousBlocks = List.copyOf(blockSnapshots);
             mc.execute(() -> done.accept(new BatchResult(
                     stats.total(),
                     null,
@@ -116,7 +121,8 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                     stats.counts(),
                     stats.samples(),
                     List.of(),
-                    snapshots)));
+                    snapshots,
+                    previousBlocks)));
         });
     }
 

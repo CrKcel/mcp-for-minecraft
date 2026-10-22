@@ -268,12 +268,13 @@ b.flowerPot(o.add(5, 1, 0), 'oak_sapling');
 | `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill`；方块实体用 `/data merge block`（32 条/tick），不支持实体 |
 
 - 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时任务会以 `no_strategy` 失败，不会回退到客户端模拟放置。
+- 建造/撤销任务会绑定提交时的维度；任务开始或执行中切换维度会以 `dimension_changed` 中止，剩余方块不会写入新维度。
 - 建造条件不再与创造模式绑定：单人和有 OP 的服务器均可在任意游戏模式下执行。
 - 含实体的脚本（物品展示框/盔甲架/画）在 command 策略下会被拒绝；请在单人世界执行，或改用 `run_command /summon`。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，反馈只返回给 MCP，不进入玩家聊天（显式向玩家发送聊天的指令，如 `/tellraw @s`，仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（反馈可能混入其他系统消息，且该窗口内其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
 - 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景。`view:"inside"` 把相机放到 bbox 角落内侧的眼平位置并看向房间中心（`corner`、`eyeHeight`、`inset` 可调）；`views` 可一次拍摄最多 6 个角度，并用 `maxTotalPixels` 限制总像素。相机在固体中时会自动尝试更大的 inset/下一个角落，仍失败则返回 `cameraWarnings`。
-- 装饰任务的撤销顺序是先删除本次生成的实体、再恢复方块、最后回填方块实体 NBT；direct 模式精确，command 模式的 NBT 回填为 best effort。撤销基于修改前的客户端世界状态，最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。
+- 装饰任务的撤销顺序是先删除本次生成的实体、再恢复方块、最后回填方块实体 NBT；direct 模式在服务端写入前快照方块状态与 NBT，command 模式基于客户端快照，NBT 回填为 best effort。撤销最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。partial undo 会保留记录以便重试。
 - MCP 连接断开后会自动重连（1s→30s 指数退避，仅重连不重放请求）；`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开保留撤销/任务历史，离开世界才清空。
 - 调色板在进入世界后构建（tag 需要世界数据），结果缓存到 `config/mcp-for-minecraft/palette.json`。
 
