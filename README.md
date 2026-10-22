@@ -1,5 +1,7 @@
 # mcp-for-minecraft
- 
+
+[![Build](https://github.com/CrKcel/mcp-for-minecraft/actions/workflows/build.yml/badge.svg)](https://github.com/CrKcel/mcp-for-minecraft/actions/workflows/build.yml)
+
 Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 中生成建筑。
 
 - **代码驱动**：MCP server 在 `node:vm` 沙箱里执行脚本，DSL 把 `box/walls/sphere/line` 等展开成方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。
@@ -25,6 +27,15 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 cd mcp-server
 npm install
 npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-viewer.iife.js（HTML 预览，MIT）
+```
+
+## CI / CD
+
+GitHub Actions 会在 push 与 PR 时运行 `./gradlew build`，并把 jar 作为构建产物上传。推送 `v*` 标签时，会以标签名作为模组版本重新构建，并自动创建附带模组 jar 的 GitHub Release：
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 ## 使用
