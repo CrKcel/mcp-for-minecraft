@@ -1,5 +1,7 @@
 package crkcel.mcpForMinecraft.client.jobs.placement;
 
+import crkcel.mcpForMinecraft.client.jobs.ResolvedDataOp;
+import crkcel.mcpForMinecraft.client.jobs.ResolvedEntityOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
 import crkcel.mcpForMinecraft.client.jobs.SkipReason;
 import crkcel.mcpForMinecraft.client.util.Blocks;
@@ -38,6 +40,41 @@ public final class CommandFillStrategy implements PlacementStrategy {
     @Override
     public int opsPerTick() {
         return 256;
+    }
+
+    @Override
+    public int decorPerTick() {
+        return 32;
+    }
+
+    @Override
+    public void applyEntities(List<ResolvedEntityOp> batch, Consumer<BatchResult> done) {
+        done.accept(new BatchResult(
+                batch.size(),
+                "entity decorations require singleplayer (direct strategy)",
+                0,
+                Map.of(SkipReason.ENTITY_UNSUPPORTED_COMMAND, batch.size()),
+                List.of()));
+    }
+
+    @Override
+    public void applyData(List<ResolvedDataOp> batch, Consumer<BatchResult> done) {
+        ClientPacketListener connection = mc.getConnection();
+        if (connection == null) {
+            done.accept(new BatchResult(
+                    batch.size(),
+                    "not connected",
+                    0,
+                    Map.of(SkipReason.NOT_IN_WORLD, batch.size()),
+                    List.of()));
+            return;
+        }
+        for (ResolvedDataOp op : batch) {
+            connection.sendCommand(
+                    "data merge block " + op.pos().getX() + " " + op.pos().getY() + " "
+                            + op.pos().getZ() + " " + op.nbt());
+        }
+        done.accept(new BatchResult(0, null, batch.size(), Map.of(), List.of()));
     }
 
     @Override

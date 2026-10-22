@@ -3,6 +3,7 @@ package crkcel.mcpForMinecraft.client.jobs;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 
@@ -14,13 +15,22 @@ public record JobSafety(
         int opsInPlayerBox,
         int airOpsInPlayerBox,
         int nearbyEntities,
+        int entityCount,
         List<String> warnings) {
 
     public static JobSafety empty() {
-        return new JobSafety(false, 0, 0, 0, List.of());
+        return new JobSafety(false, 0, 0, 0, 0, List.of());
     }
 
     public static JobSafety inspect(Minecraft mc, List<ResolvedOp> ops, JobBounds bounds) {
+        return inspect(mc, ops, List.of(), bounds);
+    }
+
+    public static JobSafety inspect(
+            Minecraft mc,
+            List<ResolvedOp> ops,
+            List<ResolvedEntityOp> entityOps,
+            JobBounds bounds) {
         if (mc.player == null || mc.level == null || bounds == null) {
             return empty();
         }
@@ -49,6 +59,16 @@ public record JobSafety(
             }
         }
 
+        int entitiesInPlayerBox = 0;
+        for (ResolvedEntityOp op : entityOps) {
+            BlockPos pos = op.pos();
+            if (pos.getX() + 1.0 > playerBox.minX && pos.getX() < playerBox.maxX
+                    && pos.getY() + 1.0 > playerBox.minY && pos.getY() < playerBox.maxY
+                    && pos.getZ() + 1.0 > playerBox.minZ && pos.getZ() < playerBox.maxZ) {
+                entitiesInPlayerBox++;
+            }
+        }
+
         int nearbyEntities = 0;
         AABB area = playerBox.inflate(12.0);
         if (area.intersects(jobBox)) {
@@ -69,7 +89,19 @@ public record JobSafety(
         if (nearbyEntities > 0) {
             warnings.add(nearbyEntities + " nearby entities are inside the build region.");
         }
-        return new JobSafety(playerOverlap, opsInPlayerBox, airOpsInPlayerBox, nearbyEntities, List.copyOf(warnings));
+        if (entitiesInPlayerBox > 0) {
+            warnings.add(entitiesInPlayerBox + " decoration entities would spawn inside the player's position.");
+        }
+        if (entityOps.size() > 64) {
+            warnings.add(entityOps.size() + " decoration entities will be spawned; this may cause a short stall.");
+        }
+        return new JobSafety(
+                playerOverlap,
+                opsInPlayerBox,
+                airOpsInPlayerBox,
+                nearbyEntities,
+                entityOps.size(),
+                List.copyOf(warnings));
     }
 
     public JsonObject toJson() {
@@ -78,6 +110,7 @@ public record JobSafety(
         json.addProperty("opsInPlayerBox", opsInPlayerBox);
         json.addProperty("airOpsInPlayerBox", airOpsInPlayerBox);
         json.addProperty("nearbyEntities", nearbyEntities);
+        json.addProperty("entityCount", entityCount);
         JsonArray warningArray = new JsonArray();
         warnings.forEach(warningArray::add);
         json.add("warnings", warningArray);

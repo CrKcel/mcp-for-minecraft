@@ -1,8 +1,15 @@
-import type { Op } from "./types.js";
+import type { DataOp, EntityOp, Op } from "./types.js";
 
 export interface PackedOps {
   blockTable: string[];
   ops: Array<[number, number, number, number]>;
+}
+
+export interface PackedChunk {
+  blockTable: string[];
+  ops: Array<[number, number, number, number]>;
+  dataOps?: DataOp[];
+  entityOps?: EntityOp[];
 }
 
 /** Packs positions + a per-chunk block dictionary to cut wire size. */
@@ -20,4 +27,33 @@ export function packOps(ops: Op[]): PackedOps {
     packed.push([op.x, op.y, op.z, index]);
   }
   return { blockTable, ops: packed };
+}
+
+/**
+ * Splits a job into wire frames. Decoration arrays ride on the final frame and
+ * an empty block list still produces one frame so decor-only jobs are sent.
+ */
+export function packJobChunks(
+  ops: Op[],
+  dataOps: DataOp[],
+  entityOps: EntityOp[],
+  chunkSize = 4000,
+): PackedChunk[] {
+  const chunks: PackedChunk[] = [];
+  if (ops.length === 0) {
+    chunks.push({ blockTable: [], ops: [] });
+  } else {
+    for (let offset = 0; offset < ops.length; offset += chunkSize) {
+      const packed = packOps(ops.slice(offset, offset + chunkSize));
+      chunks.push({ blockTable: packed.blockTable, ops: packed.ops });
+    }
+  }
+  const last = chunks[chunks.length - 1];
+  if (dataOps.length > 0) {
+    last.dataOps = dataOps;
+  }
+  if (entityOps.length > 0) {
+    last.entityOps = entityOps;
+  }
+  return chunks;
 }

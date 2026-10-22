@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { DSL_BOOTSTRAP } from "./dsl.js";
-import type { Bounds, Op, Palette, PlayerState, WorldSample } from "./types.js";
+import type { Bounds, DataOp, EntityOp, Op, Palette, PlayerState, WorldSample } from "./types.js";
 
 let threeSource: string | null | undefined;
 
@@ -31,10 +31,14 @@ export interface SandboxStats {
   internalOverwrites: number;
   ops: number;
   maxOps: number;
+  dataOps?: number;
+  entityOps?: number;
 }
 
 export interface SandboxResult {
   ops: Op[];
+  dataOps: DataOp[];
+  entityOps: EntityOp[];
   logs: string[];
   origin: [number, number, number];
   anchorApplied: boolean;
@@ -129,6 +133,40 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   const parsed = JSON.parse(json) as SandboxResult;
   if (!Array.isArray(parsed.ops) || !Array.isArray(parsed.logs)) {
     throw new Error("sandbox returned malformed result");
+  }
+  if (parsed.dataOps === undefined) {
+    parsed.dataOps = [];
+  }
+  if (parsed.entityOps === undefined) {
+    parsed.entityOps = [];
+  }
+  if (!Array.isArray(parsed.dataOps) || !Array.isArray(parsed.entityOps)) {
+    throw new Error("sandbox returned malformed decoration ops");
+  }
+  for (const data of parsed.dataOps) {
+    if (
+      !data ||
+      typeof data !== "object" ||
+      typeof data.x !== "number" ||
+      typeof data.y !== "number" ||
+      typeof data.z !== "number" ||
+      typeof data.nbt !== "string"
+    ) {
+      throw new Error("sandbox returned a malformed block entity op");
+    }
+  }
+  for (const entity of parsed.entityOps) {
+    if (
+      !entity ||
+      typeof entity !== "object" ||
+      typeof entity.type !== "string" ||
+      typeof entity.x !== "number" ||
+      typeof entity.y !== "number" ||
+      typeof entity.z !== "number" ||
+      typeof entity.nbt !== "string"
+    ) {
+      throw new Error("sandbox returned a malformed entity op");
+    }
   }
   if (!Array.isArray(parsed.origin) || parsed.origin.length !== 3) {
     throw new Error("sandbox returned a malformed origin");

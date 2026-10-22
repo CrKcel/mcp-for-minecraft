@@ -15,9 +15,15 @@ export const DSL_BOOTSTRAP = String.raw`
   var worldData = globalThis.__world || null;
   var MAX_LOG_ENTRIES = 200;
   var MAX_LOG_LENGTH = 4000;
+  var MAX_DATA_OPS = 2000;
+  var MAX_ENTITY_OPS = 512;
+  var MAX_SNBT_LENGTH = 8192;
   var logs = [];
   var logsTruncated = 0;
   var ops = new Map();
+  var dataOps = new Map();
+  var entityOps = [];
+  var entityKeys = Object.create(null);
   var duplicateWrites = 0;
   var internalOverwrites = 0;
 
@@ -400,6 +406,134 @@ export const DSL_BOOTSTRAP = String.raw`
     return parts.base + '[' + out.join(',') + ']';
   }
 
+  function rawSnbt(text) { return { __rawSnbt: String(text) }; }
+
+  function snbtString(value) {
+    return JSON.stringify(String(value));
+  }
+
+  function snbtKey(key) {
+    return /^[A-Za-z0-9_+.-]+$/.test(key) ? key : snbtString(key);
+  }
+
+  function snbt(value) {
+    if (value === undefined || value === null) return null;
+    if (typeof value === 'string') return snbtString(value);
+    if (typeof value === 'boolean') return value ? '1b' : '0b';
+    if (typeof value === 'number') {
+      if (!isFinite(value)) throw new Error('invalid NBT number: ' + value);
+      return Number.isInteger(value) ? String(value) : String(value) + 'd';
+    }
+    if (Array.isArray(value)) {
+      var items = [];
+      for (var i = 0; i < value.length; i++) {
+        var item = snbt(value[i]);
+        if (item !== null) items.push(item);
+      }
+      return '[' + items.join(',') + ']';
+    }
+    if (typeof value === 'object') {
+      if (value.__rawSnbt !== undefined) return String(value.__rawSnbt);
+      var parts = [];
+      var keys = Object.keys(value);
+      for (var k = 0; k < keys.length; k++) {
+        var part = snbt(value[keys[k]]);
+        if (part !== null) parts.push(snbtKey(keys[k]) + ':' + part);
+      }
+      return '{' + parts.join(',') + '}';
+    }
+    throw new Error('unsupported NBT value: ' + typeof value);
+  }
+
+  function snbtText(value, label) {
+    var text = typeof value === 'string' ? value : snbt(value);
+    if (text === null || text === '') text = '{}';
+    if (text.length > MAX_SNBT_LENGTH) {
+      throw new Error((label || 'NBT') + ' is longer than ' + MAX_SNBT_LENGTH + ' characters');
+    }
+    return text;
+  }
+
+  function normalizeItemId(value) {
+    return normalizeId(value, 'item');
+  }
+
+  function itemSnbt(item, count, components, label) {
+    var id = normalizeItemId(item);
+    var amount = count === undefined ? 1 : Math.floor(Number(count));
+    if (!isFinite(amount) || amount < 1) amount = 1;
+    var parts = ['id:' + snbtString(id), 'count:' + String(amount)];
+    if (components !== undefined && components !== null) {
+      var compText = typeof components === 'string' ? components : snbt(components);
+      if (compText && compText !== '{}') parts.push('components:' + compText);
+    }
+    return '{' + parts.join(',') + '}';
+  }
+
+  function composedId(base, suffix) {
+    var normalized = normalizeId(base, 'block');
+    var bracket = normalized.indexOf('[');
+    if (bracket >= 0) normalized = normalized.slice(0, bracket);
+    var colon = normalized.indexOf(':');
+    var ns = colon >= 0 ? normalized.slice(0, colon) : 'minecraft';
+    var name = colon >= 0 ? normalized.slice(colon + 1) : normalized;
+    return ns + ':' + name + suffix;
+  }
+
+  function dataKey(x, y, z) { return x + ',' + y + ',' + z; }
+
+  function commitData(x, y, z, text) {
+    var value = typeof text === 'string' ? text : snbtText(text, 'block NBT');
+    if (value.length > MAX_SNBT_LENGTH) {
+      throw new Error('block NBT is longer than ' + MAX_SNBT_LENGTH + ' characters (at ' + x + ', ' + y + ', ' + z + ')');
+    }
+    var key = dataKey(x, y, z);
+    if (!dataOps.has(key) && dataOps.size >= MAX_DATA_OPS) {
+      throw new Error('decoration data limit exceeded (' + MAX_DATA_OPS + ' block entities)');
+    }
+    dataOps.set(key, { x: x, y: y, z: z, nbt: value });
+  }
+
+  function normalizeEntitySpec(spec) {
+    if (!spec || typeof spec !== 'object') throw new Error('entity expects {type, x, y, z, nbt}');
+    var type = normalizeId(spec.type, 'entity type');
+    var x = num(spec.x, 'x');
+    var y = num(spec.y, 'y');
+    var z = num(spec.z, 'z');
+    var facing = spec.facing === undefined ? undefined : String(spec.facing).toLowerCase();
+    if (facing !== undefined && ['north', 'east', 'south', 'west', 'up', 'down'].indexOf(facing) < 0) {
+      throw new Error("entity facing must be north, east, south, west, up or down (at " + x + ', ' + y + ', ' + z + ')');
+    }
+    var yaw = spec.yaw === undefined ? undefined : Number(spec.yaw);
+    var pitch = spec.pitch === undefined ? undefined : Number(spec.pitch);
+    if (yaw !== undefined && !isFinite(yaw)) throw new Error('entity yaw must be a number (at ' + x + ', ' + y + ', ' + z + ')');
+    if (pitch !== undefined && !isFinite(pitch)) throw new Error('entity pitch must be a number (at ' + x + ', ' + y + ', ' + z + ')');
+    return {
+      type: type,
+      x: x,
+      y: y,
+      z: z,
+      facing: facing,
+      yaw: yaw,
+      pitch: pitch,
+      nbt: snbtText(spec.nbt === undefined ? '{}' : spec.nbt, 'entity NBT')
+    };
+  }
+
+  function commitEntity(spec) {
+    var normalized = normalizeEntitySpec(spec);
+    var key = normalized.type + '@' + normalized.x + ',' + normalized.y + ',' + normalized.z;
+    if (entityKeys[key] !== undefined) {
+      entityOps[entityKeys[key]] = normalized;
+      return;
+    }
+    if (entityOps.length >= MAX_ENTITY_OPS) {
+      throw new Error('decoration entity limit exceeded (' + MAX_ENTITY_OPS + ' entities)');
+    }
+    entityKeys[key] = entityOps.length;
+    entityOps.push(normalized);
+  }
+
   var DIRS = ['north', 'east', 'south', 'west'];
 
   function rotateDir(name, quarter) {
@@ -519,7 +653,7 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function put(v, spec, internal) {
     if (capture) {
-      capture.push({ x: v.x, y: v.y, z: v.z, spec: spec, internal: !!internal });
+      capture.push({ kind: 'block', x: v.x, y: v.y, z: v.z, spec: spec, internal: !!internal });
       return;
     }
     commit(v.x, v.y, v.z, spec, internal);
@@ -527,6 +661,34 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function putInternal(v, spec) {
     put(v, spec, true);
+  }
+
+  function putData(v, nbt, internal) {
+    var text = typeof nbt === 'string' ? nbt : snbtText(nbt, 'block NBT');
+    if (text.length > MAX_SNBT_LENGTH) {
+      throw new Error('block NBT is longer than ' + MAX_SNBT_LENGTH + ' characters (at ' + v.x + ', ' + v.y + ', ' + v.z + ')');
+    }
+    if (capture) {
+      capture.push({ kind: 'data', x: v.x, y: v.y, z: v.z, nbt: text, internal: !!internal });
+      return;
+    }
+    commitData(v.x, v.y, v.z, text);
+  }
+
+  function putEntity(spec, internal) {
+    var normalized = normalizeEntitySpec(spec);
+    if (capture) {
+      capture.push({
+        kind: 'entity',
+        x: normalized.x,
+        y: normalized.y,
+        z: normalized.z,
+        entity: normalized,
+        internal: !!internal
+      });
+      return;
+    }
+    commitEntity(normalized);
   }
 
   function group(options, fn) {
@@ -573,6 +735,40 @@ export const DSL_BOOTSTRAP = String.raw`
         var wx = base.x + point.x + step.x * r;
         var wy = base.y + point.y + step.y * r;
         var wz = base.z + point.z + step.z * r;
+        if (op.kind === 'data') {
+          putData(new Vec(wx, wy, wz), op.nbt, op.internal);
+          continue;
+        }
+        if (op.kind === 'entity') {
+          var source = op.entity;
+          var facing = source.facing;
+          if (facing) {
+            if (facing === 'up' || facing === 'down') {
+              if (mirrorAxis === 'y') facing = facing === 'up' ? 'down' : 'up';
+            } else {
+              facing = rotateDir(facing, quarter);
+              if (mirrorAxis) facing = mirrorDir(facing, mirrorAxis);
+            }
+          }
+          var yaw = source.yaw;
+          if (yaw !== undefined) {
+            yaw = yaw + 90 * quarter;
+            if (mirrorAxis === 'x') yaw = -yaw;
+            else if (mirrorAxis === 'z') yaw = 180 - yaw;
+            yaw = ((yaw % 360) + 360) % 360;
+          }
+          var pitch = source.pitch;
+          if (pitch !== undefined && mirrorAxis === 'y') pitch = -pitch;
+          putEntity({
+            type: source.type,
+            x: wx, y: wy, z: wz,
+            facing: facing,
+            yaw: yaw,
+            pitch: pitch,
+            nbt: source.nbt
+          }, op.internal);
+          continue;
+        }
         var resolved;
         try {
           resolved = variantSpace === 'world'
@@ -807,6 +1003,7 @@ export const DSL_BOOTSTRAP = String.raw`
     if (capture) {
       for (var c = 0; c < capture.length; c++) {
         var entry = capture[c];
+        if (entry.kind !== 'block') continue;
         if (entry.x < r.x1 || entry.x > r.x2 || entry.y < r.y1 || entry.y > r.y2 || entry.z < r.z1 || entry.z > r.z2) continue;
         if (!matches(resolveBlock(entry.spec, entry.x, entry.y, entry.z))) continue;
         entry.spec = spec;
@@ -1558,6 +1755,311 @@ export const DSL_BOOTSTRAP = String.raw`
     return b;
   }
 
+  function nbtByte(value) {
+    return String(Math.round(Number(value))) + 'b';
+  }
+
+  function nbtFloat(value) {
+    return String(Number(value)) + 'f';
+  }
+
+  function normalizeDirection(value, label) {
+    var dir = String(value === undefined ? 'south' : value).toLowerCase();
+    if (['north', 'east', 'south', 'west', 'up', 'down'].indexOf(dir) < 0) {
+      throw new Error((label || 'direction') + ' must be north, east, south, west, up or down');
+    }
+    return dir;
+  }
+
+  function normalizeFacing(value, label) {
+    var dir = String(value === undefined ? 'south' : value).toLowerCase();
+    if (DIRS.indexOf(dir) < 0) {
+      throw new Error((label || 'facing') + ' must be north, east, south or west');
+    }
+    return dir;
+  }
+
+  function directionYaw(direction) {
+    if (direction === 'south') return 0;
+    if (direction === 'west') return 90;
+    if (direction === 'north') return 180;
+    if (direction === 'east') return 270;
+    return 0;
+  }
+
+  function rotationForFacing(facing) {
+    if (facing === 'south') return 0;
+    if (facing === 'west') return 4;
+    if (facing === 'north') return 8;
+    return 12;
+  }
+
+  function signLines(value) {
+    var lines = Array.isArray(value) ? value.slice(0, 4) : String(value === undefined ? '' : value).split('\n').slice(0, 4);
+    var out = [];
+    for (var i = 0; i < 4; i++) out.push(i < lines.length ? String(lines[i]) : '');
+    return out;
+  }
+
+  function signTextNbt(lines, color, glowing) {
+    var messages = [];
+    for (var i = 0; i < lines.length; i++) {
+      // ComponentSerialization treats a plain string as a literal text component.
+      messages.push(String(lines[i]));
+    }
+    return {
+      messages: messages,
+      color: color || 'black',
+      has_glowing_text: !!glowing
+    };
+  }
+
+  function signComponent(pos, lines, options) {
+    if (lines && typeof lines === 'object' && !Array.isArray(lines)) {
+      options = lines;
+      lines = options.lines;
+    }
+    var at = toVec(pos);
+    var opts = options || {};
+    var kind = String(opts.kind || 'standing').toLowerCase();
+    if (['standing', 'wall', 'hanging', 'wall_hanging'].indexOf(kind) < 0) {
+      throw new Error("sign kind must be 'standing', 'wall', 'hanging' or 'wall_hanging'");
+    }
+    var facing = normalizeFacing(opts.facing === undefined ? 'south' : opts.facing, 'sign facing');
+    var rotation = opts.rotation === undefined ? rotationForFacing(facing) : num(opts.rotation, 'sign rotation');
+    if (rotation < 0 || rotation > 15) throw new Error('sign rotation must be 0..15');
+    var block;
+    if (kind === 'standing' && opts.block) {
+      block = materialBlock(opts.block);
+    } else {
+      var suffix = kind === 'standing' ? '_sign'
+        : kind === 'wall' ? '_wall_sign'
+          : kind === 'hanging' ? '_hanging_sign' : '_wall_hanging_sign';
+      block = composedId(opts.wood || 'oak', suffix);
+    }
+    var props = { waterlogged: 'false' };
+    if (kind === 'wall' || kind === 'wall_hanging') props.facing = facing;
+    else props.rotation = String(rotation);
+    if ((kind === 'hanging' || kind === 'wall_hanging') && opts.attached !== undefined) {
+      props.attached = opts.attached ? 'true' : 'false';
+    }
+    put(at, withProps(block, props));
+    var front = signLines(opts.lines === undefined ? lines : opts.lines);
+    var back = signLines(opts.backLines === undefined ? '' : opts.backLines);
+    var color = opts.color || 'black';
+    var glowing = !!opts.glowing;
+    putData(at, {
+      front_text: signTextNbt(front, color, glowing),
+      back_text: signTextNbt(back, color, glowing),
+      is_waxed: !!opts.waxed
+    });
+    return b;
+  }
+
+  function bannerComponent(pos, options) {
+    var at = toVec(pos);
+    var opts = options || {};
+    var kind = String(opts.kind || 'standing').toLowerCase();
+    if (kind !== 'standing' && kind !== 'wall') {
+      throw new Error("banner kind must be 'standing' or 'wall'");
+    }
+    var facing = normalizeFacing(opts.facing === undefined ? 'south' : opts.facing, 'banner facing');
+    var rotation = opts.rotation === undefined ? rotationForFacing(facing) : num(opts.rotation, 'banner rotation');
+    if (rotation < 0 || rotation > 15) throw new Error('banner rotation must be 0..15');
+    var color = String(opts.color || 'white').toLowerCase();
+    var block = composedId(color, kind === 'wall' ? '_wall_banner' : '_banner');
+    put(at, withProps(block, kind === 'wall' ? { facing: facing } : { rotation: String(rotation) }));
+    var patterns = [];
+    var list = opts.patterns || [];
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      var pattern = typeof entry === 'string' ? entry : (entry && entry.pattern);
+      var patternColor = typeof entry === 'string' ? 'white' : ((entry && entry.color) || 'white');
+      if (!pattern) throw new Error('banner pattern requires a pattern id');
+      patterns.push({ pattern: normalizePattern(pattern), color: String(patternColor).toLowerCase() });
+    }
+    var nbt = { patterns: patterns };
+    if (opts.name) nbt.CustomName = String(opts.name);
+    putData(at, nbt);
+    return b;
+  }
+
+  function itemFrameComponent(pos, options) {
+    var at = toVec(pos);
+    var opts = options || {};
+    var facing = normalizeDirection(opts.facing === undefined ? 'north' : opts.facing, 'item frame facing');
+    var rotation = Math.floor(Number(opts.rotation === undefined ? 0 : opts.rotation));
+    if (!isFinite(rotation) || rotation < 0 || rotation > 7) {
+      throw new Error('item frame rotation must be 0..7');
+    }
+    var nbt = {
+      ItemRotation: rawSnbt(nbtByte(rotation)),
+      Invisible: !!opts.invisible,
+      Fixed: !!opts.fixed
+    };
+    if (opts.item !== undefined && opts.item !== null && opts.item !== '') {
+      nbt.Item = rawSnbt(itemSnbt(opts.item, 1, opts.components, 'item frame item'));
+    }
+    putEntity({
+      type: opts.glow ? 'minecraft:glow_item_frame' : 'minecraft:item_frame',
+      x: at.x, y: at.y, z: at.z,
+      facing: facing,
+      yaw: directionYaw(facing),
+      pitch: 0,
+      nbt: nbt
+    });
+    return b;
+  }
+
+  function equipmentItem(value, label) {
+    if (!value) return '{}';
+    if (typeof value === 'string') return itemSnbt(value, 1, undefined, label);
+    if (typeof value === 'object') {
+      var id = value.item || value.id;
+      if (!id) throw new Error(label + ' requires an item id');
+      return itemSnbt(id, value.count === undefined ? 1 : value.count, value.components, label);
+    }
+    throw new Error(label + ' must be an item id or {item, count, components}');
+  }
+
+  function armorStandComponent(pos, options) {
+    var at = toVec(pos);
+    var opts = options || {};
+    var nbt = {};
+    if (opts.invisible !== undefined) nbt.Invisible = !!opts.invisible;
+    if (opts.small !== undefined) nbt.Small = !!opts.small;
+    if (opts.arms !== undefined) nbt.ShowArms = !!opts.arms;
+    if (opts.marker !== undefined) nbt.Marker = !!opts.marker;
+    if (opts.noBasePlate !== undefined) nbt.NoBasePlate = !!opts.noBasePlate;
+    if (opts.pose) {
+      var pose = {};
+      var parts = {
+        head: 'Head', body: 'Body',
+        leftArm: 'LeftArm', rightArm: 'RightArm',
+        leftLeg: 'LeftLeg', rightLeg: 'RightLeg'
+      };
+      for (var key in opts.pose) {
+        if (parts[key] === undefined) {
+          throw new Error("armor stand pose part must be head, body, leftArm, rightArm, leftLeg or rightLeg");
+        }
+        var value = opts.pose[key];
+        if (!Array.isArray(value) || value.length !== 3) {
+          throw new Error('armor stand pose ' + key + ' must be [x, y, z]');
+        }
+        pose[parts[key]] = [
+          rawSnbt(nbtFloat(value[0])),
+          rawSnbt(nbtFloat(value[1])),
+          rawSnbt(nbtFloat(value[2]))
+        ];
+      }
+      nbt.Pose = pose;
+    }
+    if (opts.name) {
+      nbt.CustomName = String(opts.name);
+      nbt.CustomNameVisible = true;
+    }
+    if (opts.equipment) {
+      var eq = opts.equipment;
+      nbt.ArmorItems = [
+        rawSnbt(equipmentItem(eq.feet, 'armor stand feet')),
+        rawSnbt(equipmentItem(eq.legs, 'armor stand legs')),
+        rawSnbt(equipmentItem(eq.chest, 'armor stand chest')),
+        rawSnbt(equipmentItem(eq.head, 'armor stand head'))
+      ];
+      nbt.HandItems = [
+        rawSnbt(equipmentItem(eq.mainhand, 'armor stand mainhand')),
+        rawSnbt(equipmentItem(eq.offhand, 'armor stand offhand'))
+      ];
+    }
+    var facing = opts.facing === undefined ? undefined : normalizeDirection(opts.facing, 'armor stand facing');
+    var yaw = opts.yaw === undefined ? (facing === undefined ? 0 : directionYaw(facing)) : Number(opts.yaw);
+    var pitch = opts.pitch === undefined ? 0 : Number(opts.pitch);
+    putEntity({
+      type: 'minecraft:armor_stand',
+      x: at.x, y: at.y, z: at.z,
+      facing: facing,
+      yaw: yaw,
+      pitch: pitch,
+      nbt: nbt
+    });
+    return b;
+  }
+
+  function containerComponent(pos, options) {
+    var at = toVec(pos);
+    var opts = options || {};
+    var block = normalizeId(opts.block || 'minecraft:chest', 'container block');
+    var bracket = block.indexOf('[');
+    var plain = bracket >= 0 ? block.slice(0, bracket) : block;
+    var isChest = plain === 'minecraft:chest' || plain === 'minecraft:trapped_chest';
+    var isShulker = plain === 'minecraft:shulker_box' || /_shulker_box$/.test(plain);
+    var supported = isChest || plain === 'minecraft:barrel' ||
+      isShulker || plain === 'minecraft:chiseled_bookshelf';
+    if (!supported) {
+      throw new Error('container supports chest, barrel, shulker_box and chiseled_bookshelf blocks');
+    }
+    var facing = normalizeFacing(opts.facing === undefined ? 'south' : opts.facing, 'container facing');
+    var maxSlot = plain === 'minecraft:chiseled_bookshelf' ? 6 : 27;
+    var entries = [];
+    var used = Object.create(null);
+    var list = opts.items || [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      var slot = Math.floor(Number(item.slot));
+      if (!isFinite(slot) || slot < 0 || slot >= maxSlot) {
+        throw new Error('container slot must be 0..' + (maxSlot - 1));
+      }
+      var id = item.item || item.id;
+      if (!id) throw new Error('container item requires an item id');
+      var text = itemSnbt(id, item.count, item.components, 'container item');
+      var inner = text.slice(1, text.length - 1);
+      entries.push(rawSnbt('{Slot:' + nbtByte(slot) + ',' + inner + '}'));
+      used[slot] = true;
+    }
+    var props = { facing: facing };
+    if (isChest) props.type = 'single';
+    if (plain === 'minecraft:chiseled_bookshelf') {
+      for (var s = 0; s < 6; s++) props['slot_' + s + '_occupied'] = used[s] ? 'true' : 'false';
+    }
+    put(at, withProps(plain, props));
+    var nbt = { Items: entries };
+    if (opts.name) nbt.CustomName = String(opts.name);
+    putData(at, nbt);
+    return b;
+  }
+
+  function flowerPotComponent(pos, plant) {
+    var at = toVec(pos);
+    var id = normalizeId(plant, 'flower pot plant');
+    var bracket = id.indexOf('[');
+    var plain = bracket >= 0 ? id.slice(0, bracket) : id;
+    var colon = plain.indexOf(':');
+    var ns = colon >= 0 ? plain.slice(0, colon) : 'minecraft';
+    var name = colon >= 0 ? plain.slice(colon + 1) : plain;
+    if (name.indexOf('potted_') !== 0) name = 'potted_' + name;
+    put(at, ns + ':' + name);
+    return b;
+  }
+
+  function blockDataComponent(pos, nbt) {
+    putData(toVec(pos), nbt);
+    return b;
+  }
+
+  function entityComponent(type, pos, options) {
+    var at = toVec(pos);
+    var opts = options || {};
+    putEntity({
+      type: type,
+      x: at.x, y: at.y, z: at.z,
+      facing: opts.facing,
+      yaw: opts.yaw,
+      pitch: opts.pitch,
+      nbt: opts.nbt
+    });
+    return b;
+  }
+
   function unpack(arg, b, c) {
     if (arg && typeof arg === 'object' && arg.from !== undefined) {
       return { from: arg.from, to: arg.to, block: arg.block };
@@ -1625,6 +2127,32 @@ export const DSL_BOOTSTRAP = String.raw`
     door: function (arg) {
       return doorComponent(arg);
     },
+    blockData: function (pos, nbt) {
+      return blockDataComponent(pos, nbt);
+    },
+    entity: function (type, pos, options) {
+      return entityComponent(type, pos, options);
+    },
+    sign: function (pos, lines, options) {
+      return signComponent(pos, lines, options);
+    },
+    banner: function (pos, options) {
+      return bannerComponent(pos, options);
+    },
+    itemFrame: function (pos, options) {
+      return itemFrameComponent(pos, options);
+    },
+    armorStand: function (pos, options) {
+      return armorStandComponent(pos, options);
+    },
+    container: function (pos, options) {
+      return containerComponent(pos, options);
+    },
+    flowerPot: function (pos, plant) {
+      return flowerPotComponent(pos, plant);
+    },
+    dataCount: function () { return dataOps.size; },
+    entityCount: function () { return entityOps.length; },
     copyRegion: function (from, to, options) {
       return copyOrMoveRegion(from, to, options, false);
     },
@@ -1841,19 +2369,27 @@ export const DSL_BOOTSTRAP = String.raw`
       finalizeConnections();
       var list = Array.from(ops.values());
       list.sort(function (a, c) { return a.y - c.y || a.x - c.x || a.z - c.z; });
+      var dataList = Array.from(dataOps.values());
+      dataList.sort(function (a, c) { return a.y - c.y || a.x - c.x || a.z - c.z; });
+      var entityList = entityOps.slice();
+      entityList.sort(function (a, c) {
+        return a.y - c.y || a.x - c.x || a.z - c.z || String(a.type).localeCompare(String(c.type));
+      });
       var bbox = null;
-      if (list.length > 0) {
-        var minX = Infinity, minY = Infinity, minZ = Infinity;
-        var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        for (var i = 0; i < list.length; i++) {
-          var op = list[i];
-          if (op.x < minX) minX = op.x;
-          if (op.y < minY) minY = op.y;
-          if (op.z < minZ) minZ = op.z;
-          if (op.x > maxX) maxX = op.x;
-          if (op.y > maxY) maxY = op.y;
-          if (op.z > maxZ) maxZ = op.z;
-        }
+      var minX = Infinity, minY = Infinity, minZ = Infinity;
+      var maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      function includePoint(x, y, z) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (z < minZ) minZ = z;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+        if (z > maxZ) maxZ = z;
+      }
+      for (var bi = 0; bi < list.length; bi++) includePoint(list[bi].x, list[bi].y, list[bi].z);
+      for (var di = 0; di < dataList.length; di++) includePoint(dataList[di].x, dataList[di].y, dataList[di].z);
+      for (var ei = 0; ei < entityList.length; ei++) includePoint(entityList[ei].x, entityList[ei].y, entityList[ei].z);
+      if (minX !== Infinity) {
         bbox = { minX: minX, minY: minY, minZ: minZ, maxX: maxX, maxY: maxY, maxZ: maxZ };
       }
       if (logsTruncated > 0) {
@@ -1861,6 +2397,8 @@ export const DSL_BOOTSTRAP = String.raw`
       }
       return JSON.stringify({
         ops: list,
+        dataOps: dataList,
+        entityOps: entityList,
         logs: logs,
         origin: [origin.x, origin.y, origin.z],
         anchorApplied: !!anchorData,
@@ -1870,7 +2408,9 @@ export const DSL_BOOTSTRAP = String.raw`
           duplicateWrites: duplicateWrites,
           internalOverwrites: internalOverwrites,
           ops: ops.size,
-          maxOps: MAX_OPS
+          maxOps: MAX_OPS,
+          dataOps: dataOps.size,
+          entityOps: entityOps.length
         }
       });
     },

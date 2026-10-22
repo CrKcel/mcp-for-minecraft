@@ -84,19 +84,20 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | 工具 | 说明 |
 |---|---|
 | `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
-| `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数 |
+| `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
+| `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
 | `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块；支持 `anchor`；`worldSample` 预取高度图并注入 `world.height/topBlock/loaded`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewHtml:true` 额外生成 three.js 交互预览文件 |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample` 预取高度图并注入 `world.height/topBlock/loaded`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewHtml:true` 额外生成 three.js 交互预览文件 |
 | `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
 | `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
 | `run_command` | 以玩家身份执行游戏指令并返回反馈，反馈不回显到玩家聊天；前导 `/` 可省略。单机由集成服务端执行并返回 `success`、`result` 与捕获的消息；联机发送到服务器并在 `waitTicks` 内隐藏/抓取系统聊天反馈（无结果码；主动发送玩家聊天的指令仍可能可见） |
-| `capture_view` | Freecam 离屏截图（不改变可见视角）；支持 `bbox`+`view` 自动取景、`width`/`height`（默认 1280×720）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
+| `capture_view` | Freecam 离屏截图（不改变可见视角）；支持 `bbox`+`view` 自动取景、`view:"inside"` 室内眼平视角、`views` 一次拍 1–6 个角度、`width`/`height`（默认 1280×720，多视角 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
-> mod 与 MCP server 使用 **protocol 5**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码（仍兼容旧的 `{x,y,z,block}` 对象）；protocol 5 新增 `run_command` 的 `command` 消息与结果。
+> mod 与 MCP server 使用 **protocol 6**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询。
 
 ## 查询与落地
 
@@ -129,6 +130,8 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 ## 预览与诊断
 
 `run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色并做简单面明暗；楼梯、台阶、栏杆/玻璃板按近似几何绘制，玻璃/水等半透明，适合确认体量、朝向和开窗位置。它是简化模型，最终效果仍以 `capture_view` 为准。`previewHtml:true` 会额外生成一个自包含的 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，可在浏览器里旋转/缩放查看。
+
+装饰脚本在 `preview`/`dryRun` 中会返回 `decor` 统计（`dataOps`、`entityOps`、类型/样本），但等轴测预览只画方块，不渲染告示牌文字、物品展示框或盔甲架；最终请用 `capture_view` 与 `query_blocks includeData`/`query_entities` 验证。
 
 `preview` 和 `dryRun` 都不要求 OP。`dryRun` 返回：
 
@@ -197,19 +200,48 @@ console.log(b.count());                     // 已记录方块数
 - 调色板：`palette.nearest(hex, {category|tag})`、`palette.find(hex, {k})`、`palette.byTag(tag)`、`palette.byCategory(name)`、`palette.categories()`、`palette.random(opts)`（支持 `seed` 固定序列）
 - 材质族依赖方块注册表；`mat.family` 只按命名查找存在的形式，找不到时回退到主方块（例如混凝土没有楼梯）
 
+## 装饰（方块实体与实体）
+
+`run_build_script` 除方块外还能记录方块实体数据和装饰实体；它们会在方块全部放好后（等待 1 tick）由 mod 应用。常用 helper：
+
+```js
+const o = b.origin();
+b.sign(o.add(1, 1, 0), ['WELCOME', '', 'to the', 'library'],
+       { kind: 'wall', facing: 'north', wood: 'oak', color: 'black', glowing: false });
+b.itemFrame(o.add(2, 2, 0), { facing: 'north', item: 'minecraft:filled_map', rotation: 0 });
+b.armorStand(o.add(3, 1, 2), { facing: 'east', arms: true, pose: { head: [0, 20, 0] } });
+b.banner(o.add(0, 1, 0), { kind: 'wall', facing: 'north', color: 'red',
+                           patterns: [{ pattern: 'stripe_top', color: 'white' }] });
+b.container(o.add(4, 1, 0), { block: 'chest', facing: 'south',
+                              items: [{ slot: 0, item: 'minecraft:book', count: 3 }] });
+b.flowerPot(o.add(5, 1, 0), 'oak_sapling');
+```
+
+- `b.sign` 支持 standing / wall / hanging / wall_hanging；文字最多 4 行，helper 按 26.2 的 Component 规则写入纯文本，可设置颜色、发光和上蜡，`backLines` 设置背面。手写原始 NBT 时，`messages` 应使用组件/纯文本，而不是旧的 JSON 字符串。
+- `b.itemFrame` 支持六个朝向、物品旋转 0–7、发光展示框（`glow:true`）、隐形和固定；展示框/画需要反方向的支撑方块。
+- `b.armorStand` 支持 Pose 各部位、ShowArms/Small/Invisible/Marker/NoBasePlate、自定义名和基础装备。
+- `b.container` 支持箱子、木桶、潜影盒和雕纹书架；`items` 的 `slot` 从 0 开始，物品支持 `components`。
+- `b.flowerPot` 在 26.2 通过 `potted_<plant>` 方块实现。
+- 原始逃生口：`b.blockData(pos, snbt)` 与 `b.entity(type, pos, {facing, yaw, pitch, nbt})`；用于讲台书、画、架子等版本相关结构，NBT 由游戏校验。
+- 装饰 op 会跟随 `b.group` 的 90° 旋转/镜像变换位置与朝向；原始 NBT 内的朝向字段不会自动改写。
+- **实体（展示框/盔甲架/画）只在 direct（单人）策略可用**；command 策略会明确拒绝含实体的任务。方块实体装饰在两种策略都可用（command 走 `/data merge block`，结果计 `unverified`）。
+- `preview`/`dryRun` 会报告 `decor` 数量，但等轴测预览不渲染 NBT/实体；放置后用 `capture_view`、`query_blocks includeData` 或 `query_entities` 验证。
+- 撤销会删除本次生成的实体并回填方块实体 NBT；direct 模式在服务端应用前快照 NBT，因此能恢复被修改的告示牌/箱子内容。command 模式的 NBT 回填是 best-effort。撤销移除新放置的容器时，容器内容可能以掉落物形式出现（原版方块破坏行为）。
+
 ## 放置策略与限制
 
 | 策略 | 条件 | 速率 | 说明 |
 |---|---|---|---|
-| `direct` | 单人/整合服务端 | 8192 方块/tick | 直接调用 `ServerLevel.setBlock` |
-| `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill` |
+| `direct` | 单人/整合服务端 | 8192 方块/tick | 直接调用 `ServerLevel.setBlock`；方块实体/实体装饰各 64 条/tick |
+| `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill`；方块实体用 `/data merge block`（32 条/tick），不支持实体 |
 
 - 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时任务会以 `no_strategy` 失败，不会回退到客户端模拟放置。
 - 建造条件不再与创造模式绑定：单人和有 OP 的服务器均可在任意游戏模式下执行。
+- 含实体的脚本（物品展示框/盔甲架/画）在 command 策略下会被拒绝；请在单人世界执行，或改用 `run_command /summon`。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，反馈只返回给 MCP，不进入玩家聊天（显式向玩家发送聊天的指令，如 `/tellraw @s`，仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（反馈可能混入其他系统消息，且该窗口内其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
-- 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景；相机位于固体、流体或未加载区块时会返回 `cameraWarnings`。
-- 撤销基于修改前的客户端世界状态，最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。联机模式为 best effort。
+- 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景。`view:"inside"` 把相机放到 bbox 角落内侧的眼平位置并看向房间中心（`corner`、`eyeHeight`、`inset` 可调）；`views` 可一次拍摄最多 6 个角度，并用 `maxTotalPixels` 限制总像素。相机在固体中时会自动尝试更大的 inset/下一个角落，仍失败则返回 `cameraWarnings`。
+- 装饰任务的撤销顺序是先删除本次生成的实体、再恢复方块、最后回填方块实体 NBT；direct 模式精确，command 模式的 NBT 回填为 best effort。撤销基于修改前的客户端世界状态，最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。
 - MCP 连接断开后会自动重连（1s→30s 指数退避，仅重连不重放请求）；`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开保留撤销/任务历史，离开世界才清空。
 - 调色板在进入世界后构建（tag 需要世界数据），结果缓存到 `config/mcp-for-minecraft/palette.json`。
 
@@ -227,7 +259,8 @@ cd mcp-server && npm run check   # 类型检查
 
 - 截图使用 `renderLevel` 离屏路径，不包含屏幕空间后处理/overlay；需要 HUD 或后处理效果的场景请用游戏内截图。
 - three.js 网格暂未实现骨骼/形态键、贴图采样和 glTF/OBJ 加载；glTF 需要先解决沙箱无网络/异步加载的问题。
-- 预览用简化几何和平均色渲染，楼梯/台阶/玻璃是近似形状；最终效果以 `capture_view` 为准。
+- 预览用简化几何和平均色渲染，楼梯/台阶/玻璃是近似形状，且不渲染方块实体/实体；最终效果以 `capture_view` 为准。
 - command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4 起），但每个 op 仍单独参与进度和撤销记录。
 - glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
 - 预览 HTML 使用简化的全方块体素（不区分楼梯/半砖形状），仅用于人工查看体量。
+- 家具/装饰 prefab 库、楼梯 `shape`/墙挂状态自动推断、区域采样与复用尚未实现；这些是提升精细内饰效率的下一步。

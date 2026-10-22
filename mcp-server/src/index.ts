@@ -13,16 +13,19 @@ const server = new McpServer(
     instructions: eagerTools
       ? "All tools are registered at startup. Ask the user to start Minecraft and load a world before building; " +
         "get_status reports whether the game is reachable. Inspect terrain with get_heightmap and query_blocks, " +
-        "then build with run_build_script and an explicit anchor (singleplayer, or op level 2 on servers), query blocks with get_palette / " +
-        "find_blocks_by_color, check the world with get_player_state, run in-game commands with run_command, verify " +
-        "with query_blocks or capture_view, and use undo_last_job repeatedly to roll back up to 10 recent builds."
+        "then build with run_build_script and an explicit anchor (singleplayer, or op level 2 on servers). Scripts can also " +
+        "place signs, banners, containers, item frames, armor stands and other decorations; entities require singleplayer. " +
+        "Query blocks with get_palette / find_blocks_by_color, check the world with get_player_state, run in-game commands " +
+        "with run_command, verify with query_blocks (includeData for block entities) and query_entities, capture interiors " +
+        "with capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds."
       : "Call get_status first. When Minecraft is running and a world is loaded, it unlocks the remaining tools " +
         "and returns their definitions. If it reports that the game is offline or no world is loaded, ask the user to " +
         "start the game and enter a world, then call get_status again. After that, inspect terrain with get_heightmap " +
-        "and query_blocks, build with run_build_script and an explicit anchor (singleplayer, or op level 2 on servers), query blocks with " +
-        "get_palette / find_blocks_by_color, check the world with get_player_state, run in-game commands with " +
-        "run_command, verify with query_blocks or capture_view, and use undo_last_job repeatedly to roll back up to " +
-        "10 recent builds.",
+        "and query_blocks, build with run_build_script and an explicit anchor (singleplayer, or op level 2 on servers). " +
+        "Scripts can also place signs, banners, containers, item frames, armor stands and other decorations; entities require " +
+        "singleplayer. Query blocks with get_palette / find_blocks_by_color, check the world with get_player_state, run " +
+        "in-game commands with run_command, verify with query_blocks (includeData for block entities) and query_entities, " +
+        "capture interiors with capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds.",
   },
 );
 

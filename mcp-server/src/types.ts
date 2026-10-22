@@ -5,6 +5,34 @@ export interface Op {
   block: string;
 }
 
+export type Facing = "north" | "east" | "south" | "west" | "up" | "down";
+
+/** Block entity data applied after the block itself is placed. */
+export interface DataOp {
+  x: number;
+  y: number;
+  z: number;
+  nbt: string;
+}
+
+/** Decoration entity anchored to a block position; the mod injects id/Pos/Rotation. */
+export interface EntityOp {
+  type: string;
+  x: number;
+  y: number;
+  z: number;
+  facing?: Facing;
+  yaw?: number;
+  pitch?: number;
+  nbt: string;
+}
+
+export interface JobPayload {
+  ops: Op[];
+  dataOps: DataOp[];
+  entityOps: EntityOp[];
+}
+
 export interface Bounds {
   minX: number;
   minY: number;
@@ -84,6 +112,11 @@ export interface PlayerState {
   undoAvailable?: boolean;
   undoDepth?: number;
   undoNext?: UndoNext | null;
+  supports?: {
+    dataOps?: boolean;
+    entityOps?: boolean;
+    multiView?: boolean;
+  };
 }
 
 export interface RunCommandResult {
@@ -114,6 +147,7 @@ export interface JobSafety {
   opsInPlayerBox: number;
   airOpsInPlayerBox: number;
   nearbyEntities: number;
+  entityCount?: number;
   warnings: string[];
 }
 
@@ -136,6 +170,15 @@ export interface JobResult {
   warnings?: string[];
   invalid?: number;
   invalidSamples?: string[];
+  invalidData?: number;
+  invalidDataSamples?: string[];
+  invalidEntities?: number;
+  invalidEntitySamples?: string[];
+  requestedData?: number;
+  dataApplied?: number;
+  requestedEntities?: number;
+  entitiesApplied?: number;
+  decorSkipped?: number;
   safety?: JobSafety | null;
   pausedDuringJob?: boolean;
   windowActive?: boolean;
@@ -254,6 +297,7 @@ export interface BlockHit {
   y: number;
   z: number;
   block: string;
+  nbt?: string;
 }
 
 export interface WorldQueryBase {
@@ -287,6 +331,35 @@ export interface BlockQueryResult extends WorldQueryBase {
   blocks: BlockHit[];
   counts: Array<{ block: string; count: number }>;
   distinct: number;
+  includeData?: boolean;
+  dataIncluded?: number;
+  dataTruncated?: boolean;
+}
+
+export interface EntityHit {
+  type: string;
+  uuid: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  nbt?: string;
+}
+
+export interface EntityQueryResult extends WorldQueryBase {
+  kind: "entities";
+  from: [number, number, number];
+  to: [number, number, number];
+  clampedY: boolean;
+  limit: number;
+  matched: number;
+  returned: number;
+  truncated: boolean;
+  includeNbt: boolean;
+  entityType: string | null;
+  entities: EntityHit[];
+  counts: Array<{ type: string; count: number }>;
 }
 
 export interface HeightmapQueryResult extends WorldQueryBase {
@@ -302,4 +375,4 @@ export interface HeightmapQueryResult extends WorldQueryBase {
   blocks?: Array<string | null>;
 }
 
-export type WorldQueryResult = BlockQueryResult | HeightmapQueryResult;
+export type WorldQueryResult = BlockQueryResult | HeightmapQueryResult | EntityQueryResult;

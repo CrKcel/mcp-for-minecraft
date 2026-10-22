@@ -7,13 +7,17 @@ import crkcel.mcpForMinecraft.client.camera.FreecamController;
 import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
 import crkcel.mcpForMinecraft.client.commands.CommandService;
 import crkcel.mcpForMinecraft.client.jobs.BuildJob;
+import crkcel.mcpForMinecraft.client.jobs.DecorAllowlist;
 import crkcel.mcpForMinecraft.client.jobs.JobBounds;
 import crkcel.mcpForMinecraft.client.jobs.JobExecutor;
 import crkcel.mcpForMinecraft.client.jobs.JobSafety;
 import crkcel.mcpForMinecraft.client.jobs.RecentJobs;
+import crkcel.mcpForMinecraft.client.jobs.ResolvedDataOp;
+import crkcel.mcpForMinecraft.client.jobs.ResolvedEntityOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
 import crkcel.mcpForMinecraft.client.jobs.SkipSample;
 import crkcel.mcpForMinecraft.client.jobs.UndoRecord;
+import crkcel.mcpForMinecraft.client.jobs.placement.PlacementStrategy;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
 import crkcel.mcpForMinecraft.client.util.Blocks;
@@ -22,6 +26,12 @@ import crkcel.mcpForMinecraft.client.world.WorldQueryService;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.TagParser;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import org.java_websocket.WebSocket;
 import org.slf4j.Logger;
@@ -36,6 +46,9 @@ import java.util.concurrent.TimeUnit;
 public final class MessageRouter {
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/router");
     private static final int MAX_INVALID_REPORTED = 5;
+    private static final int MAX_DATA_OPS = 2000;
+    private static final int MAX_ENTITY_OPS = 512;
+    private static final int MAX_SNBT_LENGTH = 8192;
     private static final int PENDING_SWEEP_TICKS = 100;
     private static final long PENDING_STALE_MILLIS = 30_000L;
 
@@ -179,7 +192,13 @@ public final class MessageRouter {
             result.addProperty("opLevel", StrategyDetector.opLevel(player));
             result.addProperty("reach", player.blockInteractionRange());
             result.addProperty("singleplayer", mc.hasSingleplayerServer());
-            result.addProperty("strategy", StrategyDetector.describe(mc));
+            String strategy = StrategyDetector.describe(mc);
+            result.addProperty("strategy", strategy);
+            JsonObject supports = new JsonObject();
+            supports.addProperty("dataOps", true);
+            supports.addProperty("entityOps", "direct".equals(strategy));
+            supports.addProperty("multiView", true);
+            result.add("supports", supports);
             result.addProperty("minY", mc.level.getMinY());
             result.addProperty("maxY", mc.level.getMaxY());
             int windowWidth = mc.getWindow().getWidth();
@@ -248,11 +267,17 @@ public final class MessageRouter {
                 LOGGER.warn("ignoring invalid job origin", e);
             }
         }
-        if (message.has("ops")) {
+        if (message.has("ops") && message.get("ops").isJsonArray()) {
             JsonArray blockTable = message.has("blockTable") && message.get("blockTable").isJsonArray()
                     ? message.getAsJsonArray("blockTable")
                     : null;
             pending.addOps(message.getAsJsonArray("ops"), blockTable);
+        }
+        if (message.has("dataOps") && message.get("dataOps").isJsonArray()) {
+            pending.addDataOps(message.getAsJsonArray("dataOps"));
+        }
+        if (message.has("entityOps") && message.get("entityOps").isJsonArray()) {
+            pending.addEntityOps(message.getAsJsonArray("entityOps"));
         }
         pending.touch();
         boolean last = message.has("last") && message.get("last").getAsBoolean();
@@ -262,13 +287,29 @@ public final class MessageRouter {
         PendingJob.Snapshot snapshot = pending.snapshotAndClear();
         pendingJobs.remove(jobId);
         String commandRequestId = requestId(message);
-        if (snapshot.ops().isEmpty()) {
+        if (snapshot.ops().isEmpty() && snapshot.dataOps().isEmpty() && snapshot.entityOps().isEmpty()) {
             JsonObject error = McpWebSocketServer.error(commandRequestId, "empty_job", "empty job");
             error.addProperty("jobId", jobId);
             server.send(connection, error);
             return;
         }
+        if (snapshot.dataOps().size() > MAX_DATA_OPS) {
+            JsonObject error = McpWebSocketServer.error(
+                    commandRequestId, "too_many_data_ops", "more than " + MAX_DATA_OPS + " block entity ops");
+            error.addProperty("jobId", jobId);
+            server.send(connection, error);
+            return;
+        }
+        if (snapshot.entityOps().size() > MAX_ENTITY_OPS) {
+            JsonObject error = McpWebSocketServer.error(
+                    commandRequestId, "too_many_entities", "more than " + MAX_ENTITY_OPS + " entity ops");
+            error.addProperty("jobId", jobId);
+            server.send(connection, error);
+            return;
+        }
         List<JsonObject> rawOps = snapshot.ops();
+        List<JsonObject> rawDataOps = snapshot.dataOps();
+        List<JsonObject> rawEntityOps = snapshot.entityOps();
         BlockPos origin = snapshot.origin();
         mc.execute(() -> {
             List<ResolvedOp> ops = new ArrayList<>(rawOps.size());
@@ -296,29 +337,145 @@ public final class MessageRouter {
                     }
                 }
             }
-            if (ops.isEmpty()) {
-                JsonObject error = McpWebSocketServer.error(commandRequestId, "invalid_job", "no valid blocks in job");
+
+            List<ResolvedDataOp> dataOps = new ArrayList<>(rawDataOps.size());
+            List<String> invalidDataSamples = new ArrayList<>();
+            int invalidData = 0;
+            for (JsonObject raw : rawDataOps) {
+                try {
+                    int x = raw.get("x").getAsInt();
+                    int y = raw.get("y").getAsInt();
+                    int z = raw.get("z").getAsInt();
+                    String nbt = raw.get("nbt").getAsString();
+                    if (nbt.length() > MAX_SNBT_LENGTH) {
+                        throw new IllegalArgumentException("NBT is longer than " + MAX_SNBT_LENGTH + " characters");
+                    }
+                    CompoundTag tag = TagParser.parseCompoundFully(nbt);
+                    dataOps.add(new ResolvedDataOp(new BlockPos(x, y, z), tag));
+                } catch (Exception e) {
+                    invalidData++;
+                    if (invalidDataSamples.size() < MAX_INVALID_REPORTED) {
+                        invalidDataSamples.add(describe(raw, e));
+                    }
+                }
+            }
+
+            List<ResolvedEntityOp> entityOps = new ArrayList<>(rawEntityOps.size());
+            List<String> invalidEntitySamples = new ArrayList<>();
+            int invalidEntities = 0;
+            for (JsonObject raw : rawEntityOps) {
+                try {
+                    int x = raw.get("x").getAsInt();
+                    int y = raw.get("y").getAsInt();
+                    int z = raw.get("z").getAsInt();
+                    Identifier id = Identifier.tryParse(raw.get("type").getAsString());
+                    if (id == null || !BuiltInRegistries.ENTITY_TYPE.containsKey(id)) {
+                        throw new IllegalArgumentException("unknown entity type");
+                    }
+                    String typeId = id.toString();
+                    if (!DecorAllowlist.allows(typeId)) {
+                        throw new IllegalArgumentException("entity type is not allowed for decorations");
+                    }
+                    EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(id);
+                    String nbt = raw.has("nbt") && !raw.get("nbt").isJsonNull()
+                            ? raw.get("nbt").getAsString()
+                            : "{}";
+                    if (nbt.length() > MAX_SNBT_LENGTH) {
+                        throw new IllegalArgumentException("NBT is longer than " + MAX_SNBT_LENGTH + " characters");
+                    }
+                    CompoundTag tag = TagParser.parseCompoundFully(nbt);
+                    float yaw = raw.has("yaw") && !raw.get("yaw").isJsonNull() ? raw.get("yaw").getAsFloat() : 0f;
+                    float pitch = raw.has("pitch") && !raw.get("pitch").isJsonNull() ? raw.get("pitch").getAsFloat() : 0f;
+                    Direction facing = null;
+                    if (raw.has("facing") && !raw.get("facing").isJsonNull()) {
+                        facing = Direction.byName(raw.get("facing").getAsString());
+                        if (facing == null) {
+                            throw new IllegalArgumentException("invalid entity facing");
+                        }
+                    }
+                    entityOps.add(new ResolvedEntityOp(
+                            typeId,
+                            type,
+                            new BlockPos(x, y, z),
+                            yaw,
+                            pitch,
+                            facing,
+                            tag));
+                } catch (Exception e) {
+                    invalidEntities++;
+                    if (invalidEntitySamples.size() < MAX_INVALID_REPORTED) {
+                        invalidEntitySamples.add(describe(raw, e));
+                    }
+                }
+            }
+
+            if (ops.isEmpty() && dataOps.isEmpty() && entityOps.isEmpty()) {
+                JsonObject error = McpWebSocketServer.error(
+                        commandRequestId, "invalid_job", "no valid blocks or decorations in job");
                 error.addProperty("jobId", jobId);
                 server.send(connection, error);
                 return;
             }
-            JobBounds bounds = JobBounds.ofOps(ops);
-            JobSafety safety = JobSafety.inspect(mc, ops, bounds);
+
+            PlacementStrategy detected = StrategyDetector.detect(mc);
+            if (!entityOps.isEmpty() && detected != null && "command".equals(detected.id())) {
+                JsonObject error = McpWebSocketServer.error(
+                        commandRequestId,
+                        "entity_unsupported_command",
+                        "decoration entities require the direct (singleplayer) placement strategy");
+                error.addProperty("jobId", jobId);
+                server.send(connection, error);
+                return;
+            }
+
+            JobBounds bounds = JobBounds.ofDecor(ops, dataOps, entityOps);
+            JobSafety safety = JobSafety.inspect(mc, ops, entityOps, bounds);
+            int total = ops.size() + dataOps.size() + entityOps.size();
             JsonObject queued = new JsonObject();
             queued.addProperty("type", "jobQueued");
             queued.addProperty("jobId", jobId);
-            queued.addProperty("total", ops.size());
+            queued.addProperty("total", total);
+            queued.addProperty("dataTotal", dataOps.size());
+            queued.addProperty("entityTotal", entityOps.size());
             queued.addProperty("invalid", invalid);
+            queued.addProperty("invalidData", invalidData);
+            queued.addProperty("invalidEntities", invalidEntities);
             JsonArray samples = new JsonArray();
             invalidSamples.forEach(samples::add);
             queued.add("invalidSamples", samples);
+            JsonArray dataSamples = new JsonArray();
+            invalidDataSamples.forEach(dataSamples::add);
+            queued.add("invalidDataSamples", dataSamples);
+            JsonArray entitySamples = new JsonArray();
+            invalidEntitySamples.forEach(entitySamples::add);
+            queued.add("invalidEntitySamples", entitySamples);
             addOrigin(queued, origin);
             addBounds(queued, bounds);
             addWarnings(queued, safety.warnings());
             queued.add("safety", safety.toJson());
             server.send(connection, queued);
-            executor.submit(new BuildJob(jobId, ops, false, origin, bounds, safety, System.currentTimeMillis()));
+            executor.submit(new BuildJob(
+                    jobId,
+                    ops,
+                    dataOps,
+                    entityOps,
+                    List.of(),
+                    List.of(),
+                    false,
+                    origin,
+                    bounds,
+                    safety,
+                    System.currentTimeMillis()));
         });
+    }
+
+    private static String describe(JsonObject raw, Exception error) {
+        String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+        String text = raw.toString();
+        if (text.length() > 160) {
+            text = text.substring(0, 160) + "…";
+        }
+        return message + ": " + text;
     }
 
     private void jobHistory(WebSocket connection, JsonObject message) {
@@ -438,6 +595,8 @@ public final class MessageRouter {
             json.addProperty("jobId", accepted.jobId());
             json.addProperty("strategy", accepted.strategy());
             json.addProperty("total", accepted.total());
+            json.addProperty("dataTotal", accepted.dataTotal());
+            json.addProperty("entityTotal", accepted.entityTotal());
             json.addProperty("undo", accepted.undo());
             addOrigin(json, accepted.origin());
             addBounds(json, accepted.bounds());
@@ -467,6 +626,8 @@ public final class MessageRouter {
             done.addProperty("total", outcome.total());
             done.addProperty("placed", outcome.placed());
             done.addProperty("skipped", outcome.skipped());
+            done.addProperty("dataApplied", outcome.dataApplied());
+            done.addProperty("entitiesApplied", outcome.entitiesApplied());
             done.addProperty("millis", outcome.millis());
             if (outcome.note() != null) {
                 done.addProperty("note", outcome.note());
@@ -501,6 +662,8 @@ public final class MessageRouter {
             addBounds(error, failure.bounds());
             error.addProperty("placed", failure.placed());
             error.addProperty("skipped", failure.skipped());
+            error.addProperty("dataApplied", failure.dataApplied());
+            error.addProperty("entitiesApplied", failure.entitiesApplied());
             addSkipStats(error, failure.skipReasons(), failure.skippedSamples(), failure.unverified());
             addWarnings(error, failure.warnings());
             error.addProperty("undoAvailable", failure.undoAvailable());
@@ -520,6 +683,8 @@ public final class MessageRouter {
             }
             done.addProperty("restored", outcome.restored());
             done.addProperty("skipped", outcome.skipped());
+            done.addProperty("dataApplied", outcome.dataApplied());
+            done.addProperty("entitiesApplied", outcome.entitiesApplied());
             if (outcome.note() != null) {
                 done.addProperty("note", outcome.note());
             }
@@ -538,15 +703,23 @@ public final class MessageRouter {
     }
 
     private static final class PendingJob {
-        record Snapshot(List<JsonObject> ops, BlockPos origin) {
+        record Snapshot(
+                List<JsonObject> ops,
+                List<JsonObject> dataOps,
+                List<JsonObject> entityOps,
+                BlockPos origin) {
         }
 
         private final List<JsonObject> ops = new ArrayList<>();
+        private final List<JsonObject> dataOps = new ArrayList<>();
+        private final List<JsonObject> entityOps = new ArrayList<>();
         private BlockPos origin;
         private long lastSeen = System.currentTimeMillis();
 
         synchronized void reset() {
             ops.clear();
+            dataOps.clear();
+            entityOps.clear();
             origin = null;
             lastSeen = System.currentTimeMillis();
         }
@@ -573,6 +746,20 @@ public final class MessageRouter {
             lastSeen = System.currentTimeMillis();
         }
 
+        synchronized void addDataOps(JsonArray array) {
+            for (int i = 0; i < array.size(); i++) {
+                dataOps.add(array.get(i).getAsJsonObject());
+            }
+            lastSeen = System.currentTimeMillis();
+        }
+
+        synchronized void addEntityOps(JsonArray array) {
+            for (int i = 0; i < array.size(); i++) {
+                entityOps.add(array.get(i).getAsJsonObject());
+            }
+            lastSeen = System.currentTimeMillis();
+        }
+
         synchronized void setOriginIfAbsent(BlockPos pos) {
             if (origin == null) {
                 origin = pos;
@@ -588,8 +775,14 @@ public final class MessageRouter {
         }
 
         synchronized Snapshot snapshotAndClear() {
-            Snapshot snapshot = new Snapshot(List.copyOf(ops), origin);
+            Snapshot snapshot = new Snapshot(
+                    List.copyOf(ops),
+                    List.copyOf(dataOps),
+                    List.copyOf(entityOps),
+                    origin);
             ops.clear();
+            dataOps.clear();
+            entityOps.clear();
             origin = null;
             return snapshot;
         }

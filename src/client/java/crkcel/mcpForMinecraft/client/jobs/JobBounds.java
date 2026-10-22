@@ -8,7 +8,14 @@ import java.util.List;
 
 public record JobBounds(int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
     public static JobBounds ofOps(List<ResolvedOp> ops) {
-        if (ops.isEmpty()) {
+        return ofDecor(ops, List.of(), List.of());
+    }
+
+    public static JobBounds ofDecor(
+            List<ResolvedOp> ops,
+            List<ResolvedDataOp> dataOps,
+            List<ResolvedEntityOp> entityOps) {
+        if (ops.isEmpty() && dataOps.isEmpty() && entityOps.isEmpty()) {
             return null;
         }
         int minX = Integer.MAX_VALUE;
@@ -26,11 +33,33 @@ public record JobBounds(int minX, int minY, int minZ, int maxX, int maxY, int ma
             maxY = Math.max(maxY, pos.getY());
             maxZ = Math.max(maxZ, pos.getZ());
         }
+        for (ResolvedDataOp op : dataOps) {
+            BlockPos pos = op.pos();
+            minX = Math.min(minX, pos.getX());
+            minY = Math.min(minY, pos.getY());
+            minZ = Math.min(minZ, pos.getZ());
+            maxX = Math.max(maxX, pos.getX());
+            maxY = Math.max(maxY, pos.getY());
+            maxZ = Math.max(maxZ, pos.getZ());
+        }
+        for (ResolvedEntityOp op : entityOps) {
+            BlockPos pos = op.pos();
+            minX = Math.min(minX, pos.getX());
+            minY = Math.min(minY, pos.getY());
+            minZ = Math.min(minZ, pos.getZ());
+            maxX = Math.max(maxX, pos.getX());
+            maxY = Math.max(maxY, pos.getY());
+            maxZ = Math.max(maxZ, pos.getZ());
+        }
         return new JobBounds(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     public static JobBounds ofEntries(List<UndoJournal.Entry> entries) {
-        if (entries.isEmpty()) {
+        return ofEntries(entries, List.of());
+    }
+
+    public static JobBounds ofEntries(List<UndoJournal.Entry> entries, List<BeSnapshot> beSnapshots) {
+        if (entries.isEmpty() && beSnapshots.isEmpty()) {
             return null;
         }
         int minX = Integer.MAX_VALUE;
@@ -41,6 +70,15 @@ public record JobBounds(int minX, int minY, int minZ, int maxX, int maxY, int ma
         int maxZ = Integer.MIN_VALUE;
         for (UndoJournal.Entry entry : entries) {
             BlockPos pos = entry.pos();
+            minX = Math.min(minX, pos.getX());
+            minY = Math.min(minY, pos.getY());
+            minZ = Math.min(minZ, pos.getZ());
+            maxX = Math.max(maxX, pos.getX());
+            maxY = Math.max(maxY, pos.getY());
+            maxZ = Math.max(maxZ, pos.getZ());
+        }
+        for (BeSnapshot snapshot : beSnapshots) {
+            BlockPos pos = snapshot.pos();
             minX = Math.min(minX, pos.getX());
             minY = Math.min(minY, pos.getY());
             minZ = Math.min(minZ, pos.getZ());

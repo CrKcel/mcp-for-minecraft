@@ -2,6 +2,7 @@ package crkcel.mcpForMinecraft.client.jobs;
 
 import crkcel.mcpForMinecraft.client.jobs.placement.PlacementStrategy;
 import crkcel.mcpForMinecraft.client.util.Blocks;
+import net.minecraft.core.BlockPos;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -19,16 +20,24 @@ public final class SkipStats {
     private final Map<String, Integer> sampledPerReason = new HashMap<>();
 
     public void add(String reason, ResolvedOp op, String detail) {
+        add(reason, op.pos(), Blocks.stringify(op.state()), detail);
+    }
+
+    public void addDecor(String reason, BlockPos pos, String detail) {
+        add(reason, pos, null, detail);
+    }
+
+    public void add(String reason, BlockPos pos, String block, String detail) {
         counts.merge(reason, 1, Integer::sum);
         int sampled = sampledPerReason.getOrDefault(reason, 0);
         if (samples.size() < MAX_TOTAL_SAMPLES && sampled < MAX_PER_REASON) {
             sampledPerReason.put(reason, sampled + 1);
             samples.add(new SkipSample(
                     reason,
-                    op.pos().getX(),
-                    op.pos().getY(),
-                    op.pos().getZ(),
-                    Blocks.stringify(op.state()),
+                    pos.getX(),
+                    pos.getY(),
+                    pos.getZ(),
+                    block,
                     detail));
         }
     }

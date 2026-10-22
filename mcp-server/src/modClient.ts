@@ -1,12 +1,12 @@
 import WebSocket from "ws";
 import { randomUUID } from "node:crypto";
-import { packOps } from "./opCodec.js";
+import { packJobChunks } from "./opCodec.js";
 import type {
   Bounds,
   JobHistoryResult,
+  JobPayload,
   JobResult,
   JobSafety,
-  Op,
   Palette,
   PlayerState,
   RunCommandResult,
@@ -32,6 +32,12 @@ interface JobState {
   bbox: Bounds | null;
   invalid?: number;
   invalidSamples?: string[];
+  invalidData?: number;
+  invalidDataSamples?: string[];
+  invalidEntities?: number;
+  invalidEntitySamples?: string[];
+  requestedData?: number;
+  requestedEntities?: number;
   warnings?: string[];
   safety?: JobSafety | null;
 }
@@ -54,7 +60,7 @@ export interface ReconnectInfo {
   scheduled: boolean;
 }
 
-const PROTOCOL = 5;
+const PROTOCOL = 6;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
@@ -249,6 +255,16 @@ export class ModClient {
         if (job) {
           job.invalid = message.invalid ?? 0;
           job.invalidSamples = Array.isArray(message.invalidSamples) ? message.invalidSamples : [];
+          job.invalidData = message.invalidData ?? 0;
+          job.invalidDataSamples = Array.isArray(message.invalidDataSamples)
+            ? message.invalidDataSamples
+            : [];
+          job.invalidEntities = message.invalidEntities ?? 0;
+          job.invalidEntitySamples = Array.isArray(message.invalidEntitySamples)
+            ? message.invalidEntitySamples
+            : [];
+          job.requestedData = message.dataTotal ?? 0;
+          job.requestedEntities = message.entityTotal ?? 0;
           job.warnings = Array.isArray(message.warnings) ? message.warnings : [];
           job.safety = message.safety ?? null;
         }
@@ -305,6 +321,15 @@ export class ModClient {
             warnings: Array.isArray(message.warnings) ? message.warnings : job.warnings ?? [],
             invalid: job.invalid,
             invalidSamples: job.invalidSamples,
+            invalidData: job.invalidData,
+            invalidDataSamples: job.invalidDataSamples,
+            invalidEntities: job.invalidEntities,
+            invalidEntitySamples: job.invalidEntitySamples,
+            requestedData: job.requestedData ?? 0,
+            dataApplied: message.dataApplied ?? 0,
+            requestedEntities: job.requestedEntities ?? 0,
+            entitiesApplied: message.entitiesApplied ?? 0,
+            decorSkipped: message.decorSkipped ?? 0,
             safety: job.safety ?? null,
             pausedDuringJob: message.pausedDuringJob,
             windowActive: message.windowActive,
@@ -534,29 +559,32 @@ export class ModClient {
     return this.request<RunCommandResult>({ type: "command", command, waitTicks }, 30000);
   }
 
-  async runJob(ops: Op[], timeoutMs: number, meta?: JobMeta): Promise<JobResult> {
+  async runJob(payload: JobPayload, timeoutMs: number, meta?: JobMeta): Promise<JobResult> {
     await this.ensureConnected();
     const jobId = `j_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
     const origin = meta?.origin ?? null;
     const bbox = meta?.bbox ?? null;
-    const job: JobState = { done: 0, total: ops.length, origin, bbox };
+    const chunks = packJobChunks(payload.ops, payload.dataOps, payload.entityOps, CHUNK_SIZE);
+    const total = payload.ops.length + payload.dataOps.length + payload.entityOps.length;
+    const job: JobState = { done: 0, total, origin, bbox };
     const completion = new Promise<JobResult>((resolve, reject) => {
       job.resolve = resolve;
       job.reject = reject;
     });
     this.jobs.set(jobId, job);
     try {
-      for (let offset = 0, seq = 0; offset < ops.length; offset += CHUNK_SIZE, seq++) {
-        const chunk = ops.slice(offset, offset + CHUNK_SIZE);
-        const packed = packOps(chunk);
+      for (let seq = 0; seq < chunks.length; seq++) {
+        const packed = chunks[seq];
         await this.sendRaw({
           type: "buildJob",
           jobId,
           seq,
-          last: offset + CHUNK_SIZE >= ops.length,
+          last: seq === chunks.length - 1,
           origin,
           blockTable: packed.blockTable,
           ops: packed.ops,
+          ...(packed.dataOps ? { dataOps: packed.dataOps } : {}),
+          ...(packed.entityOps ? { entityOps: packed.entityOps } : {}),
         });
       }
     } catch (error) {
@@ -583,12 +611,18 @@ export class ModClient {
       status: "running",
       jobId,
       done: state?.done ?? 0,
-      total: state?.total ?? ops.length,
+      total: state?.total ?? total,
       strategy: state?.strategy,
       origin,
       bbox,
       invalid: job.invalid,
       invalidSamples: job.invalidSamples,
+      invalidData: job.invalidData,
+      invalidDataSamples: job.invalidDataSamples,
+      invalidEntities: job.invalidEntities,
+      invalidEntitySamples: job.invalidEntitySamples,
+      requestedData: job.requestedData ?? 0,
+      requestedEntities: job.requestedEntities ?? 0,
       warnings: job.warnings,
       safety: job.safety ?? null,
     };
