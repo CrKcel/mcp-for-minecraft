@@ -29,13 +29,13 @@ public class McpForMinecraftClient implements ClientModInitializer {
         server.setRouter(router);
         server.start();
 
-        ClientTickEvents.END_CLIENT_TICK.register(client -> router.tick());
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+        ClientTickEvents.END_CLIENT_TICK.register(_ -> router.tick());
+        ClientPlayConnectionEvents.JOIN.register((_, _, _) -> {
             palette.reset();
             palette.startIfNeeded();
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> router.onGameDisconnect());
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+        ClientPlayConnectionEvents.DISCONNECT.register((_, _) -> router.onGameDisconnect());
+        ClientLifecycleEvents.CLIENT_STOPPING.register(_ -> {
             screenshots.abort();
             router.onGameDisconnect();
             FreecamController.setActive(false);

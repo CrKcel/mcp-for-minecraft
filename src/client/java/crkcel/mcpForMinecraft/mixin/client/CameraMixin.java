@@ -18,7 +18,7 @@ public abstract class CameraMixin {
     protected abstract void setPosition(Vec3 position);
 
     @Shadow
-    protected abstract void setRotation(float yaw, float pitch);
+    protected abstract void setRotation(float yRot, float xRot);
 
     /**
      * Applies the detached pose before the cull frustum is prepared. Injecting at
@@ -29,8 +29,7 @@ public abstract class CameraMixin {
             method = "update",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/minecraft/client/Camera;getViewRotationMatrix(Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;",
-                    shift = At.Shift.BEFORE))
+                    target = "Lnet/minecraft/client/Camera;getViewRotationMatrix(Lorg/joml/Matrix4f;)Lorg/joml/Matrix4f;"))
     private void mcpForMinecraft$applyFreecamBeforeCullFrustum(DeltaTracker deltaTracker, CallbackInfo ci) {
         if (FreecamController.isActive()) {
             setPosition(FreecamController.position());
@@ -44,7 +43,7 @@ public abstract class CameraMixin {
      * when it is inside or behind the build.
      */
     @Inject(method = "getMaxZoom", at = @At("HEAD"), cancellable = true)
-    private void mcpForMinecraft$disableFreecamCollision(float distance, CallbackInfoReturnable<Float> cir) {
+    private void mcpForMinecraft$disableFreecamCollision(float cameraDist, CallbackInfoReturnable<Float> cir) {
         if (FreecamController.isActive()) {
             cir.setReturnValue(0.0F);
         }
@@ -52,7 +51,7 @@ public abstract class CameraMixin {
 
     /** Blocks any residual positional nudge (collision/sleep offsets) while the freecam owns the pose. */
     @Inject(method = "move", at = @At("HEAD"), cancellable = true)
-    private void mcpForMinecraft$freezeFreecamPose(float dy, float dx, float dz, CallbackInfo ci) {
+    private void mcpForMinecraft$freezeFreecamPose(float forwards, float up, float right, CallbackInfo ci) {
         if (FreecamController.isActive()) {
             ci.cancel();
         }

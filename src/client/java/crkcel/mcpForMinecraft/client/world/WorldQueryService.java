@@ -107,9 +107,6 @@ public final class WorldQueryService {
 
     private JsonObject queryBlocks(Level level, QueryContext context, String source) {
         QuerySpec spec = context.spec;
-        int width = spec.x2 - spec.x1 + 1;
-        int height = spec.y2 - spec.y1 + 1;
-        int depth = spec.z2 - spec.z1 + 1;
         int chunkX1 = spec.x1 >> 4;
         int chunkX2 = spec.x2 >> 4;
         int chunkZ1 = spec.z1 >> 4;
@@ -404,7 +401,7 @@ public final class WorldQueryService {
 
         int limit = DEFAULT_LIMIT;
         if (message.has("limit")) {
-            limit = Math.max(1, Math.min(MAX_RETURNED, message.get("limit").getAsInt()));
+            limit = Math.clamp(message.get("limit").getAsInt(), 1, MAX_RETURNED);
         }
         boolean skipAir = !message.has("skipAir") || message.get("skipAir").getAsBoolean();
         boolean summary = message.has("summary") && message.get("summary").getAsBoolean();

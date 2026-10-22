@@ -15,11 +15,6 @@ public final class UndoJournal {
     private final List<Entry> entries = new ArrayList<>();
     private final Set<Long> seen = new HashSet<>();
 
-    public void begin() {
-        entries.clear();
-        seen.clear();
-    }
-
     public void record(BlockPos pos, BlockState previous) {
         if (entries.size() >= MAX_ENTRIES || !seen.add(pos.asLong())) {
             return;
@@ -37,11 +32,6 @@ public final class UndoJournal {
 
     public List<Entry> entries() {
         return List.copyOf(entries);
-    }
-
-    public void clear() {
-        entries.clear();
-        seen.clear();
     }
 
     public record Entry(BlockPos pos, BlockState state) {

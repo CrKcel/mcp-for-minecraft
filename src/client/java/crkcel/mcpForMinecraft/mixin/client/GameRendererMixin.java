@@ -34,7 +34,7 @@ public abstract class GameRendererMixin implements GlobalSettingsAccess {
     public abstract GameRenderState gameRenderState();
 
     @Inject(method = "renderItemInHand", at = @At("HEAD"), cancellable = true)
-    private void mcpForMinecraft$hideHandInFreecam(CameraRenderState state, float partialTick, Matrix4fc projection, CallbackInfo ci) {
+    private void mcpForMinecraft$hideHandInFreecam(CameraRenderState cameraState, float deltaPartialTick, Matrix4fc modelViewMatrix, CallbackInfo ci) {
         if (FreecamController.isActive()) {
             ci.cancel();
         }

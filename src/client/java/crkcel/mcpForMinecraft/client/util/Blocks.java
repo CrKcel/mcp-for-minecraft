@@ -37,10 +37,10 @@ public final class Blocks {
         if (location == null) {
             return null;
         }
-        Block block = BuiltInRegistries.BLOCK.getValue(location);
-        if (block == null) {
+        if (!BuiltInRegistries.BLOCK.containsKey(location)) {
             return null;
         }
+        Block block = BuiltInRegistries.BLOCK.getValue(location);
         BlockState state = block.defaultBlockState();
         if (properties != null && !properties.isBlank()) {
             for (String pair : properties.split(",")) {
@@ -64,10 +64,7 @@ public final class Blocks {
                 continue;
             }
             Optional<? extends Comparable> parsed = property.getValue(value);
-            if (parsed.isEmpty()) {
-                return null;
-            }
-            return state.setValue((Property) property, parsed.get());
+            return parsed.map(parsedValue -> state.setValue((Property) property, parsedValue)).orElse(null);
         }
         return null;
     }

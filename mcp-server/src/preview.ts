@@ -337,7 +337,7 @@ export function previewBlockAlpha(spec: string): number {
  */
 export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOptions = {}): PreviewResult {
   const width = Math.max(128, Math.min(2048, options.size ?? 768));
-  const height = width;
+  const height = Math.max(128, Math.min(2048, options.size ?? 768));
   const view: PreviewView = options.view ?? "iso";
   const background = toRgb255(options.background ?? "#151a21");
   const colors = new Map<string, Rgb255>();

@@ -46,10 +46,6 @@ public final class UndoHistory {
         return stack.size();
     }
 
-    public int totalEntries() {
-        return totalEntries;
-    }
-
     public boolean isEmpty() {
         return stack.isEmpty();
     }

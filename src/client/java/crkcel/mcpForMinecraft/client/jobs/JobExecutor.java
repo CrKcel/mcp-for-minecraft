@@ -111,7 +111,7 @@ public final class JobExecutor {
             Iterator<BuildJob> iterator = queue.iterator();
             while (iterator.hasNext()) {
                 BuildJob queued = iterator.next();
-                if (queued.id.equals(jobId)) {
+                if (queued.id().equals(jobId)) {
                     iterator.remove();
                     recordCancelledBeforeStart(queued, "cancelled before start");
                     found = true;
@@ -119,7 +119,7 @@ public final class JobExecutor {
                 }
             }
         }
-        if (current != null && (jobId == null || current.id.equals(jobId))) {
+        if (current != null && (jobId == null || current.id().equals(jobId))) {
             cancelled = true;
             found = true;
             if (!inFlight) {
@@ -180,7 +180,7 @@ public final class JobExecutor {
     }
 
     public String currentJobId() {
-        return current == null ? null : current.id;
+        return current == null ? null : current.id();
     }
 
     public int currentDone() {
@@ -188,11 +188,7 @@ public final class JobExecutor {
     }
 
     public int currentTotal() {
-        return current == null ? 0 : current.ops.size();
-    }
-
-    public String currentStrategy() {
-        return strategy == null ? null : strategy.id();
+        return current == null ? 0 : current.ops().size();
     }
 
     public int queued() {
@@ -241,7 +237,7 @@ public final class JobExecutor {
         if (inFlight) {
             return;
         }
-        if (index >= current.ops.size()) {
+        if (index >= current.ops().size()) {
             finish(cancelled ? "cancelled" : null);
             return;
         }
@@ -260,12 +256,12 @@ public final class JobExecutor {
             String message = "no placement strategy available (requires singleplayer, op level 2, or creative mode)";
             recordNoStrategy(failedJob, message);
             listener.failed(new JobFailure(
-                    failedJob.id,
+                    failedJob.id(),
                     message,
                     "no_strategy",
                     null,
-                    failedJob.origin,
-                    failedJob.bounds,
+                    failedJob.origin(),
+                    failedJob.bounds(),
                     0,
                     0,
                     Map.of(),
@@ -278,7 +274,7 @@ public final class JobExecutor {
         }
         pauseGuard.acquire();
         pausedDuringJob = pausedOrUnfocused();
-        activeJournal = current.undo ? null : new UndoJournal();
+        activeJournal = current.undo() ? null : new UndoJournal();
         skipStats.clear();
         runtimeWarnings.clear();
         index = 0;
@@ -290,22 +286,22 @@ public final class JobExecutor {
         startedAt = System.currentTimeMillis();
         lastProgressAt = startedAt;
         listener.accepted(new JobAccepted(
-                current.id,
+                current.id(),
                 strategy.id(),
-                current.ops.size(),
-                current.undo,
-                current.origin,
-                current.bounds,
-                current.safety,
+                current.ops().size(),
+                current.undo(),
+                current.origin(),
+                current.bounds(),
+                current.safety(),
                 warningsFor(current)));
-        listener.progress(current.id, 0, current.ops.size());
+        listener.progress(current.id(), 0, current.ops().size());
     }
 
     private void step() {
         int budget = Math.max(1, strategy.opsPerTick());
-        int end = Math.min(index + budget, current.ops.size());
-        List<ResolvedOp> batch = current.ops.subList(index, end);
-        if (!current.undo && activeJournal != null && mc.level != null) {
+        int end = Math.min(index + budget, current.ops().size());
+        List<ResolvedOp> batch = current.ops().subList(index, end);
+        if (!current.undo() && activeJournal != null && mc.level != null) {
             for (ResolvedOp op : batch) {
                 try {
                     activeJournal.record(op.pos(), mc.level.getBlockState(op.pos()));
@@ -351,9 +347,9 @@ public final class JobExecutor {
 
     private void maybeProgress() {
         long now = System.currentTimeMillis();
-        if (now - lastProgressAt >= 250 || index >= current.ops.size()) {
+        if (now - lastProgressAt >= 250 || index >= current.ops().size()) {
             lastProgressAt = now;
-            listener.progress(current.id, index, current.ops.size());
+            listener.progress(current.id(), index, current.ops().size());
         }
     }
 
@@ -362,7 +358,7 @@ public final class JobExecutor {
         if (job == null) {
             return;
         }
-        int total = job.ops.size();
+        int total = job.ops().size();
         int placed = Math.max(0, index - skipped);
         long millis = System.currentTimeMillis() - startedAt;
         String strategyId = strategy == null ? null : strategy.id();
@@ -372,14 +368,14 @@ public final class JobExecutor {
         int unverifiedCount = unverified;
         String dimension = dimension();
 
-        if (job.undo) {
+        if (job.undo()) {
             UndoRecord target = undoTarget;
             String requestId = activeUndoRequestId;
             undoTarget = null;
             activeUndoRequestId = null;
             boolean partial = "cancelled".equals(note) || (skipped > 0 && !"direct".equals(strategyId));
-            boolean popped = !"cancelled".equals(note) && target != null && history.removeIdentity(target);
-            JobBounds bbox = target == null ? job.bounds : target.bounds();
+            boolean popped = !"cancelled".equals(note) && history.removeIdentity(target);
+            JobBounds bbox = target == null ? job.bounds() : target.bounds();
             UndoRecord next = history.peek();
             boolean paused = mc.isPaused();
             boolean windowActive = mc.isWindowActive();
@@ -408,11 +404,11 @@ public final class JobExecutor {
                     serverPaused,
                     pauseSuppressed);
             recentJobs.add(new RecentJobs.Entry(
-                    job.id,
+                    job.id(),
                     "undo",
                     dimension,
                     strategyId,
-                    job.origin,
+                    job.origin(),
                     bbox,
                     total,
                     placed,
@@ -425,7 +421,7 @@ public final class JobExecutor {
                     "cancelled".equals(note) ? "undo_cancelled" : "undo_completed",
                     !history.isEmpty(),
                     depth,
-                    job.createdAt,
+                    job.createdAt(),
                     paused,
                     pausedDuringJobValue,
                     windowActive,
@@ -440,7 +436,7 @@ public final class JobExecutor {
             List<UndoJournal.Entry> entries = activeJournal.entries();
             JobBounds bounds = JobBounds.ofEntries(entries);
             history.push(new UndoRecord(
-                    job.id,
+                    job.id(),
                     dimension,
                     bounds,
                     entries,
@@ -462,15 +458,15 @@ public final class JobExecutor {
         clearCurrent();
         pauseGuard.release();
         JobOutcome outcome = new JobOutcome(
-                job.id,
+                job.id(),
                 strategyId,
                 total,
                 placed,
                 skipped,
                 millis,
                 note,
-                job.origin,
-                job.bounds,
+                job.origin(),
+                job.bounds(),
                 reasons,
                 samples,
                 unverifiedCount,
@@ -485,12 +481,12 @@ public final class JobExecutor {
                 pauseSuppressed,
                 viewMayBeStale);
         recentJobs.add(new RecentJobs.Entry(
-                job.id,
+                job.id(),
                 "build",
                 dimension,
                 strategyId,
-                job.origin,
-                job.bounds,
+                job.origin(),
+                job.bounds(),
                 total,
                 placed,
                 skipped,
@@ -502,7 +498,7 @@ public final class JobExecutor {
                 "cancelled".equals(note) ? "cancelled" : "completed",
                 !history.isEmpty(),
                 depth,
-                job.createdAt,
+                job.createdAt(),
                 paused,
                 pausedDuringJobValue,
                 windowActive,
@@ -524,13 +520,13 @@ public final class JobExecutor {
         Map<String, Integer> reasons = skipStats.counts();
         List<SkipSample> samples = skipStats.samples();
         int unverifiedCount = unverified;
-        String requestId = job.undo ? activeUndoRequestId : null;
+        String requestId = job.undo() ? activeUndoRequestId : null;
 
-        if (!job.undo && activeJournal != null && !activeJournal.isEmpty()) {
+        if (!job.undo() && activeJournal != null && !activeJournal.isEmpty()) {
             List<UndoJournal.Entry> entries = activeJournal.entries();
             JobBounds bounds = JobBounds.ofEntries(entries);
             history.push(new UndoRecord(
-                    job.id,
+                    job.id(),
                     dimension,
                     bounds,
                     entries,
@@ -552,13 +548,13 @@ public final class JobExecutor {
         clearCurrent();
         pauseGuard.release();
         recentJobs.add(new RecentJobs.Entry(
-                job.id,
-                job.undo ? "undo" : "build",
+                job.id(),
+                job.undo() ? "undo" : "build",
                 dimension,
                 strategyId,
-                job.origin,
-                job.bounds,
-                job.ops.size(),
+                job.origin(),
+                job.bounds(),
+                job.ops().size(),
                 placed,
                 skipped,
                 reasons,
@@ -566,10 +562,10 @@ public final class JobExecutor {
                 unverifiedCount,
                 millis,
                 message,
-                job.undo ? "undo_failed" : "failed",
+                job.undo() ? "undo_failed" : "failed",
                 !history.isEmpty(),
                 depth,
-                job.createdAt,
+                job.createdAt(),
                 paused,
                 pausedDuringJobValue,
                 windowActive,
@@ -577,12 +573,12 @@ public final class JobExecutor {
                 pauseSuppressed,
                 warnings));
         listener.failed(new JobFailure(
-                job.id,
+                job.id(),
                 message,
                 "placement_error",
                 requestId,
-                job.origin,
-                job.bounds,
+                job.origin(),
+                job.bounds(),
                 placed,
                 skipped,
                 reasons,
@@ -598,13 +594,13 @@ public final class JobExecutor {
             return;
         }
         recentJobs.add(new RecentJobs.Entry(
-                job.id,
+                job.id(),
                 "build",
                 dimension(),
                 null,
-                job.origin,
-                job.bounds,
-                job.ops.size(),
+                job.origin(),
+                job.bounds(),
+                job.ops().size(),
                 0,
                 0,
                 Map.of(),
@@ -615,7 +611,7 @@ public final class JobExecutor {
                 "no_strategy",
                 hasUndo(),
                 undoDepth(),
-                job.createdAt,
+                job.createdAt(),
                 mc.isPaused(),
                 false,
                 mc.isWindowActive(),
@@ -626,13 +622,13 @@ public final class JobExecutor {
 
     private void recordCancelledBeforeStart(BuildJob job, String note) {
         recentJobs.add(new RecentJobs.Entry(
-                job.id,
-                job.undo ? "undo" : "build",
+                job.id(),
+                job.undo() ? "undo" : "build",
                 dimension(),
                 null,
-                job.origin,
-                job.bounds,
-                job.ops.size(),
+                job.origin(),
+                job.bounds(),
+                job.ops().size(),
                 0,
                 0,
                 Map.of(),
@@ -643,7 +639,7 @@ public final class JobExecutor {
                 "cancelled",
                 hasUndo(),
                 undoDepth(),
-                job.createdAt,
+                job.createdAt(),
                 mc.isPaused(),
                 false,
                 mc.isWindowActive(),
@@ -654,8 +650,8 @@ public final class JobExecutor {
 
     private List<String> warningsFor(BuildJob job) {
         List<String> warnings = new ArrayList<>();
-        if (job.safety != null) {
-            warnings.addAll(job.safety.warnings());
+        if (job.safety() != null) {
+            warnings.addAll(job.safety().warnings());
         }
         for (String warning : runtimeWarnings) {
             if (!warnings.contains(warning)) {
@@ -666,7 +662,7 @@ public final class JobExecutor {
     }
 
     private List<String> safetyWarnings(BuildJob job) {
-        return job.safety == null ? List.of() : job.safety.warnings();
+        return job.safety() == null ? List.of() : job.safety().warnings();
     }
 
     private void clearCurrent() {

@@ -6,6 +6,7 @@ import com.mojang.blaze3d.GpuFormat;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.GpuTexture;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
@@ -223,18 +224,7 @@ public final class ScreenshotService {
                 request.camera.warnings.forEach(cameraWarnings::add);
                 result.add("cameraWarnings", cameraWarnings);
 
-                List<String> warnings = new ArrayList<>();
-                if (request.wasPaused) {
-                    warnings.add("The game was paused when this view was requested; it was resumed for the capture. "
-                            + "If recent block changes are missing, focus the game window and retry.");
-                } else if (!request.windowActive) {
-                    warnings.add("The game window was not focused during the capture; rendering may have been throttled.");
-                }
-                if (!request.allSectionsRendered) {
-                    warnings.add("Some chunk sections were still compiling when the frame was grabbed; "
-                            + "retry with a larger settleTicks if the image contains gaps.");
-                }
-                warnings.addAll(request.camera.warnings);
+                List<String> warnings = collectWarnings(request);
                 if (!warnings.isEmpty()) {
                     result.addProperty("warning", String.join(" ", warnings));
                 }
@@ -261,6 +251,22 @@ public final class ScreenshotService {
         }
     }
 
+    private static List<String> collectWarnings(Pending request) {
+        List<String> warnings = new ArrayList<>();
+        if (request.wasPaused) {
+            warnings.add("The game was paused when this view was requested; it was resumed for the capture. "
+                    + "If recent block changes are missing, focus the game window and retry.");
+        } else if (!request.windowActive) {
+            warnings.add("The game window was not focused during the capture; rendering may have been throttled.");
+        }
+        if (!request.allSectionsRendered) {
+            warnings.add("Some chunk sections were still compiling when the frame was grabbed; "
+                    + "retry with a larger settleTicks if the image contains gaps.");
+        }
+        warnings.addAll(request.camera.warnings);
+        return warnings;
+    }
+
     private CameraSafety checkCamera(Vec3 position) {
         BlockPos pos = BlockPos.containing(position);
         if (mc.level == null) {
@@ -285,7 +291,7 @@ public final class ScreenshotService {
         if (inFluid) {
             warnings.add("The camera is inside a fluid.");
         }
-        return new CameraSafety(loaded, inSolid, inFluid, Blocks.stringify(state), List.copyOf(warnings));
+        return new CameraSafety(true, inSolid, inFluid, Blocks.stringify(state), List.copyOf(warnings));
     }
 
     private boolean isServerPaused() {
@@ -297,7 +303,7 @@ public final class ScreenshotService {
             return fallback;
         }
         try {
-            return Math.max(min, Math.min(max, message.get(key).getAsInt()));
+            return Math.clamp(message.get(key).getAsInt(), min, max);
         } catch (RuntimeException ignored) {
             return fallback;
         }
@@ -367,7 +373,7 @@ public final class ScreenshotService {
             this.width = width;
             this.height = height;
             this.maxWidth = maxWidth;
-            this.framesBudget = Math.max(MIN_CAPTURE_FRAMES, Math.min(MAX_CAPTURE_FRAMES, framesBudget));
+            this.framesBudget = Math.clamp(framesBudget, MIN_CAPTURE_FRAMES, MAX_CAPTURE_FRAMES);
             this.wasPaused = wasPaused;
             this.windowActive = windowActive;
             this.serverPaused = serverPaused;
@@ -416,7 +422,11 @@ public final class ScreenshotService {
                 mc.getWindow().setHeight(height);
                 mc.gameRenderer.mainRenderTarget().resize(width, height);
 
-                GpuFormat format = mc.gameRenderer.mainRenderTarget().getColorTexture().getFormat();
+                GpuTexture mainColorTexture = mc.gameRenderer.mainRenderTarget().getColorTexture();
+                if (mainColorTexture == null) {
+                    throw new IllegalStateException("main render target has no color texture");
+                }
+                GpuFormat format = mainColorTexture.getFormat();
                 captureTarget = new TextureTarget("mcp-screenshot", width, height, false, format);
 
                 // Force the chunk-visibility graph to rebuild around the freecam; otherwise
@@ -453,9 +463,14 @@ public final class ScreenshotService {
                 }
                 pauseSuppressed = pauseGuard.isSuppressed();
 
+                GpuTexture sourceTexture = mc.gameRenderer.mainRenderTarget().getColorTexture();
+                GpuTexture targetTexture = captureTarget.getColorTexture();
+                if (sourceTexture == null || targetTexture == null) {
+                    throw new IllegalStateException("screenshot color texture is unavailable");
+                }
                 RenderSystem.getDevice().createCommandEncoder().copyTextureToTexture(
-                        mc.gameRenderer.mainRenderTarget().getColorTexture(),
-                        captureTarget.getColorTexture(),
+                        sourceTexture,
+                        targetTexture,
                         0,
                         0,
                         0,

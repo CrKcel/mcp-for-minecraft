@@ -97,8 +97,7 @@ public final class MessageRouter {
     public void handle(WebSocket connection, JsonObject message) {
         String type = message.get("type").getAsString();
         switch (type) {
-            case "playerState" -> playerState(connection, requestId(message));
-            case "status" -> playerState(connection, requestId(message));
+            case "playerState", "status" -> playerState(connection, requestId(message));
             case "buildJob" -> onBuildChunk(connection, message);
             case "cancelJob" -> {
                 String requestId = requestId(message);
@@ -217,7 +216,7 @@ public final class MessageRouter {
             server.send(connection, McpWebSocketServer.error(requestId(message), "missing jobId"));
             return;
         }
-        PendingJob pending = pendingJobs.computeIfAbsent(jobId, id -> new PendingJob());
+        PendingJob pending = pendingJobs.computeIfAbsent(jobId, _ -> new PendingJob());
         int seq = -1;
         if (message.has("seq")) {
             try {
@@ -320,7 +319,7 @@ public final class MessageRouter {
         int limit = 20;
         if (message.has("limit")) {
             try {
-                limit = Math.max(1, Math.min(100, message.get("limit").getAsInt()));
+                limit = Math.clamp(message.get("limit").getAsInt(), 1, 100);
             } catch (RuntimeException ignored) {
                 // keep default
             }
@@ -388,11 +387,11 @@ public final class MessageRouter {
         }
     }
 
-    private static void addBounds(JsonObject target, String key, JobBounds bounds) {
+    private static void addUndoBounds(JsonObject target, JobBounds bounds) {
         if (bounds == null) {
-            target.add(key, JsonNull.INSTANCE);
+            target.add("undoBbox", JsonNull.INSTANCE);
         } else {
-            target.add(key, bounds.toJson());
+            target.add("undoBbox", bounds.toJson());
         }
     }
 
@@ -469,7 +468,7 @@ public final class MessageRouter {
             addWarnings(done, outcome.warnings());
             done.addProperty("undoAvailable", outcome.undoAvailable());
             done.addProperty("undoDepth", outcome.undoDepth());
-            addBounds(done, "undoBbox", outcome.undoBbox());
+            addUndoBounds(done, outcome.undoBbox());
             addOrigin(done, outcome.origin());
             addBounds(done, outcome.bounds());
             done.addProperty("paused", outcome.paused());
@@ -520,7 +519,7 @@ public final class MessageRouter {
             addSkipStats(done, outcome.skipReasons(), outcome.skippedSamples(), outcome.unverified());
             addBounds(done, outcome.bbox());
             done.addProperty("undoDepth", outcome.undoDepth());
-            addBounds(done, "undoBbox", outcome.undoBbox());
+            addUndoBounds(done, outcome.undoBbox());
             done.addProperty("partial", outcome.partial());
             done.addProperty("popped", outcome.popped());
             done.addProperty("paused", outcome.paused());

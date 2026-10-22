@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -132,7 +133,7 @@ public final class PaletteService {
 
     private String computeHash() throws Exception {
         List<Identifier> blockIds = new ArrayList<>(BuiltInRegistries.BLOCK.keySet());
-        blockIds.sort((a, b) -> a.toString().compareTo(b.toString()));
+        blockIds.sort(Comparator.comparing(Identifier::toString));
         String packs = String.join(",", mc.getResourcePackRepository().getSelectedIds());
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         digest.update(packs.getBytes(StandardCharsets.UTF_8));
@@ -142,10 +143,7 @@ public final class PaletteService {
             digest.update((byte) '\n');
             digest.update(id.toString().getBytes(StandardCharsets.UTF_8));
             Block block = BuiltInRegistries.BLOCK.getValue(id);
-            if (block == null) {
-                continue;
-            }
-            List<String> tags = new ArrayList<>(block.builtInRegistryHolder().tags()
+            List<String> tags = new ArrayList<>(BuiltInRegistries.BLOCK.wrapAsHolder(block).tags()
                     .map(tag -> tag.location().toString())
                     .toList());
             tags.sort(String::compareTo);
@@ -160,12 +158,9 @@ public final class PaletteService {
     private JsonObject build(String hash) {
         JsonArray blocks = new JsonArray();
         List<Identifier> ids = new ArrayList<>(BuiltInRegistries.BLOCK.keySet());
-        ids.sort((a, b) -> a.toString().compareTo(b.toString()));
+        ids.sort(Comparator.comparing(Identifier::toString));
         for (Identifier id : ids) {
             Block block = BuiltInRegistries.BLOCK.getValue(id);
-            if (block == null) {
-                continue;
-            }
             BlockState state = block.defaultBlockState();
             if (state.isAir()) {
                 continue;
@@ -178,13 +173,13 @@ public final class PaletteService {
             if (color == null) {
                 continue;
             }
-            List<String> tags = block.builtInRegistryHolder().tags()
+            List<String> tags = BuiltInRegistries.BLOCK.wrapAsHolder(block).tags()
                     .map(tag -> tag.location().toString())
                     .toList();
             JsonObject entry = new JsonObject();
             entry.addProperty("id", id.toString());
             entry.addProperty("hex", String.format("#%02x%02x%02x", color[0], color[1], color[2]));
-            entry.addProperty("category", categoryOf(block, tags));
+            entry.addProperty("category", categoryOf(block));
             JsonArray tagArray = new JsonArray();
             tags.forEach(tagArray::add);
             entry.add("tags", tagArray);
@@ -211,27 +206,24 @@ public final class PaletteService {
         return root;
     }
 
-    private String categoryOf(Block block, List<String> tags) {
+    private String categoryOf(Block block) {
         for (Category category : CATEGORIES) {
-            if (block.builtInRegistryHolder().is(category.tag())) {
+            if (BuiltInRegistries.BLOCK.wrapAsHolder(block).is(category.tag())) {
                 return category.name();
             }
         }
         return "other";
     }
 
-    @SuppressWarnings("unused")
-    private static boolean hasTag(List<String> tags, TagKey<Block> tag) {
-        return tags.contains(tag.location().toString());
-    }
-
+    // The sprite and its image are owned by the texture atlas; closing them would break rendering.
+    @SuppressWarnings("resource")
     private int[] averageColorOf(BlockState state) {
         try {
             TextureAtlasSprite sprite = mc.getModelManager().getBlockStateModelSet()
                     .getParticleMaterial(state)
                     .sprite();
             SpriteContents contents = sprite.contents();
-            NativeImage image = ((SpriteContentsAccessor) (Object) contents).mcpForMinecraft$originalImage();
+            NativeImage image = ((SpriteContentsAccessor) contents).mcpForMinecraft$originalImage();
             if (image == null) {
                 return null;
             }

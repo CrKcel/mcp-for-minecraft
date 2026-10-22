@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(Gui.class)
 public abstract class GuiMixin {
     @Inject(method = "extractRenderState", at = @At("HEAD"), cancellable = true)
-    private void mcpForMinecraft$hideHudInFreecam(DeltaTracker deltaTracker, boolean shouldRender, boolean inScreen, CallbackInfo ci) {
+    private void mcpForMinecraft$hideHudInFreecam(DeltaTracker deltaTracker, boolean shouldRenderLevel, boolean resourcesLoaded, CallbackInfo ci) {
         if (FreecamController.isActive()) {
             ci.cancel();
         }
