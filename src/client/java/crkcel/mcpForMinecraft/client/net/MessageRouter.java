@@ -5,6 +5,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.camera.FreecamController;
 import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
+import crkcel.mcpForMinecraft.client.commands.CommandService;
 import crkcel.mcpForMinecraft.client.jobs.BuildJob;
 import crkcel.mcpForMinecraft.client.jobs.JobBounds;
 import crkcel.mcpForMinecraft.client.jobs.JobExecutor;
@@ -45,6 +46,7 @@ public final class MessageRouter {
     private final GamePauseGuard pauseGuard;
     private final JobExecutor executor;
     private final WorldQueryService worldQuery;
+    private final CommandService commands;
     private final Map<String, PendingJob> pendingJobs = new ConcurrentHashMap<>();
     private int pendingSweep;
 
@@ -61,12 +63,14 @@ public final class MessageRouter {
         this.pauseGuard = pauseGuard;
         this.executor = new JobExecutor(mc, pauseGuard, new JobListener());
         this.worldQuery = new WorldQueryService(mc, server, executor);
+        this.commands = new CommandService(mc, server, pauseGuard);
     }
 
     public void tick() {
         pauseGuard.tick();
         executor.tick();
         screenshots.tick();
+        commands.tick();
         if (++pendingSweep >= PENDING_SWEEP_TICKS) {
             pendingSweep = 0;
             long cutoff = System.currentTimeMillis() - PENDING_STALE_MILLIS;
@@ -80,6 +84,7 @@ public final class MessageRouter {
             pendingJobs.clear();
             executor.abortForBridge();
             screenshots.abort();
+            commands.onBridgeDisconnect();
             FreecamController.setActive(false);
         });
     }
@@ -90,6 +95,7 @@ public final class MessageRouter {
             pendingJobs.clear();
             executor.resetAll();
             screenshots.abort();
+            commands.onGameDisconnect();
             FreecamController.setActive(false);
         });
     }
@@ -129,6 +135,7 @@ public final class MessageRouter {
             case "paletteQuery" -> paletteQuery(connection, message);
             case "screenshot" -> screenshots.request(connection, requestId(message), message);
             case "worldQuery" -> worldQuery.handle(connection, message);
+            case "command" -> commands.handle(connection, message);
             case "jobHistory" -> jobHistory(connection, message);
             case "ping" -> {
                 JsonObject pong = new JsonObject();

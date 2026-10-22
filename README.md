@@ -91,11 +91,12 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
 | `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
+| `run_command` | 以玩家身份执行游戏指令并返回反馈，反馈不回显到玩家聊天；前导 `/` 可省略。单机由集成服务端执行并返回 `success`、`result` 与捕获的消息；联机发送到服务器并在 `waitTicks` 内隐藏/抓取系统聊天反馈（无结果码；主动发送玩家聊天的指令仍可能可见） |
 | `capture_view` | Freecam 离屏截图（不改变可见视角）；支持 `bbox`+`view` 自动取景、`width`/`height`（默认 1280×720）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
-> mod 与 MCP server 使用 **protocol 4**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 的 job 数据使用方块字典 + 整数数组编码（仍兼容旧的 `{x,y,z,block}` 对象）。
+> mod 与 MCP server 使用 **protocol 5**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码（仍兼容旧的 `{x,y,z,block}` 对象）；protocol 5 新增 `run_command` 的 `command` 消息与结果。
 
 ## 查询与落地
 
@@ -205,7 +206,7 @@ console.log(b.count());                     // 已记录方块数
 | `emulated` | 创造模式、无 OP | ~5 方块/s | 切手持物品 + 发 use-on-block 包；仅限触及范围内；目标需有相邻支撑方块 |
 
 - 无 OP 的联机服务器只能用 `emulated`：超出触及范围的方块会被跳过并在结果中报告；`skipReasons` 会区分超距、无支撑、无物品形态、目标已存在、被拒绝等原因。
-- `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。
+- `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，反馈只返回给 MCP，不进入玩家聊天（显式向玩家发送聊天的指令，如 `/tellraw @s`，仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（反馈可能混入其他系统消息，且该窗口内其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
 - 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景；相机位于固体、流体或未加载区块时会返回 `cameraWarnings`。
 - 撤销基于修改前的客户端世界状态，最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。联机模式为 best effort。
@@ -228,6 +229,6 @@ cd mcp-server && npm run check   # 类型检查
 - three.js 网格暂未实现骨骼/形态键、贴图采样和 glTF/OBJ 加载；glTF 需要先解决沙箱无网络/异步加载的问题。
 - 预览用简化几何和平均色渲染，楼梯/台阶/玻璃是近似形状；最终效果以 `capture_view` 为准。
 - 模拟放置不移动玩家；大范围无 OP 建造需玩家自行移动或分区域施工。
-- command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4），但每个 op 仍单独参与进度和撤销记录。
+- command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4 起），但每个 op 仍单独参与进度和撤销记录。
 - glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
 - 预览 HTML 使用简化的全方块体素（不区分楼梯/半砖形状），仅用于人工查看体量。

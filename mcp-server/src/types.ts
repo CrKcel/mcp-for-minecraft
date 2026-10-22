@@ -86,6 +86,20 @@ export interface PlayerState {
   undoNext?: UndoNext | null;
 }
 
+export interface RunCommandResult {
+  command: string;
+  source: "server" | "client";
+  success: boolean | null;
+  result: number | null;
+  messages: string[];
+  waitedTicks?: number;
+  paused?: boolean;
+  serverPaused?: boolean;
+  windowActive?: boolean;
+  note?: string;
+  error?: string;
+}
+
 export interface SkipSample {
   reason: string;
   x: number;

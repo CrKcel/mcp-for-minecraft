@@ -9,6 +9,7 @@ import type {
   Op,
   Palette,
   PlayerState,
+  RunCommandResult,
   ScreenshotOptions,
   ScreenshotResult,
   UndoResult,
@@ -53,7 +54,7 @@ export interface ReconnectInfo {
   scheduled: boolean;
 }
 
-const PROTOCOL = 4;
+const PROTOCOL = 5;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
@@ -527,6 +528,10 @@ export class ModClient {
 
   async getJobHistory(limit = 20): Promise<JobHistoryResult> {
     return this.request<JobHistoryResult>({ type: "jobHistory", limit }, 15000);
+  }
+
+  async runCommand(command: string, waitTicks?: number): Promise<RunCommandResult> {
+    return this.request<RunCommandResult>({ type: "command", command, waitTicks }, 30000);
   }
 
   async runJob(ops: Op[], timeoutMs: number, meta?: JobMeta): Promise<JobResult> {
