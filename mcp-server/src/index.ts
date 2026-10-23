@@ -16,6 +16,8 @@ const server = new McpServer(
         "report plus flat-site search) and query_blocks; prepare sites with terraform (flatten/smooth/paint), then build " +
         "with run_build_script and an explicit anchor (singleplayer, or op level 2 on servers). Scripts can also " +
         "place signs, banners, containers, item frames, armor stands and other decorations; entities require singleplayer. " +
+        "Where building is not permitted, or with litematic:true, structures are exported as Litematica (投影) .litematic " +
+        "projection files the player can preview, paste or hand-build. " +
         "Query blocks with get_palette / find_blocks_by_color, check the world with get_player_state, run in-game commands " +
         "with run_command, verify with query_blocks (includeData for block entities) and query_entities, capture interiors " +
         "with capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds."
@@ -25,9 +27,11 @@ const server = new McpServer(
         "(height/slope/surface report plus flat-site search) and query_blocks; prepare sites with terraform " +
         "(flatten/smooth/paint), then build with run_build_script and an explicit anchor (singleplayer, or op level 2 on servers). " +
         "Scripts can also place signs, banners, containers, item frames, armor stands and other decorations; entities require " +
-        "singleplayer. Query blocks with get_palette / find_blocks_by_color, check the world with get_player_state, run " +
-        "in-game commands with run_command, verify with query_blocks (includeData for block entities) and query_entities, " +
-        "capture interiors with capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds.",
+        "singleplayer. Where building is not permitted, or with litematic:true, structures are exported as Litematica (投影) " +
+        ".litematic projection files the player can preview, paste or hand-build. Query blocks with get_palette / " +
+        "find_blocks_by_color, check the world with get_player_state, run in-game commands with run_command, verify with " +
+        "query_blocks (includeData for block entities) and query_entities, capture interiors with capture_view views/inside, " +
+        "and use undo_last_job repeatedly to roll back up to 10 recent builds.",
   },
 );
 

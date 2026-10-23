@@ -7,6 +7,7 @@ import type {
   JobPayload,
   JobResult,
   JobSafety,
+  LitematicExportResult,
   Palette,
   PlayerState,
   RunCommandResult,
@@ -659,6 +660,50 @@ export class ModClient {
   async cancel(jobId?: string): Promise<boolean> {
     const response = await this.request<{ ok: boolean }>({ type: "cancelJob", jobId }, 5000);
     return response.ok;
+  }
+
+  /**
+   * Streams the job to the game and exports it as a Litematica (投影) .litematic
+   * projection file instead of placing blocks. Needs no build permission.
+   */
+  async exportLitematic(
+    payload: JobPayload,
+    options: { name?: string; autoLoad?: boolean } = {},
+    timeoutMs = 60000,
+  ): Promise<LitematicExportResult> {
+    await this.ensureConnected();
+    return new Promise<LitematicExportResult>((resolve, reject) => {
+      const requestId = `e${++this.requestSeq}`;
+      const timer = setTimeout(() => {
+        this.pending.delete(requestId);
+        reject(new Error("litematic export timed out"));
+      }, timeoutMs);
+      this.pending.set(requestId, { resolve, reject, timer });
+      const jobId = `x_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
+      const chunks = packJobChunks(payload.ops, payload.dataOps, payload.entityOps, CHUNK_SIZE);
+      (async () => {
+        for (let seq = 0; seq < chunks.length; seq++) {
+          const packed = chunks[seq];
+          await this.sendRaw({
+            type: "exportJob",
+            jobId,
+            seq,
+            last: seq === chunks.length - 1,
+            requestId,
+            name: options.name ?? `mcp-${jobId}`,
+            autoLoad: options.autoLoad ?? true,
+            blockTable: packed.blockTable,
+            ops: packed.ops,
+            ...(packed.dataOps ? { dataOps: packed.dataOps } : {}),
+            ...(packed.entityOps ? { entityOps: packed.entityOps } : {}),
+          });
+        }
+      })().catch((error) => {
+        clearTimeout(timer);
+        this.pending.delete(requestId);
+        reject(error as Error);
+      });
+    });
   }
 
   async screenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {

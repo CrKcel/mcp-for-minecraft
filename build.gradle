@@ -29,6 +29,14 @@ fabricApi {
 
 repositories {
     mavenCentral()
+    // Optional Litematica integration; artifacts are compile-only and never bundled
+    maven {
+        name = "Modrinth"
+        url = uri("https://api.modrinth.com/maven")
+        content {
+            includeGroup "maven.modrinth"
+        }
+    }
 }
 
 dependencies {
@@ -40,7 +48,11 @@ dependencies {
 
     implementation "org.java-websocket:Java-WebSocket:1.6.0"
     include "org.java-websocket:Java-WebSocket:1.6.0"
-}
+
+    // Optional: present at runtime only when the player installs them; loom
+    // auto-remaps mod jars found on the compile classpath
+    compileOnly "maven.modrinth:malilib:${project.malilib_version}"
+    compileOnly "maven.modrinth:litematica:${project.litematica_version}"}
 
 processResources {
     inputs.property "version", project.version

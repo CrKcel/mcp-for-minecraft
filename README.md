@@ -5,7 +5,7 @@
 Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 中生成建筑。
 
 - **代码驱动**：MCP server 在 `node:vm` 沙箱里执行脚本，DSL 把 `box/walls/sphere/line` 等展开成方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。
-- **两级放置策略**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时拒绝建造。
+- **两级放置策略 + 投影导出回退**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时不再直接拒绝，而是把建筑导出为 Litematica（投影）`.litematic` 文件，可主动用 `litematic:true` 导出预览/交付。
 - **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
 - **精细结构支持**：自动推导楼梯 `shape`/连接状态；提供 `mount/stamp`、线脚、栏杆、活板门、拱等 helper；预览按真实子方块几何渲染楼梯、半砖、活板门、门、栅栏和墙。
 - **地形检查与整备**：`inspect_terrain` 报告高度、坡度、地表材质、水域和生物群系，并可搜索可建造的平地站点；`terraform` 与 `b.terrain.*` 支持平整、平滑、换肤、清理植被和边缘过渡。
@@ -14,6 +14,7 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 ## 环境要求
 
 - Minecraft **26.2** + Fabric Loader 0.19.5 / Fabric API 0.161.0+26.2
+- 可选：Litematica（投影）+ Malilib 26.2 版本——安装后导出的投影文件会被自动加载并摆放到原位
 - Java 25（编译与运行）
 - Node.js 20+（MCP server）
 
@@ -101,9 +102,9 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
 | `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y；需要植被/水下的地面或找平地时用 `inspect_terrain` |
 | `inspect_terrain` | 地形报告 + 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点（地面高度、建议 Y、填挖量、评分）；大区域自动降采样并标注 |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewFocus` 放大细节区域，`previewContext` 以暗色画出周围已有方块，`previewHtml:true` 额外生成 three.js 交互预览；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewFocus` 放大细节区域，`previewContext` 以暗色画出周围已有方块，`previewHtml:true` 额外生成 three.js 交互预览；`litematic:true` 改为导出投影文件（无需 OP）；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
 | `terraform` | 参数化地形整备：`flatten` 平整到 `y`（或 mean/median/min/max）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、`dryRun`/`preview`；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
-| `get_job_history` | 最近 50 个构建/撤销任务：状态、bbox、跳过原因、警告、撤销深度 |
+| `get_job_history` | 最近 50 个构建/撤销/导出任务：状态、bbox、跳过原因、警告、撤销深度 |
 | `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
 | `find_blocks_by_color` | CIELAB 最近色查找 |
 | `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
@@ -112,7 +113,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
-> mod 与 MCP server 使用 **protocol 8**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备。
+> mod 与 MCP server 使用 **protocol 8**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备。`exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
 
 ## 查询与落地
 
@@ -335,17 +336,32 @@ b.flowerPot(o.add(5, 1, 0), 'oak_sapling');
 |---|---|---|---|
 | `direct` | 单人/整合服务端 | 8192 方块/tick | 直接调用 `ServerLevel.setBlock`；方块实体/实体装饰各 64 条/tick |
 | `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill`；方块实体用 `/data merge block`（32 条/tick），不支持实体 |
+| `litematic`（导出） | 无需权限 | 即时 | 不放置方块，见下节 |
 
-- 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时任务会以 `no_strategy` 失败，不会回退到客户端模拟放置。
+- 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时 `run_build_script`/`terraform` 会自动把结构导出为投影文件（见下节）而不是报错放弃。直接向 mod 提交的任务（旧版 server）仍会以 `no_strategy` 失败，不会回退到客户端模拟放置。
 - 建造/撤销任务会绑定提交时的维度；任务开始或执行中切换维度会以 `dimension_changed` 中止，剩余方块不会写入新维度。
 - 建造条件不再与创造模式绑定：单人和有 OP 的服务器均可在任意游戏模式下执行。
-- 含实体的脚本（物品展示框/盔甲架/画）在 command 策略下会被拒绝；请在单人世界执行，或改用 `run_command /summon`。
+- 含实体的脚本（物品展示框/盔甲架/画）在 command 策略下会被拒绝；请在单人世界执行，改用 `run_command /summon`，或传 `litematic:true` 导出（实体一并写入投影文件）。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，反馈只返回给 MCP，不进入玩家聊天（显式向玩家发送聊天的指令，如 `/tellraw @s`，仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（反馈可能混入其他系统消息，且该窗口内其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
 - 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景。`view:"inside"` 把相机放到 bbox 角落内侧的眼平位置并看向房间中心（`corner`、`eyeHeight`、`inset` 可调）；`views` 可一次拍摄最多 6 个角度，并用 `maxTotalPixels` 限制总像素。相机在固体中时会自动尝试更大的 inset/下一个角落，仍失败则返回 `cameraWarnings`。
 - 装饰任务的撤销顺序是先删除本次生成的实体、再恢复方块、最后回填方块实体 NBT；direct 模式在服务端写入前快照方块状态与 NBT，command 模式基于客户端快照，NBT 回填为 best effort。撤销最多保留最近 10 个任务（受总条目上限约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。partial undo 会保留记录以便重试。
 - MCP 连接断开后会自动重连（1s→30s 指数退避，仅重连不重放请求）；`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开保留撤销/任务历史，离开世界才清空。
 - 调色板在进入世界后构建（tag 需要世界数据），结果缓存到 `config/mcp-for-minecraft/palette.json`。
+
+## 投影导出（可选 Litematica 集成）
+
+建筑结构可以导出为 Litematica（投影）`.litematic` 文件，两种触发方式：
+
+1. **无权限自动回退**：联机且无 OP（策略 `none`）时调用 `run_build_script` / `terraform`，MCP server 不再报错，而是自动导出投影文件，结果带 `exportReason:"no_permission"`。
+2. **主动导出**：任意权限下传 `litematic:true`（可选 `litematicName`），适合先给玩家预览、或把设计交付给其他人手工建造；结果带 `exportReason:"requested"`。
+
+- 文件由 mod 写到游戏目录的 `schematics/`（安装了 Litematica 时使用其配置的投影目录），文件名自动合法化并避免覆盖已有文件。
+- **安装了 Litematica 时**，导出完成会自动把投影加载为当前选中的 placement 并摆放到建筑的原世界坐标，开启投影渲染即可看到；未安装时只写文件，可在之后安装 Litematica + Malilib 再从 Load Schematics 菜单加载，或把文件拷走。
+- 方块、方块实体（告示牌/箱子等 NBT）和装饰实体（展示框/盔甲架等，含朝向）都会写入投影文件；粘贴时由 Litematica 应用，方块实体数据走与 direct 策略相同的 `loadWithComponents` 路径。
+- 导出不需要 OP，也不进入 JobExecutor 的撤销体系；结果记录在 `get_job_history`（kind `export`）中。
+- 过度稀疏的结构（包围盒体积超 1 亿格或打包存储超限）会被拒绝并提示缩小范围/分块导出。
+- mod 对 Litematica 是**可选依赖**：编译期通过 Modrinth maven 以 `compileOnly` 引入（版本见 `gradle.properties`），运行期用 `isModLoaded` 探测，未安装时所有功能退化为"只写文件"；`fabric.mod.json` 声明 `recommends: litematica`。`.litematic` 写入器只使用原版 NBT API，格式按 Litematica 26.2 的 v7 读取逻辑实现并经过离线解码校验。
 
 ## 开发
 
@@ -365,4 +381,4 @@ cd mcp-server && npm run check   # 类型检查
 - command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4 起），但每个 op 仍单独参与进度和撤销记录。
 - glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
 - 自动状态求解器目前覆盖楼梯、栅栏/栅栏门/墙/玻璃板/铁栏杆；活板门支撑、方块更新顺序和 mod 方块的特殊连接规则仍需按需扩展。
-- prefab 目录、`get_building_guide` 按需文档和结构文件（.nbt/.litematic）导入尚未实现；当前用 `b.stamp` / `b.snapshotRegion` 复用细节。
+- prefab 目录、`get_building_guide` 按需文档和结构文件导入（.nbt/.litematic **导入**为脚本素材）尚未实现（导出已支持，见"投影导出"）；当前用 `b.stamp` / `b.snapshotRegion` 复用细节。

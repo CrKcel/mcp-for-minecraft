@@ -191,7 +191,9 @@ Palette (nearest colour uses CIELAB):
   palette.random({category:"wool", seed?:7})   // seed makes the sequence deterministic
 
 player: {x,y,z,eyeY,yaw,pitch,dimension,creative,opLevel,strategy,reach,block:{x,y,z}}
-strategy: "direct" (singleplayer integrated server) or "command" (op level 2 /fill); "none" means building is not permitted.
+strategy: "direct" (singleplayer integrated server) or "command" (op level 2 /fill); "none" means building is not
+permitted — run_build_script then exports the structure as a Litematica (投影) .litematic projection file instead of
+placing it (pass litematic:true to export even with permission).
 
 Example (anchor [x, groundY, z] is passed to run_build_script):
   const o = b.origin();
@@ -406,6 +408,8 @@ interface BuildDeliveryOptions {
     contextRadius?: number;
   };
   jobTimeoutSeconds?: number;
+  exportLitematic?: boolean;
+  litematicName?: string;
   extraHints?: string[];
   extraResponse?: Record<string, unknown>;
 }
@@ -421,6 +425,8 @@ async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallTo
     dryRun,
     preview,
     jobTimeoutSeconds,
+    exportLitematic,
+    litematicName,
     extraHints = [],
     extraResponse = {},
   } = options;
@@ -674,10 +680,109 @@ async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallTo
     return textResult(response);
   }
 
+  const canPlace = player.strategy === "direct" || player.strategy === "command";
+  if (exportLitematic || !canPlace) {
+    const reason = exportLitematic ? "requested" : "no_permission";
+    let exported;
+    try {
+      exported = await mod.exportLitematic(
+        { ops: result.ops, dataOps: result.dataOps, entityOps: result.entityOps },
+        { name: litematicName },
+        (jobTimeoutSeconds ?? 120) * 1000,
+      );
+    } catch (error) {
+      return errorResult(`Litematic export failed: ${(error as Error).message}`);
+    }
+    const exportWarnings = [...new Set([...warnings, ...(exported.warnings ?? [])])];
+    const response: Record<string, unknown> = {
+      exported: true,
+      exportReason: reason,
+      litematic: {
+        name: exported.name,
+        file: exported.file,
+        bytes: exported.bytes,
+        blocks: exported.blocks,
+        nonAir: exported.nonAir,
+        tileEntities: exported.tileEntities,
+        entities: exported.entities,
+        paletteSize: exported.paletteSize,
+        size: [exported.sizeX, exported.sizeY, exported.sizeZ],
+        origin: exported.origin,
+        bbox: exported.bbox,
+        litematicaInstalled: exported.litematica,
+        projectionLoaded: exported.projectionLoaded,
+        ...(exported.projectionNote ? { projectionNote: exported.projectionNote } : {}),
+      },
+      ...extraResponse,
+      blocks: summary.blocks,
+      nonAir: summary.nonAir,
+      air: summary.air,
+      counts: summary.counts,
+      distinct: summary.distinct,
+      strategy: player.strategy,
+      origin: result.origin,
+      anchorApplied: result.anchorApplied,
+      bbox: result.bbox,
+      playerBlock: result.playerBlock,
+      playerOverlap: overlap,
+      decor,
+      autoState: result.autoState,
+      worldSample: worldMeta,
+      warnings: exportWarnings,
+      logs: result.logs,
+    };
+    const hints: string[] = [...extraHints];
+    if (reason === "no_permission") {
+      hints.push(
+        "The game reports no build permission (strategy \"none\": multiplayer without op level 2), so no blocks were placed. " +
+          "The structure was exported as a Litematica (投影) projection file instead.",
+      );
+    } else {
+      hints.push("The structure was exported as a Litematica (投影) projection file; nothing was placed in the world.");
+    }
+    if (exported.projectionLoaded) {
+      hints.push(
+        "The projection is already loaded in Litematica at its intended position " +
+          `(${exported.origin.join(", ")}); enable Litematica rendering to preview it in-world.`,
+      );
+    } else if (exported.litematica) {
+      hints.push(
+        "Litematica is installed but the projection was not loaded automatically " +
+          `(${exported.projectionNote ?? "unknown reason"}); open the Litematica Load Schematics menu and select ${exported.name}.`,
+      );
+    } else {
+      hints.push(
+        "Litematica is not installed in this game instance. Install it (with Malilib) and load " +
+          `${exported.file} from the Load Schematics menu, or copy that file to another instance. ` +
+          "The player can then preview it, paste it in creative, or build it by hand/printer.",
+      );
+    }
+    if ((exported.invalid ?? 0) > 0) {
+      hints.push(`${exported.invalid} invalid block entries were dropped.`);
+    }
+    if (decor.entityOps > 0) {
+      hints.push(`${decor.entityOps} decoration entities are included in the projection file.`);
+    }
+    if (!result.anchorApplied) {
+      hints.push(
+        "No anchor was provided; b.origin() was the player position snapshot at script start. " +
+          "Pass anchor for reproducible exports.",
+      );
+    }
+    if (exportWarnings.length > 0) {
+      hints.push(...exportWarnings);
+    }
+    if (hints.length > 0) {
+      response.hint = hints.join(" ");
+    }
+    return textResult(response);
+  }
+
   if (player.strategy === "command" && result.entityOps.length > 0) {
     return errorResult(
       "Decoration entities (item frames, armor stands, paintings, …) require the direct singleplayer strategy. " +
-        "Run the script in a singleplayer world, or move the entity part to run_command /summon.",
+        "Run the script in a singleplayer world, move the entity part to run_command /summon, " +
+        "or pass litematic:true to export the whole structure (entities included) as a projection file.",
     );
   }
   const job = await mod.runJob(
@@ -871,7 +976,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         "without op level 2 outside singleplayer. Scripts can also place signs, banners, containers, item frames, " +
         "armor stands and other decorations. Use query_blocks (includeData for block entities) and query_entities for " +
         "authoritative verification, and capture_view for visuals. Set preview:true to compile and return an isometric PNG " +
-        "without placing blocks (previewView: iso/back/top); set dryRun:true for statistics only. " +
+        "without placing blocks (previewView: iso/back/top); set dryRun:true for statistics only. Set litematic:true to " +
+        "export the structure as a .litematic projection file for the Litematica (投影) mod instead of placing it — this " +
+        "needs no op permission, and is also used automatically when the game reports no build permission, so the player " +
+        "can preview or hand-build the design. " +
         "Stair shapes and fence/wall/pane connections are derived automatically; previewFocus zooms into a detail region, " +
         "previewContext draws existing world blocks dimmed around it, and worldSample.blocks exposes existing states to " +
         "the script for edits and b.snapshotRegion. worldSample.terrain exposes groundY/surface/waterDepth/biome and " +
@@ -895,6 +1003,17 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .describe(
             "Render an isometric PNG preview of the compiled blocks instead of placing them (does not require op)",
           ),
+        litematic: z
+          .boolean()
+          .optional()
+          .describe(
+            "Export the compiled structure as a .litematic projection file (Litematica/投影) instead of placing blocks " +
+              "(does not require op; decorations are included). Falls back to this automatically when there is no build permission",
+          ),
+        litematicName: z
+          .string()
+          .optional()
+          .describe("File name for the exported .litematic (default derives from the job)"),
         previewSize: z
           .number()
           .int()
@@ -1020,8 +1139,15 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (args.previewHtml && !args.preview) {
             return errorResult("previewHtml requires preview:true.");
           }
+          if (args.litematic && (args.preview || args.dryRun)) {
+            return errorResult("litematic cannot be combined with preview or dryRun.");
+          }
           const player = await mod.getPlayerState();
-          const worldError = args.dryRun || args.preview ? requireInWorld(player) : requireWorld(player);
+          const exportFallsBack = (player.strategy ?? "none") === "none" && !args.dryRun && !args.preview;
+          const worldError =
+            args.dryRun || args.preview || args.litematic || exportFallsBack
+              ? requireInWorld(player)
+              : requireWorld(player);
           if (worldError) {
             return errorResult(worldError);
           }
@@ -1197,6 +1323,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                 }
               : undefined,
             jobTimeoutSeconds: args.jobTimeoutSeconds,
+            exportLitematic: Boolean(args.litematic),
+            litematicName: args.litematicName,
             extraResponse: result.meta !== undefined ? { meta: result.meta } : undefined,
           });
         } catch (error) {
@@ -1309,7 +1437,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult(notReady);
           }
           const player = await mod.getPlayerState();
-          const worldError = args.dryRun || args.preview ? requireInWorld(player) : requireWorld(player);
+          const exportFallsBack = (player.strategy ?? "none") === "none" && !args.dryRun && !args.preview;
+          const worldError =
+            args.dryRun || args.preview || exportFallsBack ? requireInWorld(player) : requireWorld(player);
           if (worldError) {
             return errorResult(worldError);
           }
@@ -1525,7 +1655,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
       name: "get_job_history",
       title: "Get job history",
       description:
-        "Returns recent build and undo jobs (newest first) with status, origin, bbox, placed/skipped counts, " +
+        "Returns recent build, undo and litematic-export jobs (newest first) with status, origin, bbox, placed/skipped counts, " +
         "skip-reason breakdown, warnings and undo depth. Kept in memory (up to 50 entries), cleared when leaving the world.",
       inputSchema: {
         limit: z.number().int().min(1).max(100).optional().describe("Maximum entries (default 20)"),
@@ -2565,7 +2695,10 @@ export function registerStatusTool(
         status.toolsEnabled = true;
         const warnings: string[] = [];
         if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
-          warnings.push("Building on a server requires op level 2.");
+          warnings.push(
+            "Building on a server requires op level 2; run_build_script/terraform will instead export a " +
+              "Litematica (投影) .litematic projection file the player can preview or hand-build.",
+          );
         }
         if (player.paused || player.serverPaused) {
           warnings.push(

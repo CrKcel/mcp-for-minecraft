@@ -19,6 +19,8 @@ import crkcel.mcpForMinecraft.client.jobs.SkipSample;
 import crkcel.mcpForMinecraft.client.jobs.UndoRecord;
 import crkcel.mcpForMinecraft.client.jobs.placement.PlacementStrategy;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
+import crkcel.mcpForMinecraft.client.litematic.LitematicaCompat;
+import crkcel.mcpForMinecraft.client.litematic.LitematicExporter;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
@@ -118,6 +120,7 @@ public final class MessageRouter {
         switch (type) {
             case "playerState", "status" -> playerState(connection, requestId(message));
             case "buildJob" -> onBuildChunk(connection, message);
+            case "exportJob" -> onExportChunk(connection, message);
             case "cancelJob" -> {
                 String requestId = requestId(message);
                 String jobId = message.has("jobId") && !message.get("jobId").isJsonNull()
@@ -199,6 +202,7 @@ public final class MessageRouter {
             supports.addProperty("entityOps", "direct".equals(strategy));
             supports.addProperty("multiView", true);
             supports.addProperty("terrainQuery", true);
+            supports.addProperty("litematicExport", true);
             result.add("supports", supports);
             result.addProperty("minY", mc.level.getMinY());
             result.addProperty("maxY", mc.level.getMaxY());
@@ -210,6 +214,7 @@ public final class MessageRouter {
             result.addProperty("aspect", windowHeight <= 0 ? 16.0 / 9.0 : (double) windowWidth / windowHeight);
         }
         result.addProperty("paused", mc.isPaused());
+        result.addProperty("litematica", LitematicaCompat.isLoaded());
         result.addProperty("windowActive", mc.isWindowActive());
         result.addProperty("serverPaused", isServerPaused());
         result.addProperty("pauseSuppressed", pauseGuard.isSuppressed());
@@ -243,50 +248,10 @@ public final class MessageRouter {
             server.send(connection, McpWebSocketServer.error(requestId(message), "missing jobId"));
             return;
         }
-        PendingJob pending = pendingJobs.computeIfAbsent(jobId, _ -> new PendingJob());
-        int seq = -1;
-        if (message.has("seq")) {
-            try {
-                seq = message.get("seq").getAsInt();
-            } catch (RuntimeException ignored) {
-                // keep -1
-            }
-        }
-        if (seq == 0) {
-            pending.reset();
-        }
-        if (message.has("origin") && !message.get("origin").isJsonNull()) {
-            try {
-                JsonArray originArray = message.getAsJsonArray("origin");
-                if (originArray.size() == 3) {
-                    pending.setOriginIfAbsent(new BlockPos(
-                            originArray.get(0).getAsInt(),
-                            originArray.get(1).getAsInt(),
-                            originArray.get(2).getAsInt()));
-                }
-            } catch (RuntimeException e) {
-                LOGGER.warn("ignoring invalid job origin", e);
-            }
-        }
-        if (message.has("ops") && message.get("ops").isJsonArray()) {
-            JsonArray blockTable = message.has("blockTable") && message.get("blockTable").isJsonArray()
-                    ? message.getAsJsonArray("blockTable")
-                    : null;
-            pending.addOps(message.getAsJsonArray("ops"), blockTable);
-        }
-        if (message.has("dataOps") && message.get("dataOps").isJsonArray()) {
-            pending.addDataOps(message.getAsJsonArray("dataOps"));
-        }
-        if (message.has("entityOps") && message.get("entityOps").isJsonArray()) {
-            pending.addEntityOps(message.getAsJsonArray("entityOps"));
-        }
-        pending.touch();
-        boolean last = message.has("last") && message.get("last").getAsBoolean();
-        if (!last) {
+        PendingJob.Snapshot snapshot = accumulate(message, jobId);
+        if (snapshot == null) {
             return;
         }
-        PendingJob.Snapshot snapshot = pending.snapshotAndClear();
-        pendingJobs.remove(jobId);
         String commandRequestId = requestId(message);
         if (snapshot.ops().isEmpty() && snapshot.dataOps().isEmpty() && snapshot.entityOps().isEmpty()) {
             JsonObject error = McpWebSocketServer.error(commandRequestId, "empty_job", "empty job");
@@ -313,102 +278,16 @@ public final class MessageRouter {
         List<JsonObject> rawEntityOps = snapshot.entityOps();
         BlockPos origin = snapshot.origin();
         mc.execute(() -> {
-            List<ResolvedOp> ops = new ArrayList<>(rawOps.size());
-            List<String> invalidSamples = new ArrayList<>();
-            int invalid = 0;
-            for (JsonObject raw : rawOps) {
-                try {
-                    int x = raw.get("x").getAsInt();
-                    int y = raw.get("y").getAsInt();
-                    int z = raw.get("z").getAsInt();
-                    String spec = raw.get("block").getAsString();
-                    BlockState state = Blocks.parse(spec);
-                    if (state == null) {
-                        invalid++;
-                        if (invalidSamples.size() < MAX_INVALID_REPORTED) {
-                            invalidSamples.add(spec);
-                        }
-                        continue;
-                    }
-                    ops.add(new ResolvedOp(new BlockPos(x, y, z), state));
-                } catch (RuntimeException e) {
-                    invalid++;
-                    if (invalidSamples.size() < MAX_INVALID_REPORTED) {
-                        invalidSamples.add(raw.toString());
-                    }
-                }
-            }
-
-            List<ResolvedDataOp> dataOps = new ArrayList<>(rawDataOps.size());
-            List<String> invalidDataSamples = new ArrayList<>();
-            int invalidData = 0;
-            for (JsonObject raw : rawDataOps) {
-                try {
-                    int x = raw.get("x").getAsInt();
-                    int y = raw.get("y").getAsInt();
-                    int z = raw.get("z").getAsInt();
-                    String nbt = raw.get("nbt").getAsString();
-                    if (nbt.length() > MAX_SNBT_LENGTH) {
-                        throw new IllegalArgumentException("NBT is longer than " + MAX_SNBT_LENGTH + " characters");
-                    }
-                    CompoundTag tag = TagParser.parseCompoundFully(nbt);
-                    dataOps.add(new ResolvedDataOp(new BlockPos(x, y, z), tag));
-                } catch (Exception e) {
-                    invalidData++;
-                    if (invalidDataSamples.size() < MAX_INVALID_REPORTED) {
-                        invalidDataSamples.add(describe(raw, e));
-                    }
-                }
-            }
-
-            List<ResolvedEntityOp> entityOps = new ArrayList<>(rawEntityOps.size());
-            List<String> invalidEntitySamples = new ArrayList<>();
-            int invalidEntities = 0;
-            for (JsonObject raw : rawEntityOps) {
-                try {
-                    int x = raw.get("x").getAsInt();
-                    int y = raw.get("y").getAsInt();
-                    int z = raw.get("z").getAsInt();
-                    Identifier id = Identifier.tryParse(raw.get("type").getAsString());
-                    if (id == null || !BuiltInRegistries.ENTITY_TYPE.containsKey(id)) {
-                        throw new IllegalArgumentException("unknown entity type");
-                    }
-                    String typeId = id.toString();
-                    if (!DecorAllowlist.allows(typeId)) {
-                        throw new IllegalArgumentException("entity type is not allowed for decorations");
-                    }
-                    EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(id);
-                    String nbt = raw.has("nbt") && !raw.get("nbt").isJsonNull()
-                            ? raw.get("nbt").getAsString()
-                            : "{}";
-                    if (nbt.length() > MAX_SNBT_LENGTH) {
-                        throw new IllegalArgumentException("NBT is longer than " + MAX_SNBT_LENGTH + " characters");
-                    }
-                    CompoundTag tag = TagParser.parseCompoundFully(nbt);
-                    float yaw = raw.has("yaw") && !raw.get("yaw").isJsonNull() ? raw.get("yaw").getAsFloat() : 0f;
-                    float pitch = raw.has("pitch") && !raw.get("pitch").isJsonNull() ? raw.get("pitch").getAsFloat() : 0f;
-                    Direction facing = null;
-                    if (raw.has("facing") && !raw.get("facing").isJsonNull()) {
-                        facing = Direction.byName(raw.get("facing").getAsString());
-                        if (facing == null) {
-                            throw new IllegalArgumentException("invalid entity facing");
-                        }
-                    }
-                    entityOps.add(new ResolvedEntityOp(
-                            typeId,
-                            type,
-                            new BlockPos(x, y, z),
-                            yaw,
-                            pitch,
-                            facing,
-                            tag));
-                } catch (Exception e) {
-                    invalidEntities++;
-                    if (invalidEntitySamples.size() < MAX_INVALID_REPORTED) {
-                        invalidEntitySamples.add(describe(raw, e));
-                    }
-                }
-            }
+            ResolvedJob resolved = resolveJob(rawOps, rawDataOps, rawEntityOps);
+            List<ResolvedOp> ops = resolved.ops();
+            List<ResolvedDataOp> dataOps = resolved.dataOps();
+            List<ResolvedEntityOp> entityOps = resolved.entityOps();
+            int invalid = resolved.invalid();
+            List<String> invalidSamples = resolved.invalidSamples();
+            int invalidData = resolved.invalidData();
+            List<String> invalidDataSamples = resolved.invalidDataSamples();
+            int invalidEntities = resolved.invalidEntities();
+            List<String> invalidEntitySamples = resolved.invalidEntitySamples();
 
             if (ops.isEmpty() && dataOps.isEmpty() && entityOps.isEmpty()) {
                 JsonObject error = McpWebSocketServer.error(
@@ -470,6 +349,294 @@ public final class MessageRouter {
                     safety,
                     System.currentTimeMillis()));
         });
+    }
+
+    /**
+     * Turns a streamed build/export job into a .litematic projection file. Needs no
+     * build permission, so it also serves as the fallback when placement is refused.
+     */
+    private void onExportChunk(WebSocket connection, JsonObject message) {
+        String jobId = message.has("jobId") ? message.get("jobId").getAsString() : null;
+        if (jobId == null || jobId.isBlank()) {
+            server.send(connection, McpWebSocketServer.error(requestId(message), "missing jobId"));
+            return;
+        }
+        PendingJob.Snapshot snapshot = accumulate(message, jobId);
+        if (snapshot == null) {
+            return;
+        }
+        String commandRequestId = requestId(message);
+        if (snapshot.ops().isEmpty() && snapshot.dataOps().isEmpty() && snapshot.entityOps().isEmpty()) {
+            JsonObject error = McpWebSocketServer.error(commandRequestId, "empty_job", "empty job");
+            error.addProperty("jobId", jobId);
+            server.send(connection, error);
+            return;
+        }
+        String requestedName = message.has("name") && !message.get("name").isJsonNull()
+                ? message.get("name").getAsString()
+                : "mcp-" + jobId;
+        boolean autoLoad = !message.has("autoLoad") || message.get("autoLoad").getAsBoolean();
+        List<JsonObject> rawOps = snapshot.ops();
+        List<JsonObject> rawDataOps = snapshot.dataOps();
+        List<JsonObject> rawEntityOps = snapshot.entityOps();
+        long startedAt = System.currentTimeMillis();
+        mc.execute(() -> {
+            ResolvedJob resolved = resolveJob(rawOps, rawDataOps, rawEntityOps);
+            if (resolved.ops().isEmpty() && resolved.dataOps().isEmpty() && resolved.entityOps().isEmpty()) {
+                JsonObject error = McpWebSocketServer.error(
+                        commandRequestId, "invalid_job", "no valid blocks or decorations in job");
+                error.addProperty("jobId", jobId);
+                server.send(connection, error);
+                return;
+            }
+            try {
+                LitematicExporter.ExportResult result = LitematicExporter.export(
+                        mc, requestedName, autoLoad, resolved.ops(), resolved.dataOps(), resolved.entityOps());
+                recordExport(jobId, result, startedAt);
+                JsonObject json = new JsonObject();
+                json.addProperty("type", "exportResult");
+                if (commandRequestId != null) {
+                    json.addProperty("requestId", commandRequestId);
+                }
+                json.addProperty("jobId", jobId);
+                json.addProperty("name", result.name());
+                json.addProperty("file", result.file().toString());
+                json.addProperty("bytes", result.bytes());
+                json.addProperty("blocks", result.blocks());
+                json.addProperty("nonAir", result.nonAir());
+                json.addProperty("air", result.air());
+                json.addProperty("tileEntities", result.tileEntities());
+                json.addProperty("entities", result.entities());
+                json.addProperty("paletteSize", result.paletteSize());
+                json.addProperty("sizeX", result.sizeX());
+                json.addProperty("sizeY", result.sizeY());
+                json.addProperty("sizeZ", result.sizeZ());
+                JsonArray originArray = new JsonArray();
+                originArray.add(result.origin().getX());
+                originArray.add(result.origin().getY());
+                originArray.add(result.origin().getZ());
+                json.add("origin", originArray);
+                json.add("bbox", result.bounds().toJson());
+                json.addProperty("litematica", result.litematicaLoaded());
+                json.addProperty("projectionLoaded", result.projectionLoaded());
+                if (result.projectionNote() != null) {
+                    json.addProperty("projectionNote", result.projectionNote());
+                }
+                json.addProperty("invalid", resolved.invalid());
+                json.addProperty("invalidData", resolved.invalidData());
+                json.addProperty("invalidEntities", resolved.invalidEntities());
+                addWarnings(json, result.warnings());
+                server.send(connection, json);
+            } catch (Exception e) {
+                String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                JsonObject error = McpWebSocketServer.error(commandRequestId, "export_failed", reason);
+                error.addProperty("jobId", jobId);
+                server.send(connection, error);
+            }
+        });
+    }
+
+    private void recordExport(String jobId, LitematicExporter.ExportResult result, long startedAt) {
+        String dimension = mc.level == null ? "unknown" : mc.level.dimension().identifier().toString();
+        executor.recentJobs().add(new RecentJobs.Entry(
+                jobId,
+                "export",
+                dimension,
+                "litematic",
+                result.origin(),
+                result.bounds(),
+                result.blocks() + result.tileEntities() + result.entities(),
+                result.nonAir() + result.tileEntities() + result.entities(),
+                0,
+                Map.of(),
+                List.of(),
+                0,
+                System.currentTimeMillis() - startedAt,
+                result.name() + " (" + result.relativePath() + ")",
+                "exported",
+                false,
+                executor.undoDepth(),
+                startedAt,
+                mc.isPaused(),
+                false,
+                mc.isWindowActive(),
+                isServerPaused(),
+                pauseGuard.isSuppressed(),
+                result.warnings()));
+    }
+
+    /** Feeds one streamed frame into the job accumulator; returns the snapshot on the final frame. */
+    private PendingJob.Snapshot accumulate(JsonObject message, String jobId) {
+        PendingJob pending = pendingJobs.computeIfAbsent(jobId, _ -> new PendingJob());
+        int seq = -1;
+        if (message.has("seq")) {
+            try {
+                seq = message.get("seq").getAsInt();
+            } catch (RuntimeException ignored) {
+                // keep -1
+            }
+        }
+        if (seq == 0) {
+            pending.reset();
+        }
+        if (message.has("origin") && !message.get("origin").isJsonNull()) {
+            try {
+                JsonArray originArray = message.getAsJsonArray("origin");
+                if (originArray.size() == 3) {
+                    pending.setOriginIfAbsent(new BlockPos(
+                            originArray.get(0).getAsInt(),
+                            originArray.get(1).getAsInt(),
+                            originArray.get(2).getAsInt()));
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warn("ignoring invalid job origin", e);
+            }
+        }
+        if (message.has("ops") && message.get("ops").isJsonArray()) {
+            JsonArray blockTable = message.has("blockTable") && message.get("blockTable").isJsonArray()
+                    ? message.getAsJsonArray("blockTable")
+                    : null;
+            pending.addOps(message.getAsJsonArray("ops"), blockTable);
+        }
+        if (message.has("dataOps") && message.get("dataOps").isJsonArray()) {
+            pending.addDataOps(message.getAsJsonArray("dataOps"));
+        }
+        if (message.has("entityOps") && message.get("entityOps").isJsonArray()) {
+            pending.addEntityOps(message.getAsJsonArray("entityOps"));
+        }
+        pending.touch();
+        boolean last = message.has("last") && message.get("last").getAsBoolean();
+        if (!last) {
+            return null;
+        }
+        PendingJob.Snapshot snapshot = pending.snapshotAndClear();
+        pendingJobs.remove(jobId);
+        return snapshot;
+    }
+
+    private record ResolvedJob(
+            List<ResolvedOp> ops,
+            List<ResolvedDataOp> dataOps,
+            List<ResolvedEntityOp> entityOps,
+            int invalid,
+            List<String> invalidSamples,
+            int invalidData,
+            List<String> invalidDataSamples,
+            int invalidEntities,
+            List<String> invalidEntitySamples) {
+    }
+
+    /** Validates raw ops against the registries; must run on the client thread. */
+    private ResolvedJob resolveJob(
+            List<JsonObject> rawOps,
+            List<JsonObject> rawDataOps,
+            List<JsonObject> rawEntityOps) {
+        List<ResolvedOp> ops = new ArrayList<>(rawOps.size());
+        List<String> invalidSamples = new ArrayList<>();
+        int invalid = 0;
+        for (JsonObject raw : rawOps) {
+            try {
+                int x = raw.get("x").getAsInt();
+                int y = raw.get("y").getAsInt();
+                int z = raw.get("z").getAsInt();
+                String spec = raw.get("block").getAsString();
+                BlockState state = Blocks.parse(spec);
+                if (state == null) {
+                    invalid++;
+                    if (invalidSamples.size() < MAX_INVALID_REPORTED) {
+                        invalidSamples.add(spec);
+                    }
+                    continue;
+                }
+                ops.add(new ResolvedOp(new BlockPos(x, y, z), state));
+            } catch (RuntimeException e) {
+                invalid++;
+                if (invalidSamples.size() < MAX_INVALID_REPORTED) {
+                    invalidSamples.add(raw.toString());
+                }
+            }
+        }
+
+        List<ResolvedDataOp> dataOps = new ArrayList<>(rawDataOps.size());
+        List<String> invalidDataSamples = new ArrayList<>();
+        int invalidData = 0;
+        for (JsonObject raw : rawDataOps) {
+            try {
+                int x = raw.get("x").getAsInt();
+                int y = raw.get("y").getAsInt();
+                int z = raw.get("z").getAsInt();
+                String nbt = raw.get("nbt").getAsString();
+                if (nbt.length() > MAX_SNBT_LENGTH) {
+                    throw new IllegalArgumentException("NBT is longer than " + MAX_SNBT_LENGTH + " characters");
+                }
+                CompoundTag tag = TagParser.parseCompoundFully(nbt);
+                dataOps.add(new ResolvedDataOp(new BlockPos(x, y, z), tag));
+            } catch (Exception e) {
+                invalidData++;
+                if (invalidDataSamples.size() < MAX_INVALID_REPORTED) {
+                    invalidDataSamples.add(describe(raw, e));
+                }
+            }
+        }
+
+        List<ResolvedEntityOp> entityOps = new ArrayList<>(rawEntityOps.size());
+        List<String> invalidEntitySamples = new ArrayList<>();
+        int invalidEntities = 0;
+        for (JsonObject raw : rawEntityOps) {
+            try {
+                int x = raw.get("x").getAsInt();
+                int y = raw.get("y").getAsInt();
+                int z = raw.get("z").getAsInt();
+                Identifier id = Identifier.tryParse(raw.get("type").getAsString());
+                if (id == null || !BuiltInRegistries.ENTITY_TYPE.containsKey(id)) {
+                    throw new IllegalArgumentException("unknown entity type");
+                }
+                String typeId = id.toString();
+                if (!DecorAllowlist.allows(typeId)) {
+                    throw new IllegalArgumentException("entity type is not allowed for decorations");
+                }
+                EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getValue(id);
+                String nbt = raw.has("nbt") && !raw.get("nbt").isJsonNull()
+                        ? raw.get("nbt").getAsString()
+                        : "{}";
+                if (nbt.length() > MAX_SNBT_LENGTH) {
+                    throw new IllegalArgumentException("NBT is longer than " + MAX_SNBT_LENGTH + " characters");
+                }
+                CompoundTag tag = TagParser.parseCompoundFully(nbt);
+                float yaw = raw.has("yaw") && !raw.get("yaw").isJsonNull() ? raw.get("yaw").getAsFloat() : 0f;
+                float pitch = raw.has("pitch") && !raw.get("pitch").isJsonNull() ? raw.get("pitch").getAsFloat() : 0f;
+                Direction facing = null;
+                if (raw.has("facing") && !raw.get("facing").isJsonNull()) {
+                    facing = Direction.byName(raw.get("facing").getAsString());
+                    if (facing == null) {
+                        throw new IllegalArgumentException("invalid entity facing");
+                    }
+                }
+                entityOps.add(new ResolvedEntityOp(
+                        typeId,
+                        type,
+                        new BlockPos(x, y, z),
+                        yaw,
+                        pitch,
+                        facing,
+                        tag));
+            } catch (Exception e) {
+                invalidEntities++;
+                if (invalidEntitySamples.size() < MAX_INVALID_REPORTED) {
+                    invalidEntitySamples.add(describe(raw, e));
+                }
+            }
+        }
+        return new ResolvedJob(
+                List.copyOf(ops),
+                List.copyOf(dataOps),
+                List.copyOf(entityOps),
+                invalid,
+                List.copyOf(invalidSamples),
+                invalidData,
+                List.copyOf(invalidDataSamples),
+                invalidEntities,
+                List.copyOf(invalidEntitySamples));
     }
 
     private static String describe(JsonObject raw, Exception error) {

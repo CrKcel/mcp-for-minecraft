@@ -148,12 +148,42 @@ export interface PlayerState {
   undoAvailable?: boolean;
   undoDepth?: number;
   undoNext?: UndoNext | null;
+  /** True when the optional Litematica (投影) mod is installed in the game. */
+  litematica?: boolean;
   supports?: {
     dataOps?: boolean;
     entityOps?: boolean;
     multiView?: boolean;
     terrainQuery?: boolean;
+    litematicExport?: boolean;
   };
+}
+
+/** Result of exporting a build job as a Litematica .litematic projection file. */
+export interface LitematicExportResult {
+  jobId: string;
+  name: string;
+  /** Absolute path of the written .litematic file (on the machine running the game). */
+  file: string;
+  bytes: number;
+  blocks: number;
+  nonAir: number;
+  air: number;
+  tileEntities: number;
+  entities: number;
+  paletteSize: number;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  origin: [number, number, number];
+  bbox: Bounds | null;
+  litematica: boolean;
+  projectionLoaded: boolean;
+  projectionNote?: string;
+  invalid?: number;
+  invalidData?: number;
+  invalidEntities?: number;
+  warnings?: string[];
 }
 
 export interface RunCommandResult {
@@ -243,7 +273,7 @@ export interface UndoResult {
 
 export interface JobHistoryEntry {
   jobId: string;
-  kind: "build" | "undo";
+  kind: "build" | "undo" | "export";
   dimension: string;
   strategy: string | null;
   origin: [number, number, number] | null;
