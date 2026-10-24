@@ -39,6 +39,15 @@ export function computeFraming(
   fovDeg: number,
   aspect: number,
 ): FramingResult {
+  if (!Number.isFinite(padding) || padding < 1) {
+    throw new Error(`padding must be a finite number >= 1, got ${padding}`);
+  }
+  if (!Number.isFinite(fovDeg) || fovDeg <= 0 || fovDeg >= 180) {
+    throw new Error(`fovDeg must be a finite number in (0, 180), got ${fovDeg}`);
+  }
+  if (!Number.isFinite(aspect) || aspect <= 0) {
+    throw new Error(`aspect must be a finite positive number, got ${aspect}`);
+  }
   const width = bounds.maxX - bounds.minX + 1;
   const height = bounds.maxY - bounds.minY + 1;
   const depth = bounds.maxZ - bounds.minZ + 1;

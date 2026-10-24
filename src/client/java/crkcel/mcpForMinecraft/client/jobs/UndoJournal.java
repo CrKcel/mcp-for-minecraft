@@ -20,9 +20,13 @@ public final class UndoJournal {
     private final List<BeSnapshot> beEntries = new ArrayList<>();
     private final Set<Long> seenBe = new HashSet<>();
     private final List<UUID> entityUuids = new ArrayList<>();
+    private boolean truncated;
 
     public void record(BlockPos pos, BlockState previous) {
         if (entries.size() >= MAX_ENTRIES || !seen.add(pos.asLong())) {
+            if (entries.size() >= MAX_ENTRIES) {
+                truncated = true;
+            }
             return;
         }
         entries.add(new Entry(pos.immutable(), previous));
@@ -30,9 +34,17 @@ public final class UndoJournal {
 
     public void recordBe(BlockPos pos, CompoundTag previous) {
         if (beEntries.size() >= MAX_BE_ENTRIES || !seenBe.add(pos.asLong())) {
+            if (beEntries.size() >= MAX_BE_ENTRIES) {
+                truncated = true;
+            }
             return;
         }
         beEntries.add(new BeSnapshot(pos.immutable(), previous.copy()));
+    }
+
+    /** True when entries were dropped because a journal limit was reached; the resulting undo record is incomplete. */
+    public boolean isTruncated() {
+        return truncated;
     }
 
     public void recordEntity(UUID uuid) {

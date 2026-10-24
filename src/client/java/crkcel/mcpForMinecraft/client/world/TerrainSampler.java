@@ -213,7 +213,9 @@ public final class TerrainSampler {
             scanned++;
         }
         if (topState.isAir()) {
-            return new Column(NO_VALUE, NO_VALUE, NO_VALUE, false, null, scanned);
+            // Whole column is air (e.g. above void or heightmap empty): report it
+            // as empty, not as "no ground within scan depth".
+            return new Column(NO_VALUE, NO_VALUE, NO_VALUE, true, null, scanned);
         }
 
         int groundY = NO_VALUE;

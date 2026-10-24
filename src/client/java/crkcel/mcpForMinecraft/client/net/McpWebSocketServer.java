@@ -59,7 +59,7 @@ public final class McpWebSocketServer extends WebSocketServer {
             send(connection, error(null, "invalid JSON"));
             return;
         }
-        String type = json.has("type") ? json.get("type").getAsString() : "";
+        String type = jsonString(json, "type");
         if (!authenticated.contains(connection)) {
             if (!"hello".equals(type)) {
                 connection.close(1008, "expected hello");
@@ -90,7 +90,7 @@ public final class McpWebSocketServer extends WebSocketServer {
             current.handle(connection, json);
         } catch (RuntimeException e) {
             LOGGER.error("failed to handle '{}'", type, e);
-            send(connection, error(json.has("requestId") ? json.get("requestId").getAsString() : null,
+            send(connection, error(jsonString(json, "requestId"),
                     "internal error: " + e.getMessage()));
         }
     }
@@ -117,6 +117,18 @@ public final class McpWebSocketServer extends WebSocketServer {
 
     public static JsonObject error(String requestId, String message) {
         return error(requestId, null, message);
+    }
+
+    /** Reads a string field defensively; a non-primitive value must not throw out of message handling. */
+    private static String jsonString(JsonObject json, String key) {
+        if (!json.has(key)) {
+            return null;
+        }
+        try {
+            return json.get(key).getAsString();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     public static JsonObject error(String requestId, String code, String message) {

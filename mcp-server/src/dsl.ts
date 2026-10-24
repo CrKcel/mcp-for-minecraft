@@ -212,7 +212,8 @@ export const DSL_BOOTSTRAP = String.raw`
 
   function fbm2(x, z, options) {
     var o = options || {};
-    var octaves = Math.max(1, Math.floor(Number(o.octaves === undefined ? 4 : o.octaves)));
+    var octaves = Math.floor(Number(o.octaves === undefined ? 4 : o.octaves));
+    if (!isFinite(octaves) || octaves < 1) octaves = 1;
     var scale = Number(o.scale === undefined ? 1 : o.scale);
     if (!isFinite(scale) || scale === 0) scale = 1;
     var seed = o.seed === undefined ? 0 : (Number(o.seed) | 0);
@@ -717,7 +718,13 @@ export const DSL_BOOTSTRAP = String.raw`
       }
       quarter = ((Math.round(degrees / 90) % 4) + 4) % 4;
     }
-    if (opts.quarter !== undefined) quarter = ((Math.round(Number(opts.quarter)) % 4) + 4) % 4;
+    if (opts.quarter !== undefined) {
+      var quarterValue = Number(opts.quarter);
+      if (!isFinite(quarterValue)) {
+        throw new Error('group quarter must be a finite number');
+      }
+      quarter = ((Math.round(quarterValue) % 4) + 4) % 4;
+    }
     var mirrorAxis = opts.mirror ? String(opts.mirror).toLowerCase() : null;
     if (mirrorAxis && mirrorAxis !== 'x' && mirrorAxis !== 'y' && mirrorAxis !== 'z') {
       throw new Error("group mirror must be 'x', 'y' or 'z'");
@@ -729,7 +736,14 @@ export const DSL_BOOTSTRAP = String.raw`
       repeat = { count: opts.count, step: opts.step };
     }
     if (repeat) {
-      repeatCount = Math.max(1, Math.floor(Number(repeat.count) || 1));
+      if (repeat.count !== undefined && repeat.count !== null) {
+        var requestedCount = Math.floor(Number(repeat.count));
+        if (!isFinite(requestedCount)) {
+          throw new Error('group repeat count must be a finite number');
+        }
+        // count <= 0 repeats zero times (empty output).
+        repeatCount = Math.max(0, requestedCount);
+      }
       if (repeat.step !== undefined) step = toVec(repeat.step);
     }
     var variantSpace = opts.variantSpace === 'world' ? 'world' : 'local';
@@ -759,15 +773,16 @@ export const DSL_BOOTSTRAP = String.raw`
             if (facing === 'up' || facing === 'down') {
               if (mirrorAxis === 'y') facing = facing === 'up' ? 'down' : 'up';
             } else {
-              facing = rotateDir(facing, quarter);
+              // Match transformPoint/transformState ordering: mirror first, then rotate.
               if (mirrorAxis) facing = mirrorDir(facing, mirrorAxis);
+              facing = rotateDir(facing, quarter);
             }
           }
           var yaw = source.yaw;
           if (yaw !== undefined) {
-            yaw = yaw + 90 * quarter;
             if (mirrorAxis === 'x') yaw = -yaw;
             else if (mirrorAxis === 'z') yaw = 180 - yaw;
+            yaw = yaw + 90 * quarter;
             yaw = ((yaw % 360) + 360) % 360;
           }
           var pitch = source.pitch;
@@ -878,6 +893,7 @@ export const DSL_BOOTSTRAP = String.raw`
       spec = blockValue(block);
       isHollow = !!(options && options.hollow);
     }
+    if (!isFinite(r) || r < 0) throw new Error('sphere radius must be a finite number >= 0');
     var outer = r * r;
     var inner = (r - 1) * (r - 1);
     var limit = Math.ceil(r);
@@ -901,6 +917,8 @@ export const DSL_BOOTSTRAP = String.raw`
     var spec = blockValue(arg.block);
     var axis = String(arg.axis || 'y').toLowerCase();
     var isHollow = !!arg.hollow;
+    if (!isFinite(radius) || radius < 0) throw new Error('cylinder radius must be a finite number >= 0');
+    if (!isFinite(height) || height < 1) throw new Error('cylinder height must be a finite number >= 1');
     var outer = radius * radius;
     var inner = (radius - 1) * (radius - 1);
     var limit = Math.ceil(radius);
@@ -3096,7 +3114,13 @@ export const DSL_BOOTSTRAP = String.raw`
           var distance = Math.max(ddx, ddz);
           var weight = smooth(Math.min(1, distance / (blend + 1)));
           var natural = terrainGroundValue(px, pz);
-          target = Math.round(smoothed + (natural - smoothed) * weight);
+          // Unloaded column: keep the smoothed value instead of blending toward
+          // null (which would coerce to 0 and drag targets toward bedrock).
+          if (natural === null) {
+            target = smoothed;
+          } else {
+            target = Math.round(smoothed + (natural - smoothed) * weight);
+          }
         }
         grid.targets[targetIndex] = target;
         if (inside) {

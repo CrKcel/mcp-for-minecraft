@@ -12,9 +12,14 @@ public final class UndoHistory {
     private final Deque<UndoRecord> stack = new ArrayDeque<>();
     private int totalEntries;
 
+    /** Each block-entity snapshot carries a full NBT copy, so it is counted heavier than a plain block entry. */
+    private static int weightOf(UndoRecord record) {
+        return record.entries().size() + record.beEntries().size() * 16;
+    }
+
     public void push(UndoRecord record) {
         stack.addLast(record);
-        totalEntries += record.entries().size();
+        totalEntries += weightOf(record);
         trim();
     }
 
@@ -28,14 +33,14 @@ public final class UndoHistory {
         }
         if (stack.peekLast() == record) {
             stack.removeLast();
-            totalEntries -= record.entries().size();
+            totalEntries -= weightOf(record);
             return true;
         }
         Iterator<UndoRecord> iterator = stack.iterator();
         while (iterator.hasNext()) {
             if (iterator.next() == record) {
                 iterator.remove();
-                totalEntries -= record.entries().size();
+                totalEntries -= weightOf(record);
                 return true;
             }
         }
@@ -58,7 +63,7 @@ public final class UndoHistory {
     private void trim() {
         while (stack.size() > 1 && (stack.size() > MAX_DEPTH || totalEntries > MAX_TOTAL_ENTRIES)) {
             UndoRecord oldest = stack.removeFirst();
-            totalEntries -= oldest.entries().size();
+            totalEntries -= weightOf(oldest);
         }
     }
 }

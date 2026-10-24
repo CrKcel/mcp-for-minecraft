@@ -1142,6 +1142,12 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (args.litematic && (args.preview || args.dryRun)) {
             return errorResult("litematic cannot be combined with preview or dryRun.");
           }
+          if (args.previewFocus && !args.preview) {
+            return errorResult("previewFocus requires preview:true.");
+          }
+          if (args.previewContext && !args.preview) {
+            return errorResult("previewContext requires preview:true.");
+          }
           const player = await mod.getPlayerState();
           const exportFallsBack = (player.strategy ?? "none") === "none" && !args.dryRun && !args.preview;
           const worldError =
@@ -1269,16 +1275,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               return errorResult(`World terrain sample failed: ${(error as Error).message}`);
             }
           }
-          if (args.previewFocus && !args.preview) {
-            return errorResult("previewFocus requires preview:true.");
-          }
-          if (args.previewContext && !args.preview) {
-            return errorResult("previewContext requires preview:true.");
-          }
           let result;
           try {
-            result = await runBuildScript(args.script, {
-              player,
+            result = await runBuildScript(args.script, {              player,
               palette,
               anchor: args.anchor,
               world: worldSample,
@@ -2314,7 +2313,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               const isInside = spec.view === "inside";
               const fov = spec.fov ?? args.fov ?? (isInside ? 75 : player.fov ?? 70);
               const aspect = size.width / size.height;
-              let corner: InsideCorner = spec.corner ?? "auto";
+              let corner: InsideCorner = spec.corner ?? args.corner ?? "auto";
               let inset = args.inset ?? 1;
               let framing: FramingResult = isInside
                 ? computeInsideFraming(bounds, {
@@ -2362,7 +2361,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                   });
                 }
               } catch (error) {
-                viewMeta.push({ view: spec.view, corner: spec.corner ?? null, error: (error as Error).message });
+                viewMeta.push({ view: spec.view, corner: (spec.corner ?? args.corner) ?? null, error: (error as Error).message });
                 continue;
               }
               if (!shot) {

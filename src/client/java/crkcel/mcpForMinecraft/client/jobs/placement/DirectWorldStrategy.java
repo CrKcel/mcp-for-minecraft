@@ -35,6 +35,10 @@ import java.util.function.Consumer;
 /** Edits the integrated server directly; only usable in singleplayer. */
 public final class DirectWorldStrategy implements PlacementStrategy {
     private static final int UPDATE_FLAGS = 3;
+    /** Setblocks processed per server task; several tasks run per client-tick batch. */
+    private static final int SLICE_OPS = 1024;
+    /** Yield back to the server tick loop once a slice exceeds this budget (nanos). */
+    private static final long SLICE_BUDGET_NS = 5_000_000L;
 
     private final Minecraft mc;
 
@@ -69,7 +73,27 @@ public final class DirectWorldStrategy implements PlacementStrategy {
             SkipStats stats = new SkipStats();
             List<BeSnapshot> beSnapshots = new ArrayList<>();
             List<BlockSnapshot> blockSnapshots = new ArrayList<>();
-            for (ResolvedOp op : copy) {
+            // try/finally guarantee: if the server is shutting down or the loop
+            // throws, `done` must still fire or the job executor wedges forever
+            // (busy + pause guard leaked).
+            executeSlices(server, level, copy, 0, stats, beSnapshots, blockSnapshots, done);
+        });
+    }
+
+    private void executeSlices(
+            IntegratedServer server,
+            ServerLevel level,
+            List<ResolvedOp> copy,
+            int from,
+            SkipStats stats,
+            List<BeSnapshot> beSnapshots,
+            List<BlockSnapshot> blockSnapshots,
+            Consumer<BatchResult> done) {
+        int to = Math.min(from + SLICE_OPS, copy.size());
+        long sliceStart = System.nanoTime();
+        try {
+            for (int i = from; i < to; i++) {
+                ResolvedOp op = copy.get(i);
                 BlockState previous = level.getBlockState(op.pos());
                 blockSnapshots.add(new BlockSnapshot(op.pos().immutable(), previous));
                 if (previous.getBlock() instanceof EntityBlock) {
@@ -101,18 +125,38 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                 }
                 stats.add(reason, op, detail);
             }
-            List<BeSnapshot> snapshots = List.copyOf(beSnapshots);
-            List<BlockSnapshot> previousBlocks = List.copyOf(blockSnapshots);
+        } catch (Throwable e) {
+            int unattempted = copy.size() - to;
             mc.execute(() -> done.accept(new BatchResult(
-                    stats.total(),
-                    null,
+                    stats.total() + unattempted,
+                    "server-side placement failed: " + describe(e),
                     0,
                     stats.counts(),
-                    stats.samples(),
-                    List.of(),
-                    snapshots,
-                    previousBlocks)));
-        });
+                    stats.samples())));
+            return;
+        }
+        if (to < copy.size()) {
+            if (System.nanoTime() - sliceStart > SLICE_BUDGET_NS) {
+                // Hand the remaining work back to the server queue so one huge
+                // batch cannot stall the integrated server tick.
+                server.execute(() -> executeSlices(
+                        server, level, copy, to, stats, beSnapshots, blockSnapshots, done));
+            } else {
+                executeSlices(server, level, copy, to, stats, beSnapshots, blockSnapshots, done);
+            }
+            return;
+        }
+        List<BeSnapshot> snapshots = List.copyOf(beSnapshots);
+        List<BlockSnapshot> previousBlocks = List.copyOf(blockSnapshots);
+        mc.execute(() -> done.accept(new BatchResult(
+                stats.total(),
+                null,
+                0,
+                stats.counts(),
+                stats.samples(),
+                List.of(),
+                snapshots,
+                previousBlocks)));
     }
 
     @Override

@@ -143,15 +143,41 @@ test("fences connect to solid blocks and fence gates across materials", () => {
   assert.match(find(gate, 1, 0, 0) ?? "", /in_wall=false/);
 });
 
-test("walls connect to solid blocks with tall sides", () => {
+test("walls connect to solid blocks with low sides unless covered above", () => {
   const result = run(`
     b.set([0,0,0], 'minecraft:stone_brick_wall');
     b.set([1,0,0], 'minecraft:stone');
   `);
-  assert.match(find(result, 0, 0, 0) ?? "", /east=tall/);
+  // Vanilla: side height depends on the block above the wall, not the neighbour.
   const wall = find(result, 0, 0, 0) ?? "";
+  assert.match(wall, /east=low/);
   assert.match(wall, /north=none/);
-  assert.match(wall, /up=false/);
+  // Vanilla: a single end connection still rises the centre post; only a
+  // straight line (two opposite connections) or four-way junction stays flat.
+  assert.match(wall, /up=true/);
+
+  const covered = run(`
+    b.set([0,0,0], 'minecraft:stone_brick_wall');
+    b.set([1,0,0], 'minecraft:stone');
+    b.set([0,1,0], 'minecraft:stone');
+  `);
+  assert.match(find(covered, 0, 0, 0) ?? "", /east=tall/);
+});
+
+test("straight wall lines stay flat and corners rise", () => {
+  const line = run(`
+    b.set([0,0,0], 'minecraft:stone_brick_wall');
+    b.set([1,0,0], 'minecraft:stone_brick_wall');
+  `);
+  assert.match(find(line, 0, 0, 0) ?? "", /up=true/);
+  assert.match(find(line, 1, 0, 0) ?? "", /up=true/);
+
+  const straight = run(`
+    b.set([-1,0,0], 'minecraft:stone_brick_wall');
+    b.set([0,0,0], 'minecraft:stone_brick_wall');
+    b.set([1,0,0], 'minecraft:stone_brick_wall');
+  `);
+  assert.match(find(straight, 0, 0, 0) ?? "", /up=false/);
 });
 
 test("panes and bars connect to panes, bars and solid blocks", () => {

@@ -40,10 +40,15 @@ export function summarizeOps(
   };
 }
 
-function playerBox(player: PlayerState): Bounds {
-  const x = player.x ?? 0;
-  const y = player.y ?? 0;
-  const z = player.z ?? 0;
+function playerBox(player: PlayerState | null): Bounds | null {
+  if (!player || player.x === undefined || player.y === undefined || player.z === undefined) {
+    // Player position unknown (not in a world): overlap cannot be computed, and
+    // assuming the origin would produce false positives near (0, 0, 0).
+    return null;
+  }
+  const x = player.x;
+  const y = player.y;
+  const z = player.z;
   return {
     minX: x - 0.3,
     minY: y,
@@ -59,6 +64,9 @@ export function playerOverlap(bbox: Bounds | null, player: PlayerState, ops: Op[
     return { intersects: false, opsInBox: 0, airOpsInBox: 0 };
   }
   const box = playerBox(player);
+  if (!box) {
+    return { intersects: false, opsInBox: 0, airOpsInBox: 0 };
+  }
   const jobBox = {
     minX: bbox.minX,
     minY: bbox.minY,

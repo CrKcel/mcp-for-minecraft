@@ -1,6 +1,7 @@
 package crkcel.mcpForMinecraft.client.util;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 
 /**
  * Keeps the integrated server running while MCP work is in progress, even if the
@@ -14,6 +15,7 @@ public final class GamePauseGuard {
     private int holds;
     private boolean suppressed;
     private boolean originalPauseOnLostFocus;
+    private Screen suppressedScreen;
     private long ticks;
     private long releaseAt;
 
@@ -33,6 +35,7 @@ public final class GamePauseGuard {
         originalPauseOnLostFocus = mc.options.pauseOnLostFocus;
         mc.options.pauseOnLostFocus = false;
         if (mc.isPaused() && mc.gui.screen() != null) {
+            suppressedScreen = mc.gui.screen();
             mc.gui.setScreen(null);
         }
     }
@@ -72,5 +75,14 @@ public final class GamePauseGuard {
     private void restore() {
         mc.options.pauseOnLostFocus = originalPauseOnLostFocus;
         suppressed = false;
+        if (suppressedScreen != null) {
+            Screen screen = suppressedScreen;
+            suppressedScreen = null;
+            if (mc.gui.screen() == null) {
+                // Bring back the screen the guard had to close (usually the
+                // pause menu); never overwrite a screen the user opened since.
+                mc.gui.setScreen(screen);
+            }
+        }
     }
 }

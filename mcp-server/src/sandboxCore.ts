@@ -62,7 +62,9 @@ export interface SandboxResult {
  * worker thread with a heap limit.
  */
 export function runBuildScriptInline(code: string, options: SandboxOptions): SandboxResult {
-  const timeout = options.timeoutMs ?? 5000;
+  // timeout 0 would disable the vm timeout entirely (V8 treats 0 as "no limit"),
+  // so any non-positive value falls back to the default.
+  const timeout = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 5000;
   const maxOps = options.maxOps ?? 500_000;
   const context = vm.createContext(Object.create(null), {
     codeGeneration: { strings: false, wasm: false },

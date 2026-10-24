@@ -36,6 +36,8 @@ import java.util.Set;
 /** Read-only block and heightmap queries. Prefers the integrated server for authoritative data. */
 public final class WorldQueryService {
     private static final int MAX_VOLUME = 1_000_000;
+    /** Rejects degenerate thin strips that span millions of chunks despite a legal volume. */
+    private static final int MAX_CHUNK_SPAN = 4096;
     private static final int MAX_HEIGHTMAP_COLUMNS = 16_384;
     private static final int MAX_RETURNED = 10_000;
     private static final int MAX_COMPACT_RETURNED = 262_144;
@@ -188,6 +190,7 @@ public final class WorldQueryService {
         long scanned = 0;
         long matched = 0;
         int beDataIncluded = 0;
+        boolean beDataSkipped = false;
         int returnedCount = 0;
 
         for (int cx = chunkX1; cx <= chunkX2; cx++) {
@@ -240,20 +243,25 @@ public final class WorldQueryService {
                                     hit.addProperty("y", y);
                                     hit.addProperty("z", z);
                                     hit.addProperty("block", stateText);
-                                    if (spec.includeData && beDataIncluded < MAX_BE_DATA) {
+                                    if (spec.includeData) {
                                         BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, y, z));
                                         if (blockEntity != null) {
-                                            try {
-                                                String nbt = blockEntity
-                                                        .saveWithFullMetadata(level.registryAccess())
-                                                        .toString();
-                                                if (nbt.length() > MAX_NBT_CHARS) {
-                                                    nbt = nbt.substring(0, MAX_NBT_CHARS) + "…";
+                                            if (beDataIncluded < MAX_BE_DATA) {
+                                                try {
+                                                    String nbt = blockEntity
+                                                            .saveWithFullMetadata(level.registryAccess())
+                                                            .toString();
+                                                    if (nbt.length() > MAX_NBT_CHARS) {
+                                                        nbt = nbt.substring(0, MAX_NBT_CHARS) + "…";
+                                                    }
+                                                    hit.addProperty("nbt", nbt);
+                                                    beDataIncluded++;
+                                                } catch (RuntimeException ignored) {
+                                                    // best effort; the client may not have full block entity data
                                                 }
-                                                hit.addProperty("nbt", nbt);
-                                                beDataIncluded++;
-                                            } catch (RuntimeException ignored) {
-                                                // best effort; the client may not have full block entity data
+                                            } else {
+                                                // Over the limit: the block entity exists but its data is dropped.
+                                                beDataSkipped = true;
                                             }
                                         }
                                     }
@@ -285,7 +293,7 @@ public final class WorldQueryService {
         result.addProperty("truncated", matched > returnedCount);
         result.addProperty("includeData", spec.includeData);
         result.addProperty("dataIncluded", beDataIncluded);
-        result.addProperty("dataTruncated", spec.includeData && beDataIncluded >= MAX_BE_DATA);
+        result.addProperty("dataTruncated", beDataSkipped);
         result.addProperty("compact", spec.compact);
 
         JsonArray blockArray = new JsonArray();
@@ -606,6 +614,16 @@ public final class WorldQueryService {
         return parts.isEmpty() ? null : String.join(" ", parts);
     }
 
+    private static void validateChunkSpan(int x1, int x2, int z1, int z2) {
+        long spanX = ((long) (x2 >> 4)) - (x1 >> 4) + 1;
+        long spanZ = ((long) (z2 >> 4)) - (z1 >> 4) + 1;
+        if (spanX > MAX_CHUNK_SPAN || spanZ > MAX_CHUNK_SPAN) {
+            throw new QueryException("span_too_large",
+                    "query spans " + spanX + "x" + spanZ + " chunks; an axis may span at most "
+                            + MAX_CHUNK_SPAN + " chunks (narrow the region or split the query)");
+        }
+    }
+
     private static long chunkKey(int cx, int cz) {
         return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
     }
@@ -756,6 +774,7 @@ public final class WorldQueryService {
                 throw new QueryException("volume_too_large",
                         "entity query volume is " + volume + " blocks; maximum is " + MAX_VOLUME);
             }
+            validateChunkSpan(x1, x2, z1, z2);
             int limit = DEFAULT_ENTITY_LIMIT;
             if (message.has("limit")) {
                 limit = Math.clamp(message.get("limit").getAsInt(), 1, MAX_ENTITY_RETURNED);
@@ -803,6 +822,7 @@ public final class WorldQueryService {
             throw new QueryException("volume_too_large",
                     "query volume is " + volume + " blocks; maximum is " + MAX_VOLUME);
         }
+        validateChunkSpan(x1, x2, z1, z2);
 
         int limit = DEFAULT_LIMIT;
         boolean skipAir = !message.has("skipAir") || message.get("skipAir").getAsBoolean();

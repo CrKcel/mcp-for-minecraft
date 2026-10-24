@@ -897,20 +897,25 @@ public final class MessageRouter {
         synchronized void addOps(JsonArray array, JsonArray blockTable) {
             for (int i = 0; i < array.size(); i++) {
                 var element = array.get(i);
-                if (element.isJsonArray()) {
-                    JsonArray packed = element.getAsJsonArray();
-                    JsonObject op = new JsonObject();
-                    op.addProperty("x", packed.get(0).getAsInt());
-                    op.addProperty("y", packed.get(1).getAsInt());
-                    op.addProperty("z", packed.get(2).getAsInt());
-                    int index = packed.get(3).getAsInt();
-                    String block = blockTable != null && index >= 0 && index < blockTable.size()
-                            ? blockTable.get(index).getAsString()
-                            : "";
-                    op.addProperty("block", block);
-                    ops.add(op);
-                } else {
-                    ops.add(element.getAsJsonObject());
+                try {
+                    if (element.isJsonArray()) {
+                        JsonArray packed = element.getAsJsonArray();
+                        JsonObject op = new JsonObject();
+                        op.addProperty("x", packed.get(0).getAsInt());
+                        op.addProperty("y", packed.get(1).getAsInt());
+                        op.addProperty("z", packed.get(2).getAsInt());
+                        int index = packed.get(3).getAsInt();
+                        String block = blockTable != null && index >= 0 && index < blockTable.size()
+                                ? blockTable.get(index).getAsString()
+                                : "";
+                        op.addProperty("block", block);
+                        ops.add(op);
+                    } else {
+                        ops.add(element.getAsJsonObject());
+                    }
+                } catch (RuntimeException e) {
+                    // One malformed op must not poison the whole streamed frame:
+                    // fail the element only so the job's accumulated ops stay valid.
                 }
             }
             lastSeen = System.currentTimeMillis();
@@ -918,14 +923,22 @@ public final class MessageRouter {
 
         synchronized void addDataOps(JsonArray array) {
             for (int i = 0; i < array.size(); i++) {
-                dataOps.add(array.get(i).getAsJsonObject());
+                try {
+                    dataOps.add(array.get(i).getAsJsonObject());
+                } catch (RuntimeException e) {
+                    // One malformed op must not poison the whole streamed frame.
+                }
             }
             lastSeen = System.currentTimeMillis();
         }
 
         synchronized void addEntityOps(JsonArray array) {
             for (int i = 0; i < array.size(); i++) {
-                entityOps.add(array.get(i).getAsJsonObject());
+                try {
+                    entityOps.add(array.get(i).getAsJsonObject());
+                } catch (RuntimeException e) {
+                    // One malformed op must not poison the whole streamed frame.
+                }
             }
             lastSeen = System.currentTimeMillis();
         }

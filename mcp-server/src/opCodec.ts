@@ -40,11 +40,12 @@ export function packJobChunks(
   chunkSize = 4000,
 ): PackedChunk[] {
   const chunks: PackedChunk[] = [];
+  const step = Math.max(1, Math.floor(chunkSize));
   if (ops.length === 0) {
     chunks.push({ blockTable: [], ops: [] });
   } else {
-    for (let offset = 0; offset < ops.length; offset += chunkSize) {
-      const packed = packOps(ops.slice(offset, offset + chunkSize));
+    for (let offset = 0; offset < ops.length; offset += step) {
+      const packed = packOps(ops.slice(offset, offset + step));
       chunks.push({ blockTable: packed.blockTable, ops: packed.ops });
     }
   }

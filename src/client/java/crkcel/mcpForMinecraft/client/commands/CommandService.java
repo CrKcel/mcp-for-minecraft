@@ -457,10 +457,13 @@ public final class CommandService {
         private final String command;
         private final long deadlineTick;
         private final AtomicBoolean done = new AtomicBoolean();
-        private boolean pauseHeld;
-        private boolean paused;
-        private boolean serverPaused;
-        private boolean windowActive;
+        // Written on the client thread in startServerCommand, read on the server
+        // thread in runServerCommand/finishServerCall: without volatile the server
+        // thread may see stale values and skip the pause-guard release.
+        private volatile boolean pauseHeld;
+        private volatile boolean paused;
+        private volatile boolean serverPaused;
+        private volatile boolean windowActive;
 
         private ServerCall(WebSocket connection, String requestId, String command, long deadlineTick) {
             this.connection = connection;

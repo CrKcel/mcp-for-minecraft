@@ -283,7 +283,9 @@ export function analyzeTerrain(
   const coverageMeta = sample.coverage;
   const loaded = coverageMeta ? coverageMeta.loadedSamples : covered;
   const unloaded = coverageMeta ? coverageMeta.unloadedSamples : Math.max(0, size - covered);
-  const empty = coverageMeta ? coverageMeta.emptyColumns : Math.max(0, size - covered - noGroundCount);
+  // `covered` already includes the noGround columns (counted above), so the
+  // fallback must not subtract noGroundCount a second time.
+  const empty = coverageMeta ? coverageMeta.emptyColumns : 0;
   const noGround = coverageMeta ? coverageMeta.noGroundColumns : noGroundCount;
 
   heights.sort((a, b) => a - b);

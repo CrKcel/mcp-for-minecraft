@@ -51,6 +51,9 @@ export async function runBuildScript(
   options: SandboxOptions,
 ): Promise<SandboxResult> {
   if (process.env.MCP_MC_SANDBOX_INLINE === "1") {
+    // Debug/test escape hatch only: the vm timeout cannot interrupt work done
+    // in microtasks, so a script with an infinite microtask loop hangs this
+    // process (the worker path below has the hard-kill timeout as a backstop).
     return runBuildScriptInline(code, options);
   }
   const maxOldMb = Number(process.env.MCP_MC_SANDBOX_MAX_MB ?? 768);
@@ -64,7 +67,11 @@ export async function runBuildScript(
   });
   return new Promise<SandboxResult>((resolve, reject) => {
     let settled = false;
-    const hardTimeoutMs = (options.timeoutMs ?? 5000) + 20000;
+    // The budget must cover the script timeout plus the worst-case extraction
+    // timeout sandboxCore allows (30s at high maxOps) with margin, or a legal
+    // long extraction gets killed as a worker timeout.
+    const scriptTimeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 5000;
+    const hardTimeoutMs = scriptTimeoutMs + 30_000 + 5_000;
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;

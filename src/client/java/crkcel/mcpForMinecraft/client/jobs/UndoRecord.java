@@ -14,6 +14,7 @@ public record UndoRecord(
         int skipped,
         boolean cancelled,
         boolean failed,
+        boolean truncated,
         long createdAt) {
     public UndoRecord {
         entries = List.copyOf(entries);

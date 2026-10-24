@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHex } from "./color.js";
@@ -7,6 +7,24 @@ import { previewBlockBoxes } from "./preview.js";
 import type { Bounds, Op, Palette } from "./types.js";
 
 let threeSource: string | null | undefined;
+const previewDirs: string[] = [];
+let exitHookInstalled = false;
+
+function installExitHook(): void {
+  if (exitHookInstalled) {
+    return;
+  }
+  exitHookInstalled = true;
+  process.once("exit", () => {
+    for (const dir of previewDirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // best effort: never block process exit on temp cleanup
+      }
+    }
+  });
+}
 
 function getThreeSource(): string | null {
   if (threeSource !== undefined) {
@@ -105,7 +123,9 @@ export function writeHtmlPreview(
       ]);
     }
   }
-  const source = JSON.stringify(boxes);
+  // `boxes` embed palette hex strings from the mod; escape closing script tags
+  // so a malformed color value cannot break out of the inline script context.
+  const source = JSON.stringify(boxes).replace(/<\/script/gi, "<\\/script");
   const viewerScript = `(function () {
   "use strict";
   var BOXES = ${source};
@@ -236,7 +256,9 @@ export function writeHtmlPreview(
 <script>${viewerScript}</script>
 </body>
 </html>`;
+  installExitHook();
   const dir = mkdtempSync(join(tmpdir(), "mcp-minecraft-preview-"));
+  previewDirs.push(dir);
   const path = join(dir, "preview.html");
   writeFileSync(path, html, "utf8");
   return {

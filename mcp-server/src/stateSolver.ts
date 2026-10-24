@@ -125,13 +125,9 @@ function isGlassBlock(base: string): boolean {
   return base === "minecraft:glass" || (base.endsWith("_glass") && !isPane(base));
 }
 
-function isWoodenFence(entry: PaletteEntry | undefined, base: string): boolean {
-  if (entry?.tags.length) {
-    return entry.tags.includes("minecraft:wooden_fences");
-  }
-  return !base.includes("nether_brick");
-}
-
+// In modern vanilla, FenceBlock connects to any fence regardless of material
+// (nether brick fences connect to oak fences and so on), so no wooden/non-wooden
+// distinction is needed.
 function schemaAllows(entry: PaletteEntry | undefined, prop: string, value: string): boolean {
   const values = entry?.props?.[prop];
   return !values || values.includes(value);
@@ -139,7 +135,10 @@ function schemaAllows(entry: PaletteEntry | undefined, prop: string, value: stri
 
 function isFullBlock(entry: PaletteEntry | undefined, base: string): boolean {
   if (!entry) {
-    return false;
+    // Block came from worldSample and is not in the job palette. Fall back to a
+    // name heuristic so fences/walls/panes/stairs still react to existing world
+    // blocks; returning false here would make every world neighbour invisible.
+    return !NON_FULL_PATTERN.test(base);
   }
   if (entry.full !== undefined) {
     return entry.full;
@@ -252,6 +251,17 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
   let connectionChanges = 0;
 
   for (const op of ops) {
+    if (
+      !op ||
+      typeof op.block !== "string" ||
+      typeof op.x !== "number" ||
+      typeof op.y !== "number" ||
+      typeof op.z !== "number"
+    ) {
+      // Malformed op: skip instead of crashing the whole solve (and losing all
+      // the valid derived states already computed).
+      continue;
+    }
     const bracket = op.block.indexOf("[");
     const base = bracket >= 0 ? op.block.slice(0, bracket) : op.block;
     const entry = paletteById.get(base);
@@ -271,7 +281,7 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
     if (
       bbox &&
       contextSize === 0 &&
-      (stairBlock || fenceBlock || wallBlock || paneBlock || barsBlock) &&
+      (stairBlock || fenceBlock || wallBlock || paneBlock || barsBlock || gateBlock) &&
       (op.x === bbox.minX ||
         op.x === bbox.maxX ||
         op.y === bbox.minY ||
@@ -322,6 +332,18 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
     }
 
     let blockChanged = false;
+    // Vanilla: a wall side is TALL when the block above *this* wall has collision
+    // over that side's strip (a full block, another wall, a fence/pane above, ...).
+    const aboveSelf = source.get(op.x, op.y + 1, op.z);
+    const aboveSelfEntry = aboveSelf ? paletteById.get(aboveSelf.base) : undefined;
+    const coveredAbove = !!(
+      aboveSelf &&
+      (isFullBlock(aboveSelfEntry, aboveSelf.base) ||
+        isWall(aboveSelfEntry, aboveSelf.base) ||
+        isFence(aboveSelfEntry, aboveSelf.base) ||
+        isPane(aboveSelf.base) ||
+        isBars(aboveSelf.base))
+    );
     for (const dir of DIRS) {
       const [dx, dz] = DELTA[dir];
       const neighbor = source.get(op.x + dx, op.y, op.z + dz);
@@ -330,8 +352,7 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
       if (neighbor) {
         if (kind === "fence") {
           connect =
-            (isFence(neighborEntry, neighbor.base) &&
-              isWoodenFence(entry, base) === isWoodenFence(neighborEntry, neighbor.base)) ||
+            isFence(neighborEntry, neighbor.base) ||
             (isFenceGate(neighborEntry, neighbor.base) &&
               axisOf(horizontalFacing(neighbor.props.facing)) !== axisOf(dir)) ||
             isFullBlock(neighborEntry, neighbor.base);
@@ -359,30 +380,19 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
         if (!schemaAllows(entry, dir, connect ? "low" : "none")) {
           continue;
         }
-        let value: string;
-        if (!connect) {
-          value = "none";
-        } else if (
-          neighbor &&
-          isWall(neighborEntry, neighbor.base) &&
-          neighbor.props.up === "true"
-        ) {
-          value = "tall";
-        } else if (
-          neighbor &&
-          isFullBlock(neighborEntry, neighbor.base) &&
-          !isWall(neighborEntry, neighbor.base)
-        ) {
-          value = "tall";
-        } else {
-          value = "low";
-        }
+        const value = !connect ? "none" : coveredAbove ? "tall" : "low";
         if (!schemaAllows(entry, dir, value)) {
-          value = connect ? "low" : "none";
+          const fallback = connect ? "low" : "none";
+          if (!schemaAllows(entry, dir, fallback)) {
+            continue;
+          }
+          op.block = formatState(base, { ...parsed.props, [dir]: fallback });
+          parsed.props = { ...parsed.props, [dir]: fallback };
+          blockChanged = true;
+          continue;
         }
-        const next = { ...parsed.props, [dir]: value };
-        op.block = formatState(base, next);
-        parsed.props = next;
+        op.block = formatState(base, { ...parsed.props, [dir]: value });
+        parsed.props = { ...parsed.props, [dir]: value };
         blockChanged = true;
       } else {
         const value = connect ? "true" : "false";
@@ -397,15 +407,37 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
 
     if (kind === "wall" && parsed.props.up === undefined) {
       const above = source.get(op.x, op.y + 1, op.z);
-      if (above && isWall(paletteById.get(above.base), above.base)) {
-        if (schemaAllows(entry, "up", "true")) {
-          op.block = formatState(base, { ...parsed.props, up: "true" });
-          parsed.props.up = "true";
-          blockChanged = true;
+      const wallAbove = !!(above && isWall(paletteById.get(above.base), above.base));
+      // Vanilla rule: the centre post stays down only for a straight wall line
+      // (exactly two opposite connections, none perpendicular) or a four-way
+      // junction with nothing above; corners, T-shapes, ends and isolated walls
+      // all rise.
+      const connectsTo = (dir: Dir): boolean => {
+        const explicit = parsed.props[dir];
+        if (explicit !== undefined) {
+          return explicit !== "none" && explicit !== "false";
         }
-      } else if (schemaAllows(entry, "up", "false")) {
-        op.block = formatState(base, { ...parsed.props, up: "false" });
-        parsed.props.up = "false";
+        const [dx, dz] = DELTA[dir];
+        const neighbor = source.get(op.x + dx, op.y, op.z + dz);
+        const neighborEntry = neighbor ? paletteById.get(neighbor.base) : undefined;
+        return (
+          !!neighbor &&
+          (isWall(neighborEntry, neighbor.base) ||
+            (isFenceGate(neighborEntry, neighbor.base) &&
+              axisOf(horizontalFacing(neighbor.props.facing)) !== axisOf(dir)) ||
+            isBars(neighbor.base) ||
+            isFullBlock(neighborEntry, neighbor.base))
+        );
+      };
+      const straightLine =
+        (connectsTo("north") && connectsTo("south") && !connectsTo("east") && !connectsTo("west")) ||
+        (connectsTo("east") && connectsTo("west") && !connectsTo("north") && !connectsTo("south"));
+      const fourWay =
+        connectsTo("north") && connectsTo("south") && connectsTo("east") && connectsTo("west");
+      const up = wallAbove || !(straightLine || fourWay);
+      if (schemaAllows(entry, "up", up ? "true" : "false")) {
+        op.block = formatState(base, { ...parsed.props, up: up ? "true" : "false" });
+        parsed.props.up = up ? "true" : "false";
         blockChanged = true;
       }
     }

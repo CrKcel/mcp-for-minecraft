@@ -41,6 +41,7 @@ interface JobState {
   requestedEntities?: number;
   warnings?: string[];
   safety?: JobSafety | null;
+  timedOutAt?: number;
 }
 
 interface UndoWaiter {
@@ -65,6 +66,8 @@ const PROTOCOL = 8;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
+const HEARTBEAT_INTERVAL_MS = 15_000;
+const TIMED_OUT_JOB_TTL_MS = 15 * 60 * 1000;
 
 export class ModClient {
   private ws: WebSocket | null = null;
@@ -83,6 +86,8 @@ export class ModClient {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnecting = false;
   private stopping = false;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private peerAlive = true;
   private readonly disconnectListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<() => void>();
 
@@ -192,7 +197,12 @@ export class ModClient {
       const ws = new WebSocket(`ws://127.0.0.1:${port}`, { handshakeTimeout: 4000 });
       ws.on("open", () => {
         this.ws = ws;
+        this.peerAlive = true;
+        this.startHeartbeat(ws);
         ws.send(JSON.stringify({ type: "hello", client: "mcp-for-minecraft-server" }));
+      });
+      ws.on("pong", () => {
+        this.peerAlive = true;
       });
       ws.on("message", (data) => this.onMessage(data.toString(), finishOk));
       ws.on("error", (error) => {
@@ -200,6 +210,7 @@ export class ModClient {
         finishErr(new Error(`could not connect to the game: ${error.message}`));
       });
       ws.on("close", () => {
+        this.stopHeartbeat();
         const wasActive = this.ws === ws;
         if (wasActive) {
           this.ws = null;
@@ -294,8 +305,12 @@ export class ModClient {
       case "progress": {
         const job = this.jobs.get(message.jobId);
         if (job) {
-          job.done = message.done;
-          job.total = message.total;
+          if (typeof message.done === "number" && Number.isFinite(message.done)) {
+            job.done = message.done;
+          }
+          if (typeof message.total === "number" && Number.isFinite(message.total)) {
+            job.total = message.total;
+          }
         }
         return;
       }
@@ -413,8 +428,18 @@ export class ModClient {
             return;
           }
         }
-        if (this.undoWaiter && !message.requestId) {
+        // Fallback for undo failures that carry neither a matching requestId nor a
+        // tracked jobId. Only reject when the error clearly concerns undo, otherwise
+        // an unrelated mod error would cancel a pending undo.
+        if (
+          this.undoWaiter &&
+          !message.requestId &&
+          typeof message.message === "string" &&
+          message.message.toLowerCase().includes("undo")
+        ) {
           this.rejectUndoWaiter(error);
+        } else {
+          this.lastError = message.message ?? "unknown error";
         }
         return;
       }
@@ -465,6 +490,41 @@ export class ModClient {
     }
   }
 
+  /**
+   * Detects half-open connections: a TCP link that silently dies (crashed game,
+   * network drop without FIN) never fires `close`, so without keepalive the
+   * client would report connected forever and never attempt to reconnect.
+   * The mod's WebSocket server answers protocol-level pings automatically.
+   */
+  private startHeartbeat(ws: WebSocket): void {
+    this.stopHeartbeat();
+    this.peerAlive = true;
+    this.heartbeatTimer = setInterval(() => {
+      if (!this.peerAlive) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this.peerAlive = false;
+      try {
+        ws.ping();
+      } catch {
+        // ignore: the close handler deals with a dead socket
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
   private scheduleReconnect(): void {
     if (this.stopping || !this.hasConnectedOnce || this.reconnectTimer) {
       return;
@@ -495,17 +555,22 @@ export class ModClient {
 
   stop(): void {
     this.stopping = true;
+    this.stopHeartbeat();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     try {
-      this.ws?.close();
+      this.ws?.terminate();
     } catch {
       // ignore
     }
     this.ws = null;
     this.ready = false;
+    // The close handler sees `this.ws === ws` as false after the reassignment
+    // above, so in-flight callers and disconnect listeners must be settled here.
+    this.rejectAll("MCP bridge is shutting down");
+    this.notifyDisconnect();
   }
 
   private sendRaw(payload: unknown): Promise<void> {
@@ -544,6 +609,9 @@ export class ModClient {
       return this.paletteCache.palette;
     }
     const response = await this.request<{ palette: Palette }>({ type: "paletteQuery" }, 65000);
+    if (!response || typeof response !== "object" || !response.palette) {
+      throw new Error("paletteQuery response is missing the palette field (mod/server protocol mismatch?)");
+    }
     this.paletteCache = { palette: response.palette, at: Date.now() };
     return response.palette;
   }
@@ -606,8 +674,18 @@ export class ModClient {
     if (result) {
       return result;
     }
+    // The mod keeps executing the job. Keep the entry so late progress/jobDone/
+    // jobError messages stay traceable instead of being silently dropped; sweep
+    // it later if the mod never reports back (e.g. the job stalled or the game
+    // quit mid-run).
     const state = this.jobs.get(jobId);
-    this.jobs.delete(jobId);
+    job.timedOutAt = Date.now();
+    const sweep = setTimeout(() => {
+      if (this.jobs.get(jobId) === job && job.timedOutAt) {
+        this.jobs.delete(jobId);
+      }
+    }, TIMED_OUT_JOB_TTL_MS);
+    sweep.unref?.();
     return {
       status: "running",
       jobId,
@@ -651,6 +729,11 @@ export class ModClient {
       if (waiter?.requestId === requestId) {
         clearTimeout(waiter.timer);
         this.undoWaiter = null;
+      } else {
+        // The waiter was already cleared (e.g. the connection dropped and
+        // rejectAll rejected `completion`); keep the rejection from surfacing
+        // as an unhandled rejection since we throw a more specific error below.
+        completion.catch(() => {});
       }
       throw error;
     }
@@ -674,7 +757,11 @@ export class ModClient {
     await this.ensureConnected();
     return new Promise<LitematicExportResult>((resolve, reject) => {
       const requestId = `e${++this.requestSeq}`;
+      let aborted = false;
       const timer = setTimeout(() => {
+        // Stop streaming further chunks: once the caller sees "timed out" the
+        // mod must not keep assembling the export behind our back.
+        aborted = true;
         this.pending.delete(requestId);
         reject(new Error("litematic export timed out"));
       }, timeoutMs);
@@ -683,6 +770,9 @@ export class ModClient {
       const chunks = packJobChunks(payload.ops, payload.dataOps, payload.entityOps, CHUNK_SIZE);
       (async () => {
         for (let seq = 0; seq < chunks.length; seq++) {
+          if (aborted) {
+            return;
+          }
           const packed = chunks[seq];
           await this.sendRaw({
             type: "exportJob",

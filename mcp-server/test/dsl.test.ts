@@ -348,13 +348,14 @@ test("finalizeConnections wires adjacent walls automatically", () => {
     b.set([0, 0, 0], 'stone_brick_wall');
     b.set([1, 0, 0], 'stone_brick_wall');
   `);
+  // Vanilla: wall ends (single connection) keep the centre post.
   assert.equal(
     find(result, 0, 0, 0),
-    "minecraft:stone_brick_wall[east=low,north=none,south=none,up=false,west=none]",
+    "minecraft:stone_brick_wall[east=low,north=none,south=none,up=true,west=none]",
   );
   assert.equal(
     find(result, 1, 0, 0),
-    "minecraft:stone_brick_wall[east=none,north=none,south=none,up=false,west=low]",
+    "minecraft:stone_brick_wall[east=none,north=none,south=none,up=true,west=low]",
   );
 });
 

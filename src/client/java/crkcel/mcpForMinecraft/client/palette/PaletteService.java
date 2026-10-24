@@ -104,6 +104,13 @@ public final class PaletteService {
         } catch (TimeoutException e) {
             throw new TimeoutException("palette is still being built");
         } catch (CompletionException e) {
+            // A failed build must not stay cached: reset so the next query retries
+            // instead of rethrowing the same transient IO error until world change.
+            synchronized (this) {
+                if (future == current) {
+                    future = null;
+                }
+            }
             throw new RuntimeException("palette build failed: " + e.getCause(), e.getCause());
         }
     }

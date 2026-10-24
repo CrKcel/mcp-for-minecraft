@@ -99,6 +99,7 @@ public final class JobExecutor {
     private boolean inFlight;
     private boolean cancelled;
     private boolean pausedDuringJob;
+    private boolean journalIncomplete;
     private long startedAt;
     private long lastProgressAt;
 
@@ -113,6 +114,9 @@ public final class JobExecutor {
     }
 
     public void submit(BuildJob job) {
+        if ((current != null && current.id().equals(job.id())) || queue.stream().anyMatch(q -> q.id().equals(job.id()))) {
+            throw new IllegalArgumentException("a job with id '" + job.id() + "' is already queued or running");
+        }
         queue.add(job);
     }
 
@@ -291,6 +295,14 @@ public final class JobExecutor {
             }
         }
         if (inFlight) {
+            // Watchdog: if a placement strategy never delivers its callback
+            // (server shutting down mid-batch, unexpected exception outside the
+            // try/finally), the job would hold isBusy() and the pause guard forever.
+            if (System.currentTimeMillis() - lastProgressAt > 60_000L) {
+                failCurrent(current,
+                        "placement strategy did not respond within 60s; job aborted",
+                        "strategy_timeout");
+            }
             return;
         }
         if (isDone()) {
@@ -356,6 +368,7 @@ public final class JobExecutor {
         }
         skipStats.clear();
         runtimeWarnings.clear();
+        journalIncomplete = false;
         index = 0;
         dataIndex = 0;
         entityIndex = 0;
@@ -420,6 +433,13 @@ public final class JobExecutor {
         boolean direct = strategy != null && "direct".equals(strategy.id());
         if (!current.undo() && activeJournal != null && mc.level != null && !direct) {
             for (ResolvedOp op : batch) {
+                if (isChunkUnloaded(op.pos())) {
+                    // The client sees void air in unloaded chunks; journaling that
+                    // would turn a later undo into "restore air" and destroy the
+                    // real blocks on a multiplayer server.
+                    journalIncomplete = true;
+                    continue;
+                }
                 try {
                     var previous = mc.level.getBlockState(op.pos());
                     activeJournal.record(op.pos(), previous);
@@ -436,7 +456,12 @@ public final class JobExecutor {
                 }
             }
         }
+        if (journalIncomplete) {
+            addRuntimeNote("Some undo snapshots were skipped because chunks were not loaded on the client; "
+                    + "this job's undo may be incomplete.");
+        }
         pausedDuringJob |= pausedOrUnfocused();
+        int batchStart = index;
         index = end;
         inFlight = true;
         BuildJob job = current;
@@ -470,6 +495,9 @@ public final class JobExecutor {
             });
         } catch (RuntimeException e) {
             inFlight = false;
+            // The batch did not complete: rewind so `placed` does not count ops
+            // that were never applied.
+            index = batchStart;
             if (current == job) {
                 failCurrent(job, "placement error: " + e.getMessage());
             }
@@ -489,6 +517,10 @@ public final class JobExecutor {
                     // already journaled and undo will restore air/that state.
                     continue;
                 }
+                if (isChunkUnloaded(op.pos())) {
+                    journalIncomplete = true;
+                    continue;
+                }
                 try {
                     BlockEntity blockEntity = mc.level.getBlockEntity(op.pos());
                     if (blockEntity != null) {
@@ -502,6 +534,7 @@ public final class JobExecutor {
             }
         }
         pausedDuringJob |= pausedOrUnfocused();
+        int dataStart = dataIndex;
         dataIndex = end;
         inFlight = true;
         BuildJob job = current;
@@ -534,6 +567,7 @@ public final class JobExecutor {
             });
         } catch (RuntimeException e) {
             inFlight = false;
+            dataIndex = dataStart;
             if (current == job) {
                 failCurrent(job, "decoration data error: " + e.getMessage());
             }
@@ -546,6 +580,7 @@ public final class JobExecutor {
         List<ResolvedEntityOp> batch = current.entityOps().subList(entityIndex, end);
         int size = batch.size();
         pausedDuringJob |= pausedOrUnfocused();
+        int entityStart = entityIndex;
         entityIndex = end;
         inFlight = true;
         BuildJob job = current;
@@ -576,6 +611,7 @@ public final class JobExecutor {
             });
         } catch (RuntimeException e) {
             inFlight = false;
+            entityIndex = entityStart;
             if (current == job) {
                 failCurrent(job, "decoration entity error: " + e.getMessage());
             }
@@ -587,6 +623,7 @@ public final class JobExecutor {
         int end = Math.min(removeIndex + budget, current.removeEntities().size());
         List<UUID> batch = current.removeEntities().subList(removeIndex, end);
         int size = batch.size();
+        int removeStart = removeIndex;
         removeIndex = end;
         inFlight = true;
         BuildJob job = current;
@@ -611,6 +648,7 @@ public final class JobExecutor {
             });
         } catch (RuntimeException e) {
             inFlight = false;
+            removeIndex = removeStart;
             if (current == job) {
                 failCurrent(job, "entity undo error: " + e.getMessage());
             }
@@ -625,6 +663,7 @@ public final class JobExecutor {
                 .map(snapshot -> new ResolvedDataOp(snapshot.pos(), snapshot.nbt()))
                 .toList();
         int size = ops.size();
+        int beStart = beIndex;
         beIndex = end;
         inFlight = true;
         BuildJob job = current;
@@ -650,6 +689,7 @@ public final class JobExecutor {
             });
         } catch (RuntimeException e) {
             inFlight = false;
+            beIndex = beStart;
             if (current == job) {
                 failCurrent(job, "block entity undo error: " + e.getMessage());
             }
@@ -677,6 +717,9 @@ public final class JobExecutor {
         if (job == null) {
             return;
         }
+        if (activeJournal != null && activeJournal.isTruncated()) {
+            addRuntimeNote("The undo journal hit its size limit; this job's undo record is incomplete.");
+        }
         int total = job.totalUnits();
         int placed = Math.max(0, index - blockSkipped);
         long millis = System.currentTimeMillis() - startedAt;
@@ -696,9 +739,13 @@ public final class JobExecutor {
             activeUndoRequestId = null;
             boolean decorUndoOnCommand = !"direct".equals(strategyId)
                     && (!job.removeEntities().isEmpty() || !job.beRestores().isEmpty());
+            // Any skip means part of the restore did not apply; keep the record
+            // (partial) regardless of strategy so the undo can be retried instead
+            // of silently losing the skipped block entity/entity restores.
             boolean partial = "cancelled".equals(note)
-                    || (skipped > 0 && !"direct".equals(strategyId))
-                    || decorUndoOnCommand;
+                    || skipped > 0
+                    || decorUndoOnCommand
+                    || journalIncomplete;
             boolean popped = !"cancelled".equals(note) && !partial && history.removeIdentity(target);
             JobBounds bbox = target == null ? job.bounds() : target.bounds();
             UndoRecord next = history.peek();
@@ -763,6 +810,7 @@ public final class JobExecutor {
             List<UndoJournal.Entry> entries = activeJournal.entries();
             List<BeSnapshot> beEntries = activeJournal.beEntries();
             JobBounds bounds = JobBounds.ofEntries(entries, beEntries);
+            boolean truncated = activeJournal.isTruncated() || journalIncomplete;
             history.push(new UndoRecord(
                     job.id(),
                     dimension,
@@ -774,6 +822,7 @@ public final class JobExecutor {
                     skipped,
                     "cancelled".equals(note),
                     false,
+                    truncated,
                     System.currentTimeMillis()));
         }
         activeJournal = null;
@@ -848,6 +897,9 @@ public final class JobExecutor {
         if (job == null) {
             return;
         }
+        if (activeJournal != null && activeJournal.isTruncated()) {
+            addRuntimeNote("The undo journal hit its size limit; this job's undo record is incomplete.");
+        }
         int placed = Math.max(0, index - blockSkipped);
         long millis = System.currentTimeMillis() - startedAt;
         String strategyId = strategy == null ? null : strategy.id();
@@ -875,6 +927,7 @@ public final class JobExecutor {
                     skipped,
                     cancelled,
                     true,
+                    activeJournal.isTruncated() || journalIncomplete,
                     System.currentTimeMillis()));
         }
         activeJournal = null;
@@ -985,6 +1038,12 @@ public final class JobExecutor {
     }
 
     private void recordCancelledBeforeStart(BuildJob job, String note) {
+        if (job.undo()) {
+            // A queued undo was dropped: release its claimed target record so
+            // the next undo() starts from a clean state.
+            undoTarget = null;
+            activeUndoRequestId = null;
+        }
         recentJobs.add(new RecentJobs.Entry(
                 job.id(),
                 job.undo() ? "undo" : "build",
@@ -1036,6 +1095,7 @@ public final class JobExecutor {
         jobBlockPositions.clear();
         inFlight = false;
         cancelled = false;
+        journalIncomplete = false;
         index = 0;
         dataIndex = 0;
         entityIndex = 0;
@@ -1052,6 +1112,11 @@ public final class JobExecutor {
 
     private boolean isEntityBlockNow(BlockPos pos) {
         return mc.level != null && mc.level.getBlockState(pos).getBlock() instanceof EntityBlock;
+    }
+
+    /** True when the client has not loaded the chunk: block reads there return void air. */
+    private boolean isChunkUnloaded(BlockPos pos) {
+        return mc.level == null || !mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     private String dimension() {
