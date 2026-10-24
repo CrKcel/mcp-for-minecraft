@@ -128,9 +128,9 @@ test("inspect_terrain returns a report and site candidates", async () => {
   assert.equal(payload.sites[0].suggestedGroundY, 60);
 });
 
-test("terraform dryRun returns terrain statistics", async () => {
+test("edit_terrain dryRun returns terrain statistics", async () => {
   const { handlers } = setup({});
-  const handler = handlers.get("terraform");
+  const handler = handlers.get("edit_terrain");
   assert.ok(handler);
   const result = await handler({
     operation: "flatten",
@@ -138,7 +138,7 @@ test("terraform dryRun returns terrain statistics", async () => {
     to: [1, 1],
     y: 63,
     layers: { top: "minecraft:grass_block", filler: "minecraft:dirt" },
-    dryRun: true,
+    mode: "dryRun",
   });
   const payload = textPayload(result);
   assert.equal(payload.dryRun, true);
@@ -149,9 +149,9 @@ test("terraform dryRun returns terrain statistics", async () => {
   assert.equal(payload.worldSample.terrain.step, 1);
 });
 
-test("terraform paint requires material", async () => {
+test("edit_terrain paint requires material", async () => {
   const { handlers } = setup({});
-  const result: any = await handlers.get("terraform")!({
+  const result: any = await handlers.get("edit_terrain")!({
     operation: "paint",
     from: [0, 0],
     to: [1, 1],
@@ -160,7 +160,7 @@ test("terraform paint requires material", async () => {
   assert.match(result.content[0].text, /requires material/);
 });
 
-test("terraform refuses to bury the player", async () => {
+test("edit_terrain refuses to bury the player", async () => {
   let jobRan = false;
   const { handlers } = setup({
     player: { x: 0, y: 64, z: 0 },
@@ -168,7 +168,7 @@ test("terraform refuses to bury the player", async () => {
       jobRan = true;
     },
   });
-  const result: any = await handlers.get("terraform")!({
+  const result: any = await handlers.get("edit_terrain")!({
     operation: "flatten",
     from: [0, 0],
     to: [1, 1],
@@ -179,9 +179,9 @@ test("terraform refuses to bury the player", async () => {
   assert.equal(jobRan, false);
 });
 
-test("terraform refuses unloaded target columns for placement", async () => {
+test("edit_terrain refuses unloaded target columns for placement", async () => {
   const { handlers } = setup({ terrain: terrainResult([60, null, 60, 60]) });
-  const result: any = await handlers.get("terraform")!({
+  const result: any = await handlers.get("edit_terrain")!({
     operation: "flatten",
     from: [0, 0],
     to: [1, 1],
@@ -191,17 +191,66 @@ test("terraform refuses unloaded target columns for placement", async () => {
   assert.match(result.content[0].text, /unloaded/);
 });
 
-test("terraform reports a flattened site without an explicit layer top", async () => {
+test("edit_terrain reports a flattened site without an explicit layer top", async () => {
   const { handlers } = setup({ terrain: terrainResult([64, 64, 64, 64]) });
-  const result = await handlers.get("terraform")!({
+  const result = await handlers.get("edit_terrain")!({
     operation: "flatten",
     from: [0, 0],
     to: [1, 1],
     y: 64,
     tolerance: 1,
-    dryRun: true,
+    mode: "dryRun",
   });
   const payload = textPayload(result);
   assert.equal(payload.terrain.modified, 0);
   assert.match(payload.hint, /No columns changed/);
+});
+
+test("edit_terrain rejects preview options outside preview mode", async () => {
+  const { handlers } = setup({});
+  const result: any = await handlers.get("edit_terrain")!({
+    operation: "flatten",
+    from: [0, 0],
+    to: [1, 1],
+    y: 63,
+    previewHtml: true,
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /previewHtml requires mode:"preview"/);
+});
+
+test("run_build_script rejects preview options outside preview mode", async () => {
+  const { handlers } = setup({});
+  const result: any = await handlers.get("run_build_script")!({
+    script: "b.set([0, 64, 0], 'minecraft:stone')",
+    previewFocus: { from: [0, 64, 0], to: [1, 65, 1] },
+  });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /previewFocus requires mode:"preview"/);
+});
+
+test("get_palette with hex returns nearest-colour results", async () => {
+  const { handlers } = setup({});
+  const result = await handlers.get("get_palette")!({ hex: "#898989" });
+  const payload = textPayload(result);
+  assert.equal(payload.target, "#898989");
+  assert.ok(payload.results.length > 0);
+  assert.equal(typeof payload.results[0].distance, "number");
+  const distances = payload.results.map((entry: { distance: number }) => entry.distance);
+  for (let i = 1; i < distances.length; i++) {
+    assert.ok(distances[i - 1] <= distances[i]);
+  }
+});
+
+test("get_heightmap with ground:true returns per-column ground", async () => {
+  const { handlers } = setup({});
+  const result = await handlers.get("get_heightmap")!({
+    from: [0, 0],
+    to: [1, 1],
+    ground: true,
+  });
+  const payload = textPayload(result);
+  assert.equal(payload.semantic, "ground");
+  assert.deepEqual(payload.ys, [60, 60, 60, 60]);
+  assert.deepEqual(payload.blocks, ["minecraft:grass_block", "minecraft:grass_block", "minecraft:grass_block", "minecraft:grass_block"]);
 });

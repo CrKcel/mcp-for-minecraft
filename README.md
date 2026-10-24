@@ -5,10 +5,10 @@
 Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 中生成建筑。
 
 - **代码驱动**：MCP server 在 `node:vm` 沙箱里执行脚本，DSL 把 `box/walls/sphere/line` 等展开成方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。
-- **两级放置策略 + 投影导出回退**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时不再直接拒绝，而是把建筑导出为 Litematica（投影）`.litematic` 文件，可主动用 `litematic:true` 导出预览/交付。
+- **两级放置策略 + 投影导出回退**：单人直改整合服务端 → 联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时不再直接拒绝，而是把建筑导出为 Litematica（投影）`.litematic` 文件，可主动用 `mode:"export"` 导出预览/交付。
 - **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
 - **精细结构支持**：自动推导楼梯 `shape`/连接状态；提供 `mount/stamp`、线脚、栏杆、活板门、拱等 helper；预览按真实子方块几何渲染楼梯、半砖、活板门、门、栅栏和墙。
-- **地形检查与整备**：`inspect_terrain` 报告高度、坡度、地表材质、水域和生物群系，并可搜索可建造的平地站点；`terraform` 与 `b.terrain.*` 支持平整、平滑、换肤、清理植被和边缘过渡。
+- **地形检查与整备**：`inspect_terrain` 报告高度、坡度、地表材质、水域和生物群系，并可搜索可建造的平地站点；`edit_terrain` 与 `b.terrain.*` 支持平整、平滑、换肤、清理植被和边缘过渡。
 - **Freecam 视觉验证**：独立相机渲染截图，HUD/菜单自动隐藏。
 
 ## 环境要求
@@ -88,7 +88,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 |---|---|
 | 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
 | 游戏已启动但未进入世界 | 返回提示：加入单人世界或服务器；工具保持隐藏 |
-| 已进入世界 | 动态注册其余工具（自动发送 `notifications/tools/list_changed`），并在结果中返回全部工具定义 |
+| 已进入世界 | 动态注册其余工具（自动发送 `notifications/tools/list_changed`），并在结果中返回各工具的一句话摘要（完整定义通过工具列表下发） |
 | 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；下次 `get_status` 检测到在线后重新解锁 |
 
 客户端支持 tool list changed 通知时会立即看到新工具；不支持时重新连接 MCP server 也能获取解锁后的工具列表。
@@ -97,19 +97,19 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 | 工具 | 说明 |
 |---|---|
-| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回它们的完整定义 |
+| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回各工具的一句话摘要 |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
-| `get_heightmap` | 查询矩形区域每列的地表高度与顶部方块，用于确定落地 Y；需要植被/水下的地面或找平地时用 `inspect_terrain` |
+| `get_heightmap` | 查询矩形区域每列高度与顶部方块：默认地表高度（原版高度图，可能是树冠/水面），`ground:true` 改为植被/雪层/流体之下的地面高度（地基用，最多 65,536 列）；聚合统计或找平地用 `inspect_terrain` |
 | `inspect_terrain` | 地形报告 + 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点（地面高度、建议 Y、填挖量、评分）；大区域自动降采样并标注 |
-| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`dryRun` 输出统计，`preview:true` 返回等轴测 PNG（iso/back/top，无需 OP），`previewFocus` 放大细节区域，`previewContext` 以暗色画出周围已有方块，`previewHtml:true` 额外生成 three.js 交互预览；`litematic:true` 改为导出投影文件（无需 OP）；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
-| `terraform` | 参数化地形整备：`flatten` 平整到 `y`（或 mean/median/min/max）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、`dryRun`/`preview`；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`mode` 选择交付方式：`place`（默认）放置、`dryRun` 输出统计、`preview` 返回等轴测 PNG（iso/back/top，无需 OP；`previewFocus` 放大细节区域，`previewContext` 默认以暗色画出周围已有方块，`previewHtml` 额外生成 three.js 交互预览）、`export` 导出投影文件（无需 OP，可选 `litematicName`）；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
+| `get_scripting_guide` | 返回 `run_build_script` 的完整 DSL 参考（全部 helper、材质、装饰、three.js）；工具描述内只带速查表 |
+| `edit_terrain` | 参数化地形整备：`flatten` 平整到 `y`（或按 `target` mean/median/min/max 推导）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、与 `run_build_script` 相同的 `mode`（place/dryRun/preview/export）；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
 | `get_job_history` | 最近 50 个构建/撤销/导出任务：状态、bbox、跳过原因、警告、撤销深度 |
-| `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags） |
-| `find_blocks_by_color` | CIELAB 最近色查找 |
+| `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags）；传 `hex` 时改为 CIELAB 最近色查找（按距离排序，可配 `k`） |
 | `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
 | `run_command` | 以玩家身份执行游戏指令并返回反馈，反馈不回显到玩家聊天；前导 `/` 可省略。单机由集成服务端执行并返回 `success`、`result` 与捕获的消息；联机发送到服务器并在 `waitTicks` 内隐藏/抓取系统聊天反馈（无结果码；主动发送玩家聊天的指令仍可能可见） |
-| `capture_view` | Freecam 离屏截图（不改变可见视角）；支持 `bbox`+`view` 自动取景、`view:"inside"` 室内眼平视角、`views` 一次拍 1–6 个角度、`width`/`height`（默认 1280×720，多视角 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
+| `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
 
@@ -119,7 +119,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 推荐先查询再建造：
 
-1. `get_heightmap` 获取目标区域每列地表：`ys` 是最上层方块的 Y，地面建筑从 `ys + 1` 开始；未加载列为 `null`。
+1. `get_heightmap` 获取目标区域每列高度：默认是**地表高度**（原版高度图，`ys` 是最上层方块的 Y，可能是树冠或水面），地面建筑从 `ys + 1` 开始；传 `ground:true` 改为**地面高度**（植被、雪层、流体之下的完整固体方块，与 `inspect_terrain`/`edit_terrain` 同一定义），地基/找平用这个。未加载列为 `null`。
 2. `query_blocks` 检查区域内已有方块或结构。
 3. 调用 `run_build_script` 时传 `anchor: [x, y, z]`，脚本里的 `b.origin()` 就是该坐标；`player.block` 始终是玩家的真实脚下方块。未传 `anchor` 时，`b.origin()` 退化为脚本开始时的玩家位置快照。
 
@@ -161,7 +161,7 @@ const stats = b.terrain.flatten({
 console.log(stats.modified);   // 返回 columns/loaded/modified/filled/carved/cleared/skipped/ops/warnings
 ```
 
-`b.terrain.smooth({...})` 先对邻域高度做平均，再按同一套填挖规则落地；`b.terrain.paint({from,to,material,depth,skipWater})` 只替换地表方块、不改变高度。它们与 `terraform` 使用同一实现；不传 `worldSample.terrain` 或 step>1 会明确报错。
+`b.terrain.smooth({...})` 先对邻域高度做平均，再按同一套填挖规则落地；`b.terrain.paint({from,to,material,depth,skipWater})` 只替换地表方块、不改变高度。它们与 `edit_terrain` 使用同一实现；不传 `worldSample.terrain` 或 step>1 会明确报错。
 
 未传 `worldSample` 时 `world` 为 `null`；采样范围外或未加载列为 `null`。
 
@@ -184,7 +184,7 @@ console.log(stats.modified);   // 返回 columns/loaded/modified/filled/carved/c
 - 选址返回互不重叠的候选矩形，包含 `groundY{min,max,mean,median}`、`suggestedGroundY`、`buildBaseY`、`estimatedFillBlocks/estimatedCutBlocks`、评分和地表统计；`near` 默认玩家位置，评分越低越好。
 - 只读已加载区块；联机时 `source:"client"`，结果可能缺少未加载区块或存在延迟。
 
-选好站点后可用 `terraform` 整备：
+选好站点后可用 `edit_terrain` 整备：
 
 ```json
 {
@@ -198,7 +198,7 @@ console.log(stats.modified);   // 返回 columns/loaded/modified/filled/carved/c
 }
 ```
 
-推荐流程：`inspect_terrain` → 选站点 → `terraform dryRun:true` 查看填挖量 → `preview:true`（默认绘制周围方块）→ 正式放置 → 如需回滚用 `undo_last_job`。
+推荐流程：`inspect_terrain` → 选站点 → `edit_terrain mode:"dryRun"` 查看填挖量 → `mode:"preview"`（默认绘制周围方块）→ 正式放置 → 如需回滚用 `undo_last_job`。
 
 - `y` 是最终地面**顶方块**的 Y；建筑地板从 `y+1` 开始。省略 `y` 时按 `mode`（默认 median）从区域内地面高度取目标。
 - `edgeBlend` 在区域外侧加一圈平滑过渡，避免整齐的悬崖；`clearAbove` 清理目标上方植被，超过高度的列会计入 `unclearedColumns`。
@@ -210,13 +210,13 @@ console.log(stats.modified);   // 返回 columns/loaded/modified/filled/carved/c
 
 ## 预览与诊断
 
-`run_build_script` 传 `preview:true` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色，并用全局子方块深度排序做简单面明暗：楼梯支持全部 5 种 `shape` 和上下半梯，半砖、活板门、门、栅栏门、栅栏、墙（low/tall）、玻璃板、铁栏杆、梯子、火把、灯笼等使用真实比例的子方块几何。`previewFocus:{from,to}` 可以只渲染并自动取景一个细节区域；`previewContext:true` 会预取周围已有方块并以暗色作为背景，便于判断新细节是否贴合原建筑。`previewHtml:true` 额外生成自包含 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，现在同样使用子方块几何，可在浏览器里旋转/缩放查看。
+`run_build_script` 传 `mode:"preview"` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色，并用全局子方块深度排序做简单面明暗：楼梯支持全部 5 种 `shape` 和上下半梯，半砖、活板门、门、栅栏门、栅栏、墙（low/tall）、玻璃板、铁栏杆、梯子、火把、灯笼等使用真实比例的子方块几何。`previewFocus:{from,to}` 可以只渲染并自动取景一个细节区域；`previewContext` 默认开启，会预取周围已有方块并以暗色作为背景，便于判断新细节是否贴合原建筑（传 `previewContext:false` 关闭）；`previewHtml:true` 额外生成自包含 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，现在同样使用子方块几何，可在浏览器里旋转/缩放查看。
 
 装饰脚本在 `preview`/`dryRun` 中会返回 `decor` 统计（`dataOps`、`entityOps`、类型/样本），但等轴测预览只画方块，不渲染告示牌文字、物品展示框或盔甲架；最终请用 `capture_view` 与 `query_blocks includeData`/`query_entities` 验证。
 
 `autoState` 默认开启：脚本结束后由 host 侧状态求解器扫描最终布局，补全楼梯 `shape`（straight/inner/outer、混合材质、上下半梯）、栅栏/栅栏门/墙/玻璃板/铁栏杆连接、墙的 `up` 与栅栏门 `in_wall`。显式写出的属性不会被覆盖；结果中的 `autoState` 会给出 `shapes`、`connections`、`boundarySensitive` 与警告。需要完全手写状态时传 `autoState:false`。边界上的状态建议配合 `worldSample.blocks`，否则求解器看不到任务范围外的邻居。
 
-`preview` 和 `dryRun` 都不要求 OP。`dryRun` 返回：
+`mode:"preview"`、`"dryRun"` 和 `"export"` 都不要求 OP。`dryRun` 返回：
 
 - `blocks / nonAir / air / distinct / duplicateWrites / internalOverwrites` 与按 base id 的 `counts`；`internalOverwrites` 是构件内部（窗框、屋顶楼梯等）的覆盖写入，不计入用户层面的 `duplicateWrites`；
 - `maxOps / opsUsed / opsHeadroom`；
@@ -338,10 +338,10 @@ b.flowerPot(o.add(5, 1, 0), 'oak_sapling');
 | `command` | 权限等级 ≥ 2 | 256 方块/tick | 每批先做 3D 长方体合并，再发 `/setblock`/`/fill`；方块实体用 `/data merge block`（32 条/tick），不支持实体 |
 | `litematic`（导出） | 无需权限 | 即时 | 不放置方块，见下节 |
 
-- 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时 `run_build_script`/`terraform` 会自动把结构导出为投影文件（见下节）而不是报错放弃。直接向 mod 提交的任务（旧版 server）仍会以 `no_strategy` 失败，不会回退到客户端模拟放置。
+- 联机服务器必须拥有 OP 权限（等级 ≥ 2）才能建造；没有权限时 `run_build_script`/`edit_terrain` 会自动把结构导出为投影文件（见下节）而不是报错放弃。直接向 mod 提交的任务（旧版 server）仍会以 `no_strategy` 失败，不会回退到客户端模拟放置。
 - 建造/撤销任务会绑定提交时的维度；任务开始或执行中切换维度会以 `dimension_changed` 中止，剩余方块不会写入新维度。
 - 建造条件不再与创造模式绑定：单人和有 OP 的服务器均可在任意游戏模式下执行。
-- 含实体的脚本（物品展示框/盔甲架/画）在 command 策略下会被拒绝；请在单人世界执行，改用 `run_command /summon`，或传 `litematic:true` 导出（实体一并写入投影文件）。
+- 含实体的脚本（物品展示框/盔甲架/画）在 command 策略下会被拒绝；请在单人世界执行，改用 `run_command /summon`，或传 `mode:"export"` 导出（实体一并写入投影文件）。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，反馈只返回给 MCP，不进入玩家聊天（显式向玩家发送聊天的指令，如 `/tellraw @s`，仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（反馈可能混入其他系统消息，且该窗口内其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。暂停/失焦期间建议用 `query_blocks` 做权威验证。
 - 截图按 `width`×`height`（默认 1280×720）离屏渲染，分辨率与游戏窗口大小无关。实现上临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。支持 `fov`、`settleTicks`、可选 `maxWidth` 最终降采样和 `bbox`+`view` 自动取景。`view:"inside"` 把相机放到 bbox 角落内侧的眼平位置并看向房间中心（`corner`、`eyeHeight`、`inset` 可调）；`views` 可一次拍摄最多 6 个角度，并用 `maxTotalPixels` 限制总像素。相机在固体中时会自动尝试更大的 inset/下一个角落，仍失败则返回 `cameraWarnings`。
@@ -353,8 +353,8 @@ b.flowerPot(o.add(5, 1, 0), 'oak_sapling');
 
 建筑结构可以导出为 Litematica（投影）`.litematic` 文件，两种触发方式：
 
-1. **无权限自动回退**：联机且无 OP（策略 `none`）时调用 `run_build_script` / `terraform`，MCP server 不再报错，而是自动导出投影文件，结果带 `exportReason:"no_permission"`。
-2. **主动导出**：任意权限下传 `litematic:true`（可选 `litematicName`），适合先给玩家预览、或把设计交付给其他人手工建造；结果带 `exportReason:"requested"`。
+1. **无权限自动回退**：联机且无 OP（策略 `none`）时调用 `run_build_script` / `edit_terrain`，MCP server 不再报错，而是自动导出投影文件，结果带 `exportReason:"no_permission"`。
+2. **主动导出**：任意权限下传 `mode:"export"`（可选 `litematicName`），适合先给玩家预览、或把设计交付给其他人手工建造；结果带 `exportReason:"requested"`。
 
 - 文件由 mod 写到游戏目录的 `schematics/`（安装了 Litematica 时使用其配置的投影目录），文件名自动合法化并避免覆盖已有文件。
 - **安装了 Litematica 时**，导出完成会自动把投影加载为当前选中的 placement 并摆放到建筑的原世界坐标，开启投影渲染即可看到；未安装时只写文件，可在之后安装 Litematica + Malilib 再从 Load Schematics 菜单加载，或把文件拷走。
@@ -381,4 +381,4 @@ cd mcp-server && npm run check   # 类型检查
 - command 策略目前只在每个 256-op 批次内做长方体合并；跨批次合并需要重构进度/撤销模型。传输已改为方块字典 + 整数数组（protocol 4 起），但每个 op 仍单独参与进度和撤销记录。
 - glTF/OBJ 加载仍需要异步素材预加载；当前沙箱无网络/文件加载能力。
 - 自动状态求解器目前覆盖楼梯、栅栏/栅栏门/墙/玻璃板/铁栏杆；活板门支撑、方块更新顺序和 mod 方块的特殊连接规则仍需按需扩展。
-- prefab 目录、`get_building_guide` 按需文档和结构文件导入（.nbt/.litematic **导入**为脚本素材）尚未实现（导出已支持，见"投影导出"）；当前用 `b.stamp` / `b.snapshotRegion` 复用细节。
+- prefab 目录和结构文件导入（.nbt/.litematic **导入**为脚本素材）尚未实现（导出已支持，见"投影导出"）；按需文档已实现为 `get_scripting_guide`；当前用 `b.stamp` / `b.snapshotRegion` 复用细节。

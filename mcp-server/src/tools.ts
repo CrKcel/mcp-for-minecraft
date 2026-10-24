@@ -40,6 +40,32 @@ import type {
   WorldSample,
 } from "./types.js";
 
+/** Compact cheat sheet embedded in the run_build_script description; the full guide lives in get_scripting_guide. */
+const SCRIPT_CHEAT_SHEET = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world (with worldSample), rng/noise2/noise3/fbm2, THREE (three.js core).
+Coordinates are absolute block integers; b.origin() is the anchor (default: player block at script start).
+Layout-dependent states (stair shape, fence/wall/pane connections) are filled automatically after the script.
+Vectors: b.at(x,y,z), .add(dx,dy,dz), .above/.below(n), .north/.south/.east/.west(n).
+
+Shapes: b.set(pos, block), b.box/b.fill(from, to, block), b.hollow, b.walls, b.line, b.sphere, b.cylinder,
+  b.cone, b.clear(from, to), b.each(from, to, (pos, ix, iy, iz) => blockSpec)
+Components: b.roof({base, size:[w,d], height, type:"gable"|"hip"|"shed"|"pyramid"|"flat", material}),
+  b.window({at, facing, width, height, glass, frame}), b.door, b.stairsRun, b.railing, b.column
+Fine detail: b.stair/slab/trapdoor/fenceGate/slabRun/stairPath, b.sill/trim/cornice/shutter/hatch/louver/
+  balustrade/pergola/trellis/arch, b.mount({at, face}, fn), b.stamp(patternRows, {at, face, legend})
+Reuse: b.copyRegion/moveRegion(from, to, {offset, rotate?, mirror?}), b.snapshotRegion (imports world blocks,
+  needs worldSample.blocks), b.replaceRecorded, b.group({at, rotate, mirror, repeat}, fn)
+Terrain (needs worldSample.terrain with step 1): b.terrain.flatten/smooth/paint
+Decorations: b.sign/banner/itemFrame/armorStand/container/flowerPot, raw b.blockData(pos, snbt)/b.entity(...)
+Palette & noise: palette.nearest("#c8b28a", {category}), palette.byTag/byCategory/find/random,
+  rng(seed), noise2/noise3, fbm2, THREE meshes via b.mesh(root, {thickness})
+Example:
+  const o = b.origin(); const stone = mat.family("stone_bricks");
+  b.box(o, o.add(11, 4, 9), stone); b.clear(o.add(2, 1, 2), o.add(9, 3, 8));
+  b.window({at: o.add(3, 1, 0), facing: "south", width: 2, height: 2, glass: "glass_pane"});
+  b.roof({base: o.add(-1, 5, -1), size: [13, 11], height: 4, type: "hip", material: mat.family("dark_oak_planks")});
+
+Call get_scripting_guide for the full reference (every helper, options, materials, decorations, three.js).`;
+
 const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world, rng/noise2/noise3/fbm2, THREE (three.js core).
 
 Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
@@ -193,7 +219,7 @@ Palette (nearest colour uses CIELAB):
 player: {x,y,z,eyeY,yaw,pitch,dimension,creative,opLevel,strategy,reach,block:{x,y,z}}
 strategy: "direct" (singleplayer integrated server) or "command" (op level 2 /fill); "none" means building is not
 permitted — run_build_script then exports the structure as a Litematica (投影) .litematic projection file instead of
-placing it (pass litematic:true to export even with permission).
+placing it (pass mode:"export" to run_build_script to export even with permission).
 
 Example (anchor [x, groundY, z] is passed to run_build_script):
   const o = b.origin();
@@ -251,7 +277,8 @@ function autoStateHint(stats: { shapes: number; connections: number } | undefine
   return `autoState filled ${parts.join(" and ")} from the final layout.`;
 }
 
-function decorSummary(dataOps: DataOp[], entityOps: EntityOp[]) {  const typeCounts = new Map<string, number>();
+function decorSummary(dataOps: DataOp[], entityOps: EntityOp[]) {
+  const typeCounts = new Map<string, number>();
   for (const entity of entityOps) {
     typeCounts.set(entity.type, (typeCounts.get(entity.type) ?? 0) + 1);
   }
@@ -369,6 +396,8 @@ const SKIP_HINTS: Record<string, string> = {
 interface ToolDefinition {
   name: string;
   title: string;
+  /** One-line summary returned by get_status instead of the full definition. */
+  summary: string;
   description: string;
   inputSchema: z.ZodRawShape;
   handler: (args: any) => Promise<CallToolResult>;
@@ -377,13 +406,13 @@ interface ToolDefinition {
 interface ToolSummary {
   name: string;
   title: string;
-  description: string;
-  inputSchema: Record<string, unknown>;
+  summary: string;
 }
 
 function defineTool<S extends z.ZodRawShape>(definition: {
   name: string;
   title: string;
+  summary: string;
   description: string;
   inputSchema: S;
   handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>;
@@ -506,7 +535,7 @@ async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallTo
         logs: result.logs,
         hint:
           "This script only produced block-entity/entity decorations. The isometric preview renders blocks only; " +
-          "remove preview:true to place them, then verify with capture_view, query_blocks includeData or query_entities.",
+          "re-run with mode:\"place\" to place them, then verify with capture_view, query_blocks includeData or query_entities.",
       });
     }
     let contextOps: Op[] | undefined;
@@ -594,7 +623,7 @@ async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallTo
       logs: result.logs,
     };
     const hints: string[] = [
-      "This is a preview; no blocks were placed. Remove preview:true to build.",
+      "This is a preview; no blocks were placed. Re-run with mode:\"place\" to build.",
     ];
     if (previewHints.length > 0) {
       hints.push(...previewHints);
@@ -782,7 +811,7 @@ async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallTo
     return errorResult(
       "Decoration entities (item frames, armor stands, paintings, …) require the direct singleplayer strategy. " +
         "Run the script in a singleplayer world, move the entity part to run_command /summon, " +
-        "or pass litematic:true to export the whole structure (entities included) as a projection file.",
+        'or use mode:"export" to export the whole structure (entities included) as a projection file.',
     );
   }
   const job = await mod.runJob(
@@ -970,50 +999,40 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "run_build_script",
       title: "Run building script",
+      summary: "Place blocks by writing a JavaScript build script (dryRun / preview / export modes).",
       description:
         "Build in Minecraft by writing JavaScript. The script records blocks with the b builder and the game places them " +
-        "(directly in singleplayer, batched /setblock and /fill on servers with op level 2). Building is refused " +
-        "without op level 2 outside singleplayer. Scripts can also place signs, banners, containers, item frames, " +
-        "armor stands and other decorations. Use query_blocks (includeData for block entities) and query_entities for " +
-        "authoritative verification, and capture_view for visuals. Set preview:true to compile and return an isometric PNG " +
-        "without placing blocks (previewView: iso/back/top); set dryRun:true for statistics only. Set litematic:true to " +
-        "export the structure as a .litematic projection file for the Litematica (投影) mod instead of placing it — this " +
-        "needs no op permission, and is also used automatically when the game reports no build permission, so the player " +
-        "can preview or hand-build the design. " +
-        "Stair shapes and fence/wall/pane connections are derived automatically; previewFocus zooms into a detail region, " +
-        "previewContext draws existing world blocks dimmed around it, and worldSample.blocks exposes existing states to " +
-        "the script for edits and b.snapshotRegion. worldSample.terrain exposes groundY/surface/waterDepth/biome and " +
-        "enables b.terrain.flatten/smooth/paint (sample must cover the region plus edgeBlend).\n\n" +
-        SCRIPTING_GUIDE,
+        "(directly in singleplayer, batched /setblock and /fill on servers with op level 2). Scripts can also place signs, " +
+        "banners, containers, item frames, armor stands and other decorations. Use query_blocks (includeData for block " +
+        "entities) and query_entities for authoritative verification, and capture_view for visuals.\n" +
+        "mode selects the delivery: \"place\" (default) places blocks; \"dryRun\" returns statistics only; \"preview\" " +
+        "renders an isometric PNG without placing (previewView iso/back/top, previewFocus, previewContext, previewHtml); " +
+        "\"export\" writes a .litematic projection file for the Litematica (投影) mod instead of placing (litematicName " +
+        "optional). dryRun/preview/export need no op permission; with mode \"place\" and no build permission the export " +
+        "happens automatically so the player can preview or hand-build the design.\n" +
+        "Pass anchor for a reproducible origin. worldSample prefetches heightmap/blocks/terrain before the sandbox runs: " +
+        "world.height/topBlock/loaded, world.getBlock/blocks/eachBlock (+ b.snapshotRegion), and ground data " +
+        "world.groundY/surface/waterDepth/biome (+ b.terrain.flatten/smooth/paint; sample must cover region plus edgeBlend).\n\n" +
+        SCRIPT_CHEAT_SHEET,
       inputSchema: {
         script: z.string().describe("JavaScript source using b, palette and player"),
+        mode: z
+          .enum(["place", "dryRun", "preview", "export"])
+          .optional()
+          .describe(
+            "Delivery mode: place (default) places blocks, dryRun returns statistics only, preview returns an isometric " +
+              "PNG without placing, export writes a .litematic projection file. The last three need no op permission",
+          ),
         anchor: z
           .tuple([z.number().int(), z.number().int(), z.number().int()])
           .optional()
           .describe(
             "Deterministic origin for b.origin() and b.at() with no arguments. Defaults to the player's block position at script start.",
           ),
-        dryRun: z
-          .boolean()
-          .optional()
-          .describe("Only execute the script and return statistics, do not place blocks (does not require op)"),
-        preview: z
-          .boolean()
-          .optional()
-          .describe(
-            "Render an isometric PNG preview of the compiled blocks instead of placing them (does not require op)",
-          ),
-        litematic: z
-          .boolean()
-          .optional()
-          .describe(
-            "Export the compiled structure as a .litematic projection file (Litematica/投影) instead of placing blocks " +
-              "(does not require op; decorations are included). Falls back to this automatically when there is no build permission",
-          ),
         litematicName: z
           .string()
           .optional()
-          .describe("File name for the exported .litematic (default derives from the job)"),
+          .describe('With mode:"export", file name for the .litematic (default derives from the job)'),
         previewSize: z
           .number()
           .int()
@@ -1029,10 +1048,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .boolean()
           .optional()
           .describe(
-            "With preview:true, also write a self-contained three.js HTML viewer to a temp file and return its path (for humans; the AI should use the PNG)",
+            'With mode:"preview", also write a self-contained three.js HTML viewer to a temp file and return its path (for humans; the AI should use the PNG)',
           ),
-        scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 5)"),
-        jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 120)"),
+        scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 20)"),
+        jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 180)"),
         maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
         autoState: z
           .boolean()
@@ -1046,12 +1065,12 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             to: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
           })
           .optional()
-          .describe("With preview:true, render and frame only this region (useful for inspecting fine details)"),
+          .describe('With mode:"preview", render and frame only this region (useful for inspecting fine details)'),
         previewContext: z
           .boolean()
           .optional()
           .describe(
-            "With preview:true, fetch existing world blocks around the build and render them dimmed as context (does not require op)",
+            'With mode:"preview", fetch existing world blocks around the build and render them dimmed as context (default true; does not require op)',
           ),
         previewContextRadius: z
           .number()
@@ -1059,7 +1078,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .min(0)
           .max(32)
           .optional()
-          .describe("Padding around the preview focus/bbox when previewContext is true (default 4)"),
+          .describe("Padding around the preview focus/bbox when previewContext is enabled (default 4)"),
         worldSample: z
           .object({
             heightmap: z
@@ -1073,7 +1092,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
                 includeTopBlock: z.boolean().optional().describe("Include the top block id per column (default true)"),
               })
               .optional()
-              .describe("Prefetch a heightmap and expose it to the script as world.height(x,z), world.topBlock(x,z), world.loaded(x,z)"),
+              .describe(
+                "Prefetch the surface heightmap (top non-air block; may be a tree canopy or water surface) and expose it " +
+                  "as world.height(x,z), world.topBlock(x,z), world.loaded(x,z). For foundation heights use worldSample.terrain instead",
+              ),
             blocks: z
               .object({
                 from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
@@ -1136,22 +1158,27 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          if (args.previewHtml && !args.preview) {
-            return errorResult("previewHtml requires preview:true.");
+          const mode = args.mode ?? "place";
+          const wantsPreview = mode === "preview";
+          const wantsDryRun = mode === "dryRun";
+          const wantsExport = mode === "export";
+          if (args.previewHtml && !wantsPreview) {
+            return errorResult('previewHtml requires mode:"preview".');
           }
-          if (args.litematic && (args.preview || args.dryRun)) {
-            return errorResult("litematic cannot be combined with preview or dryRun.");
+          if (args.previewFocus && !wantsPreview) {
+            return errorResult('previewFocus requires mode:"preview".');
           }
-          if (args.previewFocus && !args.preview) {
-            return errorResult("previewFocus requires preview:true.");
+          if (args.previewContextRadius !== undefined && !wantsPreview) {
+            return errorResult('previewContextRadius requires mode:"preview".');
           }
-          if (args.previewContext && !args.preview) {
-            return errorResult("previewContext requires preview:true.");
+          if (args.litematicName && !wantsExport) {
+            return errorResult('litematicName requires mode:"export".');
           }
           const player = await mod.getPlayerState();
-          const exportFallsBack = (player.strategy ?? "none") === "none" && !args.dryRun && !args.preview;
+          const readMode = wantsDryRun || wantsPreview || wantsExport;
+          const exportFallsBack = (player.strategy ?? "none") === "none" && mode === "place";
           const worldError =
-            args.dryRun || args.preview || args.litematic || exportFallsBack
+            readMode || exportFallsBack
               ? requireInWorld(player)
               : requireWorld(player);
           if (worldError) {
@@ -1277,11 +1304,12 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           }
           let result;
           try {
-            result = await runBuildScript(args.script, {              player,
+            result = await runBuildScript(args.script, {
+              player,
               palette,
               anchor: args.anchor,
               world: worldSample,
-              timeoutMs: (args.scriptTimeoutSeconds ?? 5) * 1000,
+              timeoutMs: (args.scriptTimeoutSeconds ?? 20) * 1000,
               maxOps: args.maxOps ?? 500_000,
               autoState: args.autoState ?? true,
             });
@@ -1310,19 +1338,19 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             result,
             worldMeta,
             sampleWarnings,
-            dryRun: Boolean(args.dryRun),
-            preview: args.preview
+            dryRun: wantsDryRun,
+            preview: wantsPreview
               ? {
                   size: args.previewSize,
                   view: args.previewView,
                   html: Boolean(args.previewHtml),
                   focus: args.previewFocus,
-                  context: Boolean(args.previewContext),
+                  context: args.previewContext ?? true,
                   contextRadius: args.previewContextRadius,
                 }
               : undefined,
             jobTimeoutSeconds: args.jobTimeoutSeconds,
-            exportLitematic: Boolean(args.litematic),
+            exportLitematic: wantsExport,
             litematicName: args.litematicName,
             extraResponse: result.meta !== undefined ? { meta: result.meta } : undefined,
           });
@@ -1333,8 +1361,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     }),
 
     defineTool({
-      name: "terraform",
-      title: "Terraform terrain",
+      name: "edit_terrain",
+      title: "Edit terrain",
+      summary: "Flatten, smooth or repaint a terrain region in one call (dryRun / preview / export modes).",
       description:
         "Edit terrain in an inclusive X/Z region with a single call. operation flatten levels the whole region to y " +
         "(or to the mean/median/min/max ground height); smooth averages the ground; paint replaces the top layers without " +
@@ -1342,8 +1371,11 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         "y is the final ground surface Y (build floors at y+1). edgeBlend adds a ring OUTSIDE the region that fades back " +
         "to natural terrain. layers:{top,filler,deep} controls the materials; clearAbove removes vegetation; skipWater " +
         "(default true) leaves water columns untouched. Placement requires the target columns to be loaded and refuses to " +
-        "bury the player. Use dryRun:true for statistics without placing, or preview:true for an isometric PNG. " +
-        "Returns the terrain statistics plus the normal job/preview result; undo_last_job works as usual. " +
+        "bury the player.\n" +
+        'mode selects the delivery: "place" (default) places blocks; "dryRun" returns statistics without placing; ' +
+        '"preview" returns an isometric PNG; "export" writes a .litematic projection file (litematicName optional). ' +
+        "dryRun/preview/export need no op permission; with mode \"place\" and no build permission the export happens " +
+        "automatically. undo_last_job works as usual. " +
         "For custom combinations use run_build_script with worldSample.terrain and b.terrain.*.",
       inputSchema: {
         operation: z.enum(["flatten", "smooth", "paint"]).describe("Terrain operation"),
@@ -1353,11 +1385,11 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .number()
           .int()
           .optional()
-          .describe("flatten: final ground surface Y; omit to use mode. Ignored by smooth/paint"),
-        mode: z
+          .describe("flatten: final ground surface Y; omit to derive it from target. Ignored by smooth/paint"),
+        target: z
           .enum(["fixed", "mean", "median", "min", "max"])
           .optional()
-          .describe("flatten target when y is omitted (default median); fixed requires y"),
+          .describe("flatten: how the target Y is derived when y is omitted (default median); fixed requires y"),
         tolerance: z
           .number()
           .int()
@@ -1394,14 +1426,36 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         strength: z.number().min(0).max(1).optional().describe("smooth blend strength (default 0.5)"),
         material: z.string().optional().describe("paint: replacement block id (required for paint)"),
         depth: z.number().int().min(1).max(16).optional().describe("paint: layers to replace (default 1)"),
-        dryRun: z.boolean().optional().describe("Compile and return statistics without placing (does not require op)"),
-        preview: z.boolean().optional().describe("Return an isometric PNG instead of placing (does not require op)"),
+        mode: z
+          .enum(["place", "dryRun", "preview", "export"])
+          .optional()
+          .describe(
+            "Delivery mode: place (default) places blocks, dryRun returns statistics only, preview returns an isometric " +
+              "PNG without placing, export writes a .litematic projection file. The last three need no op permission",
+          ),
+        litematicName: z
+          .string()
+          .optional()
+          .describe('With mode:"export", file name for the .litematic (default derives from the job)'),
         previewSize: z.number().int().min(128).max(2048).optional().describe("Preview image size (default 768)"),
         previewView: z.enum(["iso", "back", "top"]).optional().describe("Preview camera (default iso)"),
+        previewFocus: z
+          .object({
+            from: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+            to: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
+          })
+          .optional()
+          .describe('With mode:"preview", render and frame only this region (useful for inspecting details)'),
+        previewHtml: z
+          .boolean()
+          .optional()
+          .describe(
+            'With mode:"preview", also write a self-contained three.js HTML viewer to a temp file and return its path',
+          ),
         previewContext: z
           .boolean()
           .optional()
-          .describe("With preview:true, draw existing world blocks dimmed (default true for terrain)"),
+          .describe('With mode:"preview", draw existing world blocks dimmed (default true)'),
         previewContextRadius: z
           .number()
           .int()
@@ -1436,17 +1490,34 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult(notReady);
           }
           const player = await mod.getPlayerState();
-          const exportFallsBack = (player.strategy ?? "none") === "none" && !args.dryRun && !args.preview;
+          const deliveryMode = args.mode ?? "place";
+          const wantsPreview = deliveryMode === "preview";
+          const wantsDryRun = deliveryMode === "dryRun";
+          const wantsExport = deliveryMode === "export";
+          const placesBlocks = deliveryMode === "place";
+          if (args.previewFocus && !wantsPreview) {
+            return errorResult('previewFocus requires mode:"preview".');
+          }
+          if (args.previewHtml && !wantsPreview) {
+            return errorResult('previewHtml requires mode:"preview".');
+          }
+          if (args.previewContextRadius !== undefined && !wantsPreview) {
+            return errorResult('previewContextRadius requires mode:"preview".');
+          }
+          if (args.litematicName && !wantsExport) {
+            return errorResult('litematicName requires mode:"export".');
+          }
+          const exportFallsBack = (player.strategy ?? "none") === "none" && placesBlocks;
           const worldError =
-            args.dryRun || args.preview || exportFallsBack ? requireInWorld(player) : requireWorld(player);
+            !placesBlocks || exportFallsBack ? requireInWorld(player) : requireWorld(player);
           if (worldError) {
             return errorResult(worldError);
           }
           if (args.operation === "paint" && !args.material) {
-            return errorResult("terraform paint requires material (a block id).");
+            return errorResult("edit_terrain paint requires material (a block id).");
           }
-          if (args.operation === "flatten" && args.mode === "fixed" && args.y === undefined) {
-            return errorResult('terraform flatten with mode:"fixed" requires y.');
+          if (args.operation === "flatten" && args.target === "fixed" && args.y === undefined) {
+            return errorResult('edit_terrain flatten with target:"fixed" requires y.');
           }
           if (args.y !== undefined) {
             const minY = player.minY ?? -64;
@@ -1498,8 +1569,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           }
           if (unloadedMain > 0) {
             const message = `${unloadedMain} column(s) in the target region are unloaded or have no ground.`;
-            if (!args.dryRun && !args.preview) {
-              return errorResult(`${message} Move closer or narrow the region, or use dryRun:true.`);
+            if (placesBlocks) {
+              return errorResult(`${message} Move closer or narrow the region, or use mode:"dryRun".`);
             }
             sampleWarnings.push(`${message} Those columns will be skipped.`);
           }
@@ -1519,18 +1590,18 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             const targetY = args.y ?? pickTerraformGround(
               sample,
               region,
-              args.mode && args.mode !== "fixed" ? args.mode : "median",
+              args.target && args.target !== "fixed" ? args.target : "median",
               args.skipWater !== false,
             );
             const feetY = Math.floor(player.y ?? 0);
             if (targetY !== null && targetY >= feetY) {
               const message = `The target ground Y ${targetY} is at/above the player's feet (y=${feetY}).`;
-              if (!args.dryRun && !args.preview) {
-                return errorResult(`${message} Move out of the region or lower the target, or use dryRun:true.`);
+              if (placesBlocks) {
+                return errorResult(`${message} Move out of the region or lower the target, or use mode:"dryRun".`);
               }
               sampleWarnings.push(message);
             }
-          } else if (playerInside && args.operation === "smooth" && !args.dryRun && !args.preview) {
+          } else if (playerInside && args.operation === "smooth" && placesBlocks) {
             extraHints.push(
               "The player is inside the smoothed region; terrain changes near the player may push or trap them.",
             );
@@ -1540,7 +1611,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             from: [region.x1, region.z1],
             to: [region.x2, region.z2],
             ...(args.y !== undefined ? { y: args.y } : {}),
-            ...(args.mode !== undefined ? { mode: args.mode } : {}),
+            ...(args.target !== undefined ? { mode: args.target } : {}),
             ...(args.tolerance !== undefined ? { tolerance: args.tolerance } : {}),
             ...(args.edgeBlend !== undefined ? { edgeBlend: args.edgeBlend } : {}),
             ...(args.layers ? { layers: args.layers } : {}),
@@ -1628,16 +1699,20 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             result,
             worldMeta: { terrain: sampleMeta },
             sampleWarnings,
-            dryRun: Boolean(args.dryRun),
-            preview: args.preview
+            dryRun: wantsDryRun,
+            preview: wantsPreview
               ? {
                   size: args.previewSize,
                   view: args.previewView,
+                  html: Boolean(args.previewHtml),
+                  focus: args.previewFocus,
                   context: args.previewContext ?? true,
                   contextRadius: args.previewContextRadius,
                 }
               : undefined,
             jobTimeoutSeconds: args.jobTimeoutSeconds ?? 180,
+            exportLitematic: wantsExport,
+            litematicName: args.litematicName,
             extraHints,
             extraResponse: {
               terrain: terrainStats,
@@ -1651,8 +1726,24 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     }),
 
     defineTool({
+      name: "get_scripting_guide",
+      title: "Get scripting guide",
+      summary: "Full JavaScript DSL reference for run_build_script scripts.",
+      description:
+        "Returns the full DSL reference for run_build_script: every b builder helper (shapes, building components, " +
+        "fine detail, regions, groups, terrain), mat/palette materials, world samples, decorations (signs, item frames, " +
+        "armor stands, containers) and three.js meshes. Read this once before writing nontrivial scripts; the " +
+        "run_build_script description carries only a cheat sheet.",
+      inputSchema: {},
+      async handler() {
+        return textResult({ guide: SCRIPTING_GUIDE });
+      },
+    }),
+
+    defineTool({
       name: "get_job_history",
       title: "Get job history",
+      summary: "Recent build/undo/export jobs with status and undo depth.",
       description:
         "Returns recent build, undo and litematic-export jobs (newest first) with status, origin, bbox, placed/skipped counts, " +
         "skip-reason breakdown, warnings and undo depth. Kept in memory (up to 50 entries), cleared when leaving the world.",
@@ -1680,6 +1771,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "query_blocks",
       title: "Query blocks",
+      summary: "Read block states (and block entity SNBT) in a cuboid region.",
       description:
         "Read block states from an inclusive cuboid region. In singleplayer the integrated server is read (authoritative), " +
         "so results stay correct even when the client view is paused or stale. Air is skipped by default. " +
@@ -1759,6 +1851,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "query_entities",
       title: "Query entities",
+      summary: "Read decoration entities (item frames, armor stands, paintings) in a cuboid region.",
       description:
         "Read decoration entities (item frames, armor stands, paintings, …) inside an inclusive cuboid region. " +
         "In singleplayer the integrated server is read (authoritative). Returns type, uuid, position, yaw/pitch " +
@@ -1815,19 +1908,29 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "get_heightmap",
       title: "Get heightmap",
+      summary: "Per-column surface height, or ground below vegetation/water with ground:true.",
       description:
-        "Read the topmost solid block Y for every column in an inclusive X/Z rectangle. " +
-        "In singleplayer the integrated server is read (authoritative). ys is the top block Y " +
-        "(place ground-level structures at ys + 1); unloaded columns are null. Areas above 16,384 columns are rejected. " +
-        "For ground below vegetation/fluids, terrain statistics or flat-site search, use inspect_terrain instead.",
+        "Read a per-column height for an inclusive X/Z rectangle. In singleplayer the integrated server is read " +
+        "(authoritative); unloaded columns are null. Two semantics: by default the SURFACE height (vanilla heightmap — " +
+        "the top non-air block, which may be a tree canopy or the water surface; place ground-level structures at " +
+        "ys + 1). With ground:true the GROUND height below vegetation, snow layers and fluids (what inspect_terrain " +
+        "and edit_terrain use) — pass ground:true for foundation heights; regions above 65,536 columns are rejected " +
+        "there (surface mode allows 16,384). For aggregate terrain statistics or flat-site search use inspect_terrain.",
       inputSchema: {
         from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
         to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+        ground: z
+          .boolean()
+          .optional()
+          .describe(
+            "Return the ground Y below vegetation, snow and fluids (foundation heights) instead of the surface height. " +
+              "Cannot be combined with the heightmap type. Max 65,536 columns",
+          ),
         heightmap: z
           .enum(["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"])
           .optional()
-          .describe("Heightmap type (default WORLD_SURFACE)"),
-        includeTopBlock: z.boolean().optional().describe("Include the top block id per column (default true)"),
+          .describe("Surface mode only: heightmap type (default WORLD_SURFACE)"),
+        includeTopBlock: z.boolean().optional().describe("Include the top/ground block id per column (default true)"),
       },
       async handler(args) {
         try {
@@ -1840,8 +1943,84 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (worldError) {
             return errorResult(worldError);
           }
-          const result = (await mod.worldQuery({ kind: "heightmap", ...args })) as HeightmapQueryResult;
           const hints: string[] = [];
+          if (args.ground) {
+            if (args.heightmap) {
+              return errorResult("heightmap types apply to surface mode only; omit heightmap when ground:true.");
+            }
+            const x1 = Math.min(args.from[0], args.to[0]);
+            const x2 = Math.max(args.from[0], args.to[0]);
+            const z1 = Math.min(args.from[1], args.to[1]);
+            const z2 = Math.max(args.from[1], args.to[1]);
+            const columns = (x2 - x1 + 1) * (z2 - z1 + 1);
+            if (columns > MAX_TERRAFORM_SAMPLES) {
+              return errorResult(
+                `Ground mode samples ${columns} columns; maximum is ${MAX_TERRAFORM_SAMPLES}. ` +
+                  "Narrow the region, or use inspect_terrain for aggregate statistics and site search.",
+              );
+            }
+            const result = await mod.worldQuery(
+              {
+                kind: "terrain",
+                from: args.from,
+                to: args.to,
+                step: 1,
+                maxSamples: MAX_TERRAFORM_SAMPLES,
+                includeBiome: false,
+              },
+              60_000,
+            );
+            if (result.kind !== "terrain") {
+              return errorResult("Ground heightmap failed: the mod did not return a terrain sample");
+            }
+            const sample = terrainSampleFromResult(result);
+            const numeric = sample.groundY.filter((value): value is number => typeof value === "number");
+            const includeTopBlock = args.includeTopBlock ?? true;
+            const response: Record<string, unknown> = {
+              kind: "heightmap",
+              semantic: "ground",
+              from: sample.from,
+              to: sample.to,
+              width: sample.width,
+              depth: sample.depth,
+              step: sample.step,
+              minTopY: numeric.length > 0 ? Math.min(...numeric) : null,
+              maxTopY: numeric.length > 0 ? Math.max(...numeric) : null,
+              ys: sample.groundY,
+              coverage: sample.coverage ?? null,
+              dimension: result.dimension,
+              source: result.source,
+              authoritative: result.authoritative,
+              jobActive: result.jobActive,
+            };
+            if (includeTopBlock) {
+              response.blocks = sample.surface.map((index) =>
+                index === null || index === undefined ? null : sample.blockTable[index] ?? null,
+              );
+            }
+            if (result.jobActive) {
+              hints.push("A build job is running; the result may include a partial build.");
+            }
+            if (result.source === "client") {
+              hints.push("Read from the client world because the integrated server was unavailable.");
+            }
+            if (sample.coverage && sample.coverage.noGroundColumns > 0) {
+              hints.push(
+                `${sample.coverage.noGroundColumns} column(s) had no solid ground within the scan depth; they are null.`,
+              );
+            }
+            if (hints.length > 0) {
+              response.hint = hints.join(" ");
+            }
+            return textResult(response);
+          }
+          const result = (await mod.worldQuery({
+            kind: "heightmap",
+            from: args.from,
+            to: args.to,
+            ...(args.heightmap ? { heightmap: args.heightmap } : {}),
+            ...(args.includeTopBlock !== undefined ? { includeTopBlock: args.includeTopBlock } : {}),
+          })) as HeightmapQueryResult;
           if (result.unloadedChunks > 0) {
             hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped; those columns are null.`);
           }
@@ -1862,13 +2041,14 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "inspect_terrain",
       title: "Inspect terrain",
+      summary: "Terrain report: heights, slope, water, biomes and flat-site search.",
       description:
         "Analyze terrain in an inclusive X/Z region and optionally find flat build sites. " +
         "Ground is the top solid block below vegetation, snow layers and fluids (a heuristic; roofs/platforms count as ground). " +
         "Returns height statistics, slope/flatness, surface-material and biome histograms, water depth and vegetation clearance. " +
         "Pass site:{width,depth,tolerance,...} to rank non-overlapping flat sites with cut/fill estimates and a suggested ground Y. " +
         "Large regions are sampled at an automatic step; coarse results are marked. " +
-        "Use this before terraform or run_build_script with worldSample.terrain. Only loaded chunks are read.",
+        "Use this before edit_terrain or run_build_script with worldSample.terrain. Only loaded chunks are read.",
       inputSchema: {
         from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
         to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
@@ -2029,8 +2209,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (site && sites && sites.length > 0) {
             const first = sites[0];
             hints.push(
-              `Run terraform with operation:"flatten", from:${JSON.stringify(first.from)}, ` +
-                `to:${JSON.stringify(first.to)}, y:${first.suggestedGroundY}, dryRun:true to preview the cut/fill.`,
+              `Run edit_terrain with operation:"flatten", from:${JSON.stringify(first.from)}, ` +
+                `to:${JSON.stringify(first.to)}, y:${first.suggestedGroundY}, mode:"dryRun" to preview the cut/fill.`,
             );
           }
 
@@ -2070,13 +2250,21 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "get_palette",
       title: "Get block palette",
+      summary: "Block palette with average colours; optional nearest-colour search via hex.",
       description:
         "Returns blocks with their average texture colour, category and tags, extracted at runtime from vanilla + installed mods + resource packs. " +
-        "Use category/tag filters to keep the list small; use find_blocks_by_color for colour search.",
+        "Use category/tag filters to keep the list small. Pass hex to instead get the blocks whose average colour is " +
+        "closest to that colour (CIELAB distance, sorted, with a distance field) — the palette is also available inside " +
+        "build scripts as palette.nearest/palette.find.",
       inputSchema: {
+        hex: z
+          .string()
+          .optional()
+          .describe("Target colour, e.g. #ff8800 — switches the tool to nearest-colour search"),
+        k: z.number().int().min(1).max(50).optional().describe("Number of nearest-colour results (default 8, hex only)"),
         category: z.string().optional().describe("e.g. wool, concrete, planks, terracotta, stone, other"),
         tag: z.string().optional().describe("Block tag, e.g. minecraft:wool"),
-        limit: z.number().int().min(1).max(1000).optional().describe("Max entries (default 100)"),
+        limit: z.number().int().min(1).max(1000).optional().describe("Max entries (default 100, listing mode only)"),
       },
       async handler(args) {
         try {
@@ -2085,49 +2273,28 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult(notReady);
           }
           const palette = await mod.getPalette();
-          const filtered = filterPalette(palette, args.category, args.tag).sort((a, b) => a.id.localeCompare(b.id));
+          const filtered = filterPalette(palette, args.category, args.tag);
+          if (args.hex) {
+            const target = parseHex(args.hex);
+            const scored = filtered
+              .map((entry) => ({ ...entry, distance: labDistance(target, parseHex(entry.hex)) }))
+              .sort((a, b) => a.distance - b.distance)
+              .slice(0, args.k ?? 8)
+              .map((entry) => ({
+                id: entry.id,
+                hex: entry.hex,
+                category: entry.category,
+                distance: Number(entry.distance.toFixed(2)),
+              }));
+            return textResult({ target: args.hex, matched: filtered.length, results: scored });
+          }
           return textResult({
             totalBlocks: palette.blocks.length,
             totalRegistryBlocks: palette.allBlocks.length,
             matched: filtered.length,
             categories: categorySummary(palette),
-            blocks: filtered.slice(0, args.limit ?? 100),
+            blocks: filtered.sort((a, b) => a.id.localeCompare(b.id)).slice(0, args.limit ?? 100),
           });
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "find_blocks_by_color",
-      title: "Find blocks by color",
-      description: "Finds the blocks whose average texture colour is closest to a hex colour (CIELAB distance).",
-      inputSchema: {
-        hex: z.string().describe("Target colour, e.g. #ff8800"),
-        k: z.number().int().min(1).max(50).optional().describe("Number of results (default 8)"),
-        category: z.string().optional(),
-        tag: z.string().optional(),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
-          }
-          const target = parseHex(args.hex);
-          const palette = await mod.getPalette();
-          const scored = filterPalette(palette, args.category, args.tag)
-            .map((entry) => ({ ...entry, distance: labDistance(target, parseHex(entry.hex)) }))
-            .sort((a, b) => a.distance - b.distance)
-            .slice(0, args.k ?? 8)
-            .map((entry) => ({
-              id: entry.id,
-              hex: entry.hex,
-              category: entry.category,
-              distance: Number(entry.distance.toFixed(2)),
-            }));
-          return textResult({ target: args.hex, results: scored });
         } catch (error) {
           return errorResult((error as Error).message);
         }
@@ -2137,6 +2304,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "get_player_state",
       title: "Get player state",
+      summary: "Player position, dimension, permission, job progress and undo depth.",
       description:
         "Position, dimension, view angles, game mode, permission level, pause/focus state, FOV/aspect, " +
         "active placement strategy, job progress and undo depth.",
@@ -2157,6 +2325,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "run_command",
       title: "Run command in game",
+      summary: "Run a Minecraft command as the player and capture its feedback.",
       description:
         "Execute a Minecraft command as the player and return its feedback without showing it in the player's chat. " +
         "A leading slash is optional. In singleplayer the command runs on the integrated server and returns success, " +
@@ -2208,30 +2377,39 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "capture_view",
       title: "Capture a view",
+      summary: "Offscreen freecam screenshots (free camera, bbox framing or multi-view).",
       description:
         "Takes a screenshot through a detached freecam (the player's position and view are NOT changed, " +
-        "and the free camera view is not shown on screen). Defaults to the player's eye position and view. " +
-        "Provide lookAt to aim at a point, or pos+yaw/pitch explicitly. " +
-        "Provide bbox plus view to auto-frame a build (view: south/north/east/west/top/iso/inside, padding). " +
-        "view:'inside' places the camera at eye height just inside a bbox corner, looking across the room; use corner to pick a side. " +
-        "Provide views:[{view,corner?,padding?,fov?}] to capture up to 6 angles in one call (requires bbox, rendered at 960x540 by default). " +
-        "The frame is rendered offscreen at width x height, independent of the window size; maxWidth can optionally downscale " +
-        "the final image. The result reports FOV, camera safety and whether all chunk sections finished compiling. " +
+        "and the free camera view is not shown on screen). The frame is rendered offscreen at width x height, " +
+        "independent of the window size; maxWidth can optionally downscale the final image. The result reports FOV, " +
+        "camera safety and whether all chunk sections finished compiling.\n" +
+        'mode selects how the camera is set up: "camera" (default) uses the player\'s eye position and view, or an ' +
+        'explicit pos/lookAt/yaw/pitch; "framing" auto-frames a build from bbox + view (south/north/east/west/top/' +
+        'iso/inside; "inside" places the camera at eye height just inside a bbox corner, looking across the room — ' +
+        'corner/eyeHeight/inset tune it); "multi" captures up to 6 angles in one call from bbox + views ' +
+        "(rendered at 960x540 by default, maxTotalPixels budget). " +
         "Use query_blocks includeData / query_entities for authoritative decoration verification.",
       inputSchema: {
-        pos: z.tuple([z.number(), z.number(), z.number()]).optional().describe("Camera position [x,y,z]"),
-        lookAt: z.tuple([z.number(), z.number(), z.number()]).optional().describe("Point to look at [x,y,z]"),
+        mode: z
+          .enum(["camera", "framing", "multi"])
+          .optional()
+          .describe(
+            "camera (default): player eye or explicit pos/lookAt/yaw/pitch; framing: bbox + view auto-framing " +
+              "(includes view 'inside'); multi: bbox + views for several angles in one call",
+          ),
+        pos: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Camera position [x,y,z] (mode:"camera")'),
+        lookAt: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Point to look at [x,y,z] (mode:"camera")'),
         bbox: z
           .tuple([
             z.tuple([z.number().int(), z.number().int(), z.number().int()]),
             z.tuple([z.number().int(), z.number().int(), z.number().int()]),
           ])
           .optional()
-          .describe("Build bounds as two opposite corners [[x,y,z],[x,y,z]] for auto-framing"),
+          .describe('Build bounds as two opposite corners [[x,y,z],[x,y,z]] (required for framing and multi)'),
         view: z
           .enum(["south", "north", "east", "west", "top", "iso", "inside"])
           .optional()
-          .describe("View direction for bbox framing; 'inside' is an interior eye-level view"),
+          .describe('View direction for bbox framing (mode:"framing", default iso); "inside" is an interior eye-level view'),
         views: z
           .array(
             z.object({
@@ -2244,7 +2422,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .min(1)
           .max(6)
           .optional()
-          .describe("Capture multiple views in one call; requires bbox and excludes view/pos/lookAt/yaw/pitch"),
+          .describe('Angles to capture in one call (mode:"multi", requires bbox)'),
         corner: z
           .enum(["auto", "nw", "ne", "sw", "se"])
           .optional()
@@ -2253,8 +2431,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         inset: z.number().min(0.25).max(8).optional().describe("Interior camera inset from the wall (default 1)"),
         padding: z.number().min(1).max(3).optional().describe("Framing distance multiplier (default 1.15)"),
         fov: z.number().int().min(30).max(110).optional().describe("Temporary vertical FOV for the capture"),
-        width: z.number().int().min(64).max(8192).optional().describe("Render width in pixels (default 1280, or 960 for views)"),
-        height: z.number().int().min(64).max(8192).optional().describe("Render height in pixels (default 720, or 540 for views)"),
+        width: z.number().int().min(64).max(8192).optional().describe("Render width in pixels (default 1280, or 960 for multi)"),
+        height: z.number().int().min(64).max(8192).optional().describe("Render height in pixels (default 720, or 540 for multi)"),
         maxWidth: z.number().int().min(0).max(8192).optional().describe("Optional final downscale cap (0 or omitted = no additional downscale)"),
         maxTotalPixels: z
           .number()
@@ -2262,10 +2440,10 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           .min(250_000)
           .max(5_000_000)
           .optional()
-          .describe("Pixel budget for views (default 2,200,000); dimensions shrink to fit"),
+          .describe('Pixel budget for multi (default 2,200,000); dimensions shrink to fit'),
         settleTicks: z.number().int().min(1).max(20).optional().describe("Minimum offscreen render passes before grabbing (default 4, or 8 when paused)"),
-        yaw: z.number().optional().describe("Camera yaw in degrees (0 = +Z, 90 = -X)"),
-        pitch: z.number().optional().describe("Camera pitch in degrees"),
+        yaw: z.number().optional().describe('Camera yaw in degrees, 0 = +Z, 90 = -X (mode:"camera")'),
+        pitch: z.number().optional().describe('Camera pitch in degrees (mode:"camera")'),
       },
       async handler(args) {
         try {
@@ -2283,33 +2461,39 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             args.lookAt !== undefined ||
             args.yaw !== undefined ||
             args.pitch !== undefined;
-          if (args.views) {
+          const mode = args.mode ?? (args.views ? "multi" : args.bbox ? "framing" : "camera");
+          if (mode === "camera") {
+            if (args.bbox || args.views || args.view !== undefined) {
+              return errorResult('bbox/views/view are not valid with mode:"camera"; use mode:"framing" or "multi".');
+            }
+          } else {
+            if (explicitCamera) {
+              return errorResult(`pos/lookAt/yaw/pitch are not valid with mode:"${mode}"; use mode:"camera".`);
+            }
             if (!args.bbox) {
-              return errorResult("views requires bbox.");
+              return errorResult(`mode:"${mode}" requires bbox.`);
             }
-            if (args.view !== undefined || explicitCamera) {
-              return errorResult("views is mutually exclusive with view/pos/lookAt/yaw/pitch.");
+            if (mode === "framing" && args.views) {
+              return errorResult('views belongs to mode:"multi".');
             }
-          }
-          if (args.bbox && explicitCamera) {
-            return errorResult("Use bbox alone, or pos/lookAt/yaw/pitch, not both.");
-          }
-          if (args.view && !args.bbox) {
-            return errorResult("view requires bbox.");
+            if (mode === "multi" && !args.views) {
+              return errorResult('mode:"multi" requires views (1-6 view specs).');
+            }
           }
 
-          if (args.views) {
+          if (mode === "multi") {
+            const viewSpecs = args.views!;
             const bounds = boundsFromCorners(args.bbox![0], args.bbox![1]);
             const requestedWidth = args.width ?? 960;
             const requestedHeight = args.height ?? 540;
             const maxTotalPixels = args.maxTotalPixels ?? 2_200_000;
-            const size = fitMultiViewSize(requestedWidth, requestedHeight, args.views.length, maxTotalPixels);
+            const size = fitMultiViewSize(requestedWidth, requestedHeight, viewSpecs.length, maxTotalPixels);
             const content: CallToolResult["content"] = [];
             const viewMeta: Array<Record<string, unknown>> = [];
             const hints: string[] = [];
             let anySuccess = false;
 
-            for (const spec of args.views) {
+            for (const spec of viewSpecs) {
               const isInside = spec.view === "inside";
               const fov = spec.fov ?? args.fov ?? (isInside ? 75 : player.fov ?? 70);
               const aspect = size.width / size.height;
@@ -2404,6 +2588,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
               return errorResult("All capture views failed. Check the bbox and camera options.");
             }
             const meta: Record<string, unknown> = {
+              mode: "multi",
               multiView: true,
               requestedWidth,
               requestedHeight,
@@ -2432,8 +2617,8 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
           let yaw: number;
           let pitch: number;
 
-          if (args.bbox) {
-            bounds = boundsFromCorners(args.bbox[0], args.bbox[1]);
+          if (mode === "framing") {
+            bounds = boundsFromCorners(args.bbox![0], args.bbox![1]);
             framing = isInside
               ? computeInsideFraming(bounds, {
                   corner: args.corner ?? "auto",
@@ -2504,6 +2689,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult("Screenshot failed.");
           }
           const meta: Record<string, unknown> = {
+            mode,
             width: shot.width,
             height: shot.height,
             originalWidth: shot.originalWidth,
@@ -2571,6 +2757,7 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "undo_last_job",
       title: "Undo last build",
+      summary: "Undo the most recent build (repeatable, up to 10 jobs).",
       description:
         "Undo the most recent build. Each call pops one entry from the undo history (up to 10 jobs) and returns the " +
         "undone job id, its bounding box, skip reasons, and the remaining depth. Refused while a job is running, when " +
@@ -2600,9 +2787,13 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "cancel_job",
       title: "Cancel build job",
+      summary: "Cancel the running build job and clear queued jobs.",
       description: "Stops the active build job (and clears queued jobs). Omit jobId to cancel whatever is running.",
       inputSchema: {
-        jobId: z.string().optional(),
+        jobId: z
+          .string()
+          .optional()
+          .describe("Cancel only this queued job id (from get_job_history/get_player_state); omit to cancel the running job and clear the queue"),
       },
       async handler(args) {
         try {
@@ -2631,15 +2822,11 @@ export function registerWorldTools(server: McpServer, mod: ModClient): Registere
 }
 
 function describeWorldTools(mod: ModClient): ToolSummary[] {
-  return worldToolDefinitions(mod).map((tool) => {
-    const { $schema, ...inputSchema } = z.toJSONSchema(z.object(tool.inputSchema));
-    return {
-      name: tool.name,
-      title: tool.title,
-      description: tool.description,
-      inputSchema: inputSchema as Record<string, unknown>,
-    };
-  });
+  return worldToolDefinitions(mod).map((tool) => ({
+    name: tool.name,
+    title: tool.title,
+    summary: tool.summary,
+  }));
 }
 
 const OFFLINE_HINT =
@@ -2660,8 +2847,9 @@ export function registerStatusTool(
         ? "Checks whether Minecraft is running and whether a world is loaded. " +
           "All tools are registered at startup, so no unlocking step is needed; this only reports readiness."
         : "Call this first. Checks whether Minecraft is running and whether a world is loaded. " +
-          "Once both are true it enables the remaining tools and returns their full definitions. " +
-          "Otherwise it says what the user needs to do; the other tools stay hidden until then.",
+          "Once both are true it enables the remaining tools and returns a one-line summary of each " +
+          "(full definitions arrive via the tool list). Otherwise it says what the user needs to do; " +
+          "the other tools stay hidden until then.",
       inputSchema: {},
     },
     async () => {
@@ -2695,7 +2883,7 @@ export function registerStatusTool(
         const warnings: string[] = [];
         if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
           warnings.push(
-            "Building on a server requires op level 2; run_build_script/terraform will instead export a " +
+            "Building on a server requires op level 2; run_build_script/edit_terrain will instead export a " +
               "Litematica (投影) .litematic projection file the player can preview or hand-build.",
           );
         }
