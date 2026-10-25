@@ -15,7 +15,7 @@ import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "./modClient.js";
 import { renderIsometric } from "./preview.js";
 import { runBuildScript, type SandboxResult } from "./sandbox.js";
-import { survivalToolDefinitions } from "./survivalTools.js";
+import { survivalToolkitActive, survivalToolDefinitions } from "./survivalTools.js";
 import {
   analyzeTerrain,
   findFlatSites,
@@ -394,7 +394,7 @@ const SKIP_HINTS: Record<string, string> = {
   not_in_world: "Placement is not available in the current world/state.",
 };
 
-interface ToolDefinition {
+interface ToolDefinitionBase {
   name: string;
   title: string;
   /** One-line summary returned by get_status instead of the full definition. */
@@ -402,6 +402,15 @@ interface ToolDefinition {
   description: string;
   inputSchema: z.ZodRawShape;
   handler: (args: any) => Promise<CallToolResult>;
+}
+
+export interface ToolDefinition extends ToolDefinitionBase {
+  /**
+   * Which game modes the tool is disclosed in: "always" (default) for the shared
+   * building/query toolkit, "survival" for tools that only make sense while the
+   * player is in a survival-family game mode (survival or adventure).
+   */
+  audience?: "always" | "survival";
 }
 
 interface ToolSummary {
@@ -417,7 +426,7 @@ export function defineTool<S extends z.ZodRawShape>(definition: {
   description: string;
   inputSchema: S;
   handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>;
-}): ToolDefinition {
+} & Partial<Pick<ToolDefinition, "audience">>): ToolDefinition {
   return definition as ToolDefinition;
 }
 
@@ -2815,22 +2824,39 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
   ];
 }
 
-export function registerWorldTools(server: McpServer, mod: ModClient): RegisteredTool[] {
-  return worldToolDefinitions(mod).map((tool) =>
-    server.registerTool(
+/** World tools split by disclosure audience: the shared build toolkit and the survival-only toolkit. */
+export interface RegisteredWorldTools {
+  build: RegisteredTool[];
+  survival: RegisteredTool[];
+}
+
+export function registerWorldTools(server: McpServer, mod: ModClient): RegisteredWorldTools {
+  const registered: RegisteredWorldTools = { build: [], survival: [] };
+  for (const tool of worldToolDefinitions(mod)) {
+    const handle = server.registerTool(
       tool.name,
       { title: tool.title, description: tool.description, inputSchema: tool.inputSchema },
       (args) => tool.handler(args),
-    ),
-  );
+    );
+    (tool.audience === "survival" ? registered.survival : registered.build).push(handle);
+  }
+  return registered;
 }
 
-function describeWorldTools(mod: ModClient): ToolSummary[] {
-  return worldToolDefinitions(mod).map((tool) => ({
-    name: tool.name,
-    title: tool.title,
-    summary: tool.summary,
-  }));
+/**
+ * One-line summaries of the world tools. With survival:false the survival-only
+ * toolkit (movement/combat/inventory/digging) is omitted — get_status lists it
+ * only while the player is in a survival-family game mode.
+ */
+export function describeWorldTools(mod: ModClient, options: { survival?: boolean } = {}): ToolSummary[] {
+  const includeSurvival = options.survival ?? true;
+  return worldToolDefinitions(mod)
+    .filter((tool) => includeSurvival || tool.audience !== "survival")
+    .map((tool) => ({
+      name: tool.name,
+      title: tool.title,
+      summary: tool.summary,
+    }));
 }
 
 const OFFLINE_HINT =
@@ -2840,7 +2866,7 @@ const OFFLINE_HINT =
 export function registerStatusTool(
   server: McpServer,
   mod: ModClient,
-  enableWorldTools: () => void,
+  enableWorldTools: (player: PlayerState) => void,
   eagerTools = false,
 ): void {
   server.registerTool(
@@ -2852,8 +2878,9 @@ export function registerStatusTool(
           "All tools are registered at startup, so no unlocking step is needed; this only reports readiness."
         : "Call this first. Checks whether Minecraft is running and whether a world is loaded. " +
           "Once both are true it enables the remaining tools and returns a one-line summary of each " +
-          "(full definitions arrive via the tool list). Otherwise it says what the user needs to do; " +
-          "the other tools stay hidden until then.",
+          "(full definitions arrive via the tool list). The survival toolkit is disclosed only in " +
+          "survival-family game modes — call get_status again after switching game mode. Otherwise it " +
+          "says what the user needs to do; the other tools stay hidden until then.",
       inputSchema: {},
     },
     async () => {
@@ -2882,8 +2909,13 @@ export function registerStatusTool(
             "then call get_status again.";
           return textResult(status);
         }
-        enableWorldTools();
+        const gameMode = player.gameMode
+          ?? (player.creative ? "creative" : player.spectator ? "spectator" : "survival");
+        const survivalActive = survivalToolkitActive(player);
+        enableWorldTools(player);
         status.toolsEnabled = true;
+        status.gameMode = gameMode;
+        status.survivalToolkit = eagerTools || survivalActive ? "enabled" : "hidden";
         const warnings: string[] = [];
         if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
           warnings.push(
@@ -2915,8 +2947,21 @@ export function registerStatusTool(
         if (warnings.length > 0) {
           status.warning = warnings.join(" ");
         }
-        status.tools = describeWorldTools(mod);
-        status.hint = "The tools listed above are now enabled.";
+        status.tools = describeWorldTools(mod, { survival: eagerTools || survivalActive });
+        if (eagerTools) {
+          status.hint =
+            `All tools are registered (game mode: ${gameMode}); the survival toolkit is meant for ` +
+            "survival/adventure play.";
+        } else if (survivalActive) {
+          status.hint =
+            `The tools listed above are now enabled; the survival toolkit matches game mode ${gameMode}. ` +
+            "Switching game mode takes effect on the next get_status call (stop_actions stays available meanwhile).";
+        } else {
+          status.hint =
+            `The tools listed above are now enabled for ${gameMode} play. The survival toolkit (movement, combat, ` +
+            "inventory, digging) is hidden in this game mode; switch to survival (/gamemode survival) and call " +
+            "get_status again to unlock it.";
+        }
         return textResult(status);
       } catch (error) {
         status.error = (error as Error).message;

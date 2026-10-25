@@ -89,8 +89,12 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 |---|---|
 | 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
 | 游戏已启动但未进入世界 | 返回提示：加入单人世界或服务器；工具保持隐藏 |
-| 已进入世界 | 动态注册其余工具（自动发送 `notifications/tools/list_changed`），并在结果中返回各工具的一句话摘要（完整定义通过工具列表下发） |
-| 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；下次 `get_status` 检测到在线后重新解锁 |
+| 已进入世界（生存/冒险） | 动态注册建造/查询工具 **和** 生存工具集（自动发送 `notifications/tools/list_changed`），返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"` |
+| 已进入世界（创造/旁观） | 只注册建造/查询工具；生存工具集保持隐藏（`survivalToolkit` 为 `"hidden"`），提示 `/gamemode survival` 后再次调用可解锁 |
+| 解锁后切换游戏模式 | 下次 `get_status` 自动重新披露（生存系模式启用生存工具集，否则禁用）；`stop_actions` 始终可用，保证切换时正在执行的动作总能急停 |
+| 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；重连后按当前世界与游戏模式恢复，下次 `get_status` 再校验 |
+
+生存工具集（`get_survival_state`、`scan_entities`、`manage_inventory`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`）按游戏模式披露：创造/旁观模式下合成输入的生存玩法没有意义，建筑工具才是正确的工具集，因此自动隐藏。游戏模式来自 playerState 的 `gameMode` 字段（生存/创造/冒险/旁观）；旧版 mod 未上报该字段时退回 `creative`/`spectator` 标志判断（生存与冒险不可区分，均保留工具集）。eager 模式为保持工具列表固定，注册全部工具且不按模式切换。
 
 客户端支持 tool list changed 通知时会立即看到新工具；不支持时重新连接 MCP server 也能获取解锁后的工具列表。
 
@@ -98,7 +102,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 | 工具 | 说明 |
 |---|---|
-| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回各工具的一句话摘要 |
+| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回各工具的一句话摘要；按游戏模式披露生存工具集（生存/冒险可见，创造/旁观隐藏，见「渐进式披露」） |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
 | `get_heightmap` | 查询矩形区域每列高度与顶部方块：默认地表高度（原版高度图，可能是树冠/水面），`ground:true` 改为植被/雪层/流体之下的地面高度（地基用，最多 65,536 列）；聚合统计或找平地用 `inspect_terrain` |
@@ -131,6 +135,8 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 ## 生存模式工具
 
 生存工具集驱动**真实玩家客户端**：合成按键输入、原版容器点击、真实的攻击冷却与挖掘进度——一切遵循生存规则（没有免费方块，摔落伤害、饥饿和敌对生物都是真的）。与建造工具互不干扰；同一时间只允许一个持续动作（walk/follow/attack/dig/use_item），提交新动作会取消旧动作，`stop_actions` 立即全部停止。
+
+工具集按游戏模式渐进披露：仅在生存/冒险模式下注册（`get_status` 每次调用重新检查，用 `/gamemode` 切换后再次调用即可），创造/旁观模式下隐藏，`stop_actions` 除外（急停必须在任何模式下可用）。
 
 - **感知**：`get_survival_state`（生命/饥饿/氧气/效果/护甲/当前动作）、`scan_entities`（附近生物雷达，返回带生命值与敌对标记的 UUID 列表）、`manage_inventory`（无 action 时读取全部槽位与物品计数）。
 - **移动**：`walk_to` 走到坐标。`engine:"native"` 是内置转向引擎——朝目标转身、前进、单格台阶自动跳、卡住检测（约 4 秒无进展则报告 stuck）；`engine:"baritone"`（或 `auto` 且距离 > 48 格）在安装 Baritone 后使用其 A* 寻路（可爬梯、挖掘、搭桥）。`follow_entity` 按指定距离跟随实体一段时间。

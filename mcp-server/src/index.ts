@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ModClient } from "./modClient.js";
-import { registerStatusTool, registerWorldTools } from "./tools.js";
+import { DisclosureController } from "./disclosure.js";
+import { registerStatusTool } from "./tools.js";
 
 const eagerTools = /^(1|true|yes|on)$/i.test((process.env.MCP_MC_EAGER ?? "").trim());
 
@@ -18,11 +19,13 @@ const WORKFLOW_HINT =
   "hex for nearest-colour search), check the world with get_player_state, run in-game commands with run_command, " +
   "verify with query_blocks (includeData for block entities) and query_entities, capture interiors with " +
   "capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds. " +
-  "For survival play there is a separate toolkit: get_survival_state (health/hunger/effects), scan_entities (mob " +
-  "radar with uuids), manage_inventory (read and rearrange slots), walk_to/follow_entity (movement, optional " +
-  "Baritone A* when that mod is installed), attack_entity (approach + charged melee swings), use_item (eat/drink/" +
-  "bow), interact_block (doors/chests), place_block (bridging/towers), dig_block (survival-timed mining) and " +
-  "stop_actions (emergency stop). One sustained action runs at a time; everything obeys survival rules.";
+  "For survival play there is a separate toolkit, disclosed only while the player is in survival/adventure mode " +
+  "(get_status re-checks the game mode on every call; stop_actions always stays available): get_survival_state " +
+  "(health/hunger/effects), scan_entities (mob radar with uuids), manage_inventory (read and rearrange slots), " +
+  "walk_to/follow_entity (movement, optional Baritone A* when that mod is installed), attack_entity (approach + " +
+  "charged melee swings), use_item (eat/drink/bow), interact_block (doors/chests), place_block (bridging/towers), " +
+  "dig_block (survival-timed mining) and stop_actions (emergency stop). One sustained action runs at a time; " +
+  "everything obeys survival rules.";
 
 const mod = new ModClient();
 const server = new McpServer(
@@ -30,56 +33,22 @@ const server = new McpServer(
   {
     instructions: eagerTools
       ? "All tools are registered at startup. Ask the user to start Minecraft and load a world before building; " +
-        "get_status reports whether the game is reachable. " +
+        "get_status reports whether the game is reachable and the current game mode. " +
         WORKFLOW_HINT
       : "Call get_status first. When Minecraft is running and a world is loaded, it unlocks the remaining tools " +
-        "and returns a one-line summary of each. If it reports that the game is offline or no world is loaded, ask " +
-        "the user to start the game and enter a world, then call get_status again. " +
+        "and returns a one-line summary of each. get_status re-checks the game mode on every call: the survival " +
+        "toolkit is disclosed only in survival/adventure mode, while creative/spectator play gets the building " +
+        "toolkit. If it reports that the game is offline or no world is loaded, ask the user to start the game and " +
+        "enter a world, then call get_status again. " +
         WORKFLOW_HINT,
   },
 );
 
-let worldTools: RegisteredTool[] | null = null;
-let worldToolsUnlocked = false;
-
-const setWorldToolsEnabled = (enabled: boolean): void => {
-  if (!worldTools) {
-    if (!enabled) {
-      return;
-    }
-    worldTools = registerWorldTools(server, mod);
-    return;
-  }
-  for (const tool of worldTools) {
-    if (tool.enabled === enabled) {
-      continue;
-    }
-    if (enabled) {
-      tool.enable();
-    } else {
-      tool.disable();
-    }
-  }
-};
-
-registerStatusTool(server, mod, () => {
-  worldToolsUnlocked = true;
-  setWorldToolsEnabled(true);
-}, eagerTools);
-
-if (eagerTools) {
-  setWorldToolsEnabled(true);
-}
-mod.onDisconnect(() => {
-  if (!eagerTools) {
-    setWorldToolsEnabled(false);
-  }
-});
-mod.onReconnect(() => {
-  if (!eagerTools && worldToolsUnlocked) {
-    setWorldToolsEnabled(true);
-  }
-});
+const disclosure = new DisclosureController(server, mod, eagerTools);
+registerStatusTool(server, mod, (player) => disclosure.onStatusUnlocked(player), eagerTools);
+disclosure.startEager();
+mod.onDisconnect(() => disclosure.onDisconnect());
+mod.onReconnect(() => disclosure.onReconnect());
 
 process.on("uncaughtException", (error) => {
   console.error("[mcp-for-minecraft] uncaught exception", error);

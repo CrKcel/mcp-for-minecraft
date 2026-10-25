@@ -2,12 +2,13 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ModClient } from "./modClient.js";
 import type {
+  PlayerState,
   SurvivalActionResult,
   SurvivalEntity,
   SurvivalInventory,
   SurvivalState,
 } from "./types.js";
-import { defineTool } from "./tools.js";
+import { defineTool, type ToolDefinition } from "./tools.js";
 
 /**
  * Survival-mode tools. They drive the actual player client — synthetic key input,
@@ -15,7 +16,28 @@ import { defineTool } from "./tools.js";
  * rules: no free blocks, fall damage, hunger and hostile mobs are all real. One
  * sustained action (walk/follow/attack/dig/use_item) runs at a time; submitting a
  * new one cancels the previous, and stop_actions cancels immediately.
+ *
+ * Disclosure: the toolkit is aimed at survival-family game modes (survival,
+ * adventure); get_status hides it while the player is in creative or spectator,
+ * where the building toolkit is the right one. stop_actions stays registered in
+ * every mode so a running action can always be cancelled after a mid-action
+ * /gamemode switch.
  */
+
+/**
+ * Whether the survival toolkit fits the player's current game mode. Uses the
+ * explicit gameMode string when the mod reports it (survival/creative/adventure/
+ * spectator); falls back to the creative/spectator flags of older mods, where
+ * survival and adventure are indistinguishable and both keep the toolkit.
+ */
+export function survivalToolkitActive(
+  player: Pick<PlayerState, "gameMode" | "creative" | "spectator">,
+): boolean {
+  if (player.gameMode) {
+    return player.gameMode !== "creative" && player.gameMode !== "spectator";
+  }
+  return !player.creative && !player.spectator;
+}
 
 const textResult = (value: unknown): CallToolResult => ({
   content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
@@ -56,8 +78,8 @@ const entityRef = z
 
 const TICK_MS = 50;
 
-export function survivalToolDefinitions(mod: ModClient) {
-  return [
+export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
+  const definitions: ToolDefinition[] = [
     defineTool({
       name: "get_survival_state",
       title: "Get survival state",
@@ -432,6 +454,7 @@ export function survivalToolDefinitions(mod: ModClient) {
         "Emergency stop for the survival toolkit: cancels the current sustained action (walk, follow, attack, dig, " +
         "use_item), releases all synthetic keys (including sneak/sprint), stops Baritone pathing and aborts block " +
         "digging. Instant; returns which action was cancelled, if any.",
+      audience: "always",
       inputSchema: {},
       async handler() {
         try {
@@ -447,4 +470,11 @@ export function survivalToolDefinitions(mod: ModClient) {
       },
     }),
   ];
+
+  // Everything except stop_actions is only disclosed in survival-family modes;
+  // stop_actions keeps audience "always" (see the module comment).
+  return definitions.map((tool) => ({
+    ...tool,
+    audience: tool.audience ?? "survival",
+  })) as ToolDefinition[];
 }

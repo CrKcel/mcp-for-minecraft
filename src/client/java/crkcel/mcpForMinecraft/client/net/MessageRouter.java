@@ -198,6 +198,7 @@ public final class MessageRouter {
             result.addProperty("yaw", player.getYRot());
             result.addProperty("pitch", player.getXRot());
             result.addProperty("dimension", mc.level.dimension().identifier().toString());
+            result.addProperty("gameMode", mc.gameMode != null ? mc.gameMode.getPlayerMode().getName() : "unknown");
             result.addProperty("creative", player.isCreative());
             result.addProperty("spectator", player.isSpectator());
             result.addProperty("opLevel", StrategyDetector.opLevel(player));

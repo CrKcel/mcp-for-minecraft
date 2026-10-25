@@ -123,6 +123,8 @@ export interface PlayerState {
   yaw?: number;
   pitch?: number;
   dimension?: string;
+  /** Current game mode name from the mod ("survival" | "creative" | "adventure" | "spectator"). */
+  gameMode?: string;
   creative?: boolean;
   spectator?: boolean;
   opLevel?: number;
@@ -156,6 +158,8 @@ export interface PlayerState {
     multiView?: boolean;
     terrainQuery?: boolean;
     litematicExport?: boolean;
+    survival?: boolean;
+    baritone?: boolean;
   };
 }
 

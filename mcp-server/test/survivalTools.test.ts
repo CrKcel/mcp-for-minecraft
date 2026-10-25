@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { ModClient } from "../src/modClient.js";
-import { survivalToolDefinitions } from "../src/survivalTools.js";
+import { survivalToolkitActive, survivalToolDefinitions } from "../src/survivalTools.js";
 
 interface Recorded {
   payload: Record<string, unknown>;
@@ -48,6 +48,33 @@ test("survival toolkit registers all twelve tools with summaries", () => {
   for (const tool of definitions) {
     assert.ok(tool.title && tool.summary && tool.description.length > 40, `${tool.name} needs docs`);
   }
+});
+
+test("survival tools are audience survival; only stop_actions is always available", () => {
+  const { mod } = stubMod();
+  const definitions = survivalToolDefinitions(mod);
+  const always = definitions.filter((tool) => (tool.audience ?? "always") === "always");
+  assert.deepEqual(
+    always.map((tool) => tool.name),
+    ["stop_actions"],
+    "stop_actions must stay disclosed in every game mode so running actions can be cancelled",
+  );
+  for (const tool of definitions) {
+    if (tool.name !== "stop_actions") {
+      assert.equal(tool.audience, "survival", `${tool.name} should be survival-only`);
+    }
+  }
+});
+
+test("survivalToolkitActive follows the reported game mode with flag fallback", () => {
+  assert.equal(survivalToolkitActive({ gameMode: "survival" }), true);
+  assert.equal(survivalToolkitActive({ gameMode: "adventure" }), true);
+  assert.equal(survivalToolkitActive({ gameMode: "creative" }), false);
+  assert.equal(survivalToolkitActive({ gameMode: "spectator" }), false);
+  // older mods report only creative/spectator flags; survival and adventure both keep the toolkit
+  assert.equal(survivalToolkitActive({ creative: false, spectator: false }), true);
+  assert.equal(survivalToolkitActive({ creative: true }), false);
+  assert.equal(survivalToolkitActive({ spectator: true }), false);
 });
 
 test("manage_inventory without action queries the inventory", async () => {
