@@ -62,7 +62,7 @@ export interface ReconnectInfo {
   scheduled: boolean;
 }
 
-const PROTOCOL = 8;
+const PROTOCOL = 9;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
@@ -626,6 +626,15 @@ export class ModClient {
 
   async runCommand(command: string, waitTicks?: number): Promise<RunCommandResult> {
     return this.request<RunCommandResult>({ type: "command", command, waitTicks }, 30000);
+  }
+
+  /**
+   * Runs one survival op (state/scan/inventory/walk/attack/dig/…) on the mod.
+   * Sustained ops (walk/follow/attack) resolve only when the action finishes,
+   * so pass a timeout large enough for the requested tick budget.
+   */
+  async survival<T = any>(payload: Record<string, unknown>, timeoutMs = 30000): Promise<T> {
+    return this.request<T>({ type: "survival", ...payload }, timeoutMs);
   }
 
   async runJob(payload: JobPayload, timeoutMs: number, meta?: JobMeta): Promise<JobResult> {

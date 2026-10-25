@@ -15,6 +15,7 @@ import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "./modClient.js";
 import { renderIsometric } from "./preview.js";
 import { runBuildScript, type SandboxResult } from "./sandbox.js";
+import { survivalToolDefinitions } from "./survivalTools.js";
 import {
   analyzeTerrain,
   findFlatSites,
@@ -409,7 +410,7 @@ interface ToolSummary {
   summary: string;
 }
 
-function defineTool<S extends z.ZodRawShape>(definition: {
+export function defineTool<S extends z.ZodRawShape>(definition: {
   name: string;
   title: string;
   summary: string;
@@ -2808,6 +2809,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
         }
       },
     }),
+
+    // Survival-mode toolkit (movement, combat, inventory, digging, item use)
+    ...survivalToolDefinitions(mod),
   ];
 }
 

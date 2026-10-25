@@ -22,6 +22,8 @@ import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.litematic.LitematicaCompat;
 import crkcel.mcpForMinecraft.client.litematic.LitematicExporter;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
+import crkcel.mcpForMinecraft.client.survival.BaritoneCompat;
+import crkcel.mcpForMinecraft.client.survival.SurvivalService;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import crkcel.mcpForMinecraft.client.world.WorldQueryService;
@@ -62,6 +64,7 @@ public final class MessageRouter {
     private final JobExecutor executor;
     private final WorldQueryService worldQuery;
     private final CommandService commands;
+    private final SurvivalService survival;
     private final Map<String, PendingJob> pendingJobs = new ConcurrentHashMap<>();
     private int pendingSweep;
 
@@ -79,6 +82,7 @@ public final class MessageRouter {
         this.executor = new JobExecutor(mc, pauseGuard, new JobListener());
         this.worldQuery = new WorldQueryService(mc, server, executor);
         this.commands = new CommandService(mc, server, pauseGuard);
+        this.survival = new SurvivalService(mc, server, pauseGuard);
     }
 
     public void tick() {
@@ -86,6 +90,7 @@ public final class MessageRouter {
         executor.tick();
         screenshots.tick();
         commands.tick();
+        survival.tick();
         if (++pendingSweep >= PENDING_SWEEP_TICKS) {
             pendingSweep = 0;
             long cutoff = System.currentTimeMillis() - PENDING_STALE_MILLIS;
@@ -100,6 +105,7 @@ public final class MessageRouter {
             executor.abortForBridge();
             screenshots.abort();
             commands.onBridgeDisconnect();
+            survival.onBridgeDisconnect();
             FreecamController.setActive(false);
         });
     }
@@ -111,6 +117,7 @@ public final class MessageRouter {
             executor.resetAll();
             screenshots.abort();
             commands.onGameDisconnect();
+            survival.onGameDisconnect();
             FreecamController.setActive(false);
         });
     }
@@ -152,6 +159,7 @@ public final class MessageRouter {
             case "screenshot" -> screenshots.request(connection, requestId(message), message);
             case "worldQuery" -> worldQuery.handle(connection, message);
             case "command" -> commands.handle(connection, message);
+            case "survival" -> survival.handle(connection, message);
             case "jobHistory" -> jobHistory(connection, message);
             case "ping" -> {
                 JsonObject pong = new JsonObject();
@@ -203,6 +211,8 @@ public final class MessageRouter {
             supports.addProperty("multiView", true);
             supports.addProperty("terrainQuery", true);
             supports.addProperty("litematicExport", true);
+            supports.addProperty("survival", true);
+            supports.addProperty("baritone", BaritoneCompat.available());
             result.add("supports", supports);
             result.addProperty("minY", mc.level.getMinY());
             result.addProperty("maxY", mc.level.getMaxY());

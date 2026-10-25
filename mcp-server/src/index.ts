@@ -17,7 +17,12 @@ const WORKFLOW_HINT =
   ".litematic projection files the player can preview, paste or hand-build. Pick blocks with get_palette (optional " +
   "hex for nearest-colour search), check the world with get_player_state, run in-game commands with run_command, " +
   "verify with query_blocks (includeData for block entities) and query_entities, capture interiors with " +
-  "capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds.";
+  "capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds. " +
+  "For survival play there is a separate toolkit: get_survival_state (health/hunger/effects), scan_entities (mob " +
+  "radar with uuids), manage_inventory (read and rearrange slots), walk_to/follow_entity (movement, optional " +
+  "Baritone A* when that mod is installed), attack_entity (approach + charged melee swings), use_item (eat/drink/" +
+  "bow), interact_block (doors/chests), place_block (bridging/towers), dig_block (survival-timed mining) and " +
+  "stop_actions (emergency stop). One sustained action runs at a time; everything obeys survival rules.";
 
 const mod = new ModClient();
 const server = new McpServer(

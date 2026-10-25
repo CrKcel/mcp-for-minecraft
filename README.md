@@ -15,6 +15,7 @@ Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft �
 
 - Minecraft **26.2** + Fabric Loader 0.19.5 / Fabric API 0.161.0+26.2
 - 可选：Litematica（投影）+ Malilib 26.2 版本——安装后导出的投影文件会被自动加载并摆放到原位
+- 可选：Baritone（生存寻路）——安装后 `walk_to`/`follow_entity` 远距离自动使用 A* 寻路；未安装时使用内置转向引擎
 - Java 25（编译与运行）
 - Node.js 20+（MCP server）
 
@@ -112,8 +113,33 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
+| `get_survival_state` | 生存状态：生命/饥饿/饱和/氧气/经验/游戏模式/护甲值/药水效果/手持物品/速度/当前动作/Baritone 可用性 |
+| `scan_entities` | 附近生物雷达（按距离排序）：UUID、类型、名称、坐标、距离、生命值、是否敌对；供 attack/follow/look_at 引用 |
+| `manage_inventory` | 读取背包（快捷栏/主背包/盔甲/副手/物品计数/打开的容器）并执行 select/swap/move/drop/dropAll 槽位操作 |
+| `look_at` | 视角对准坐标、实体或绝对 yaw/pitch |
+| `walk_to` | 控制真实玩家走到目标坐标；原生转向引擎（自动跳步/卡住检测）或 Baritone A*（超过 48 格自动选用）；返回 arrived/timeout/stuck |
+| `follow_entity` | 跟随实体一段时间（保持指定距离），目标消失自动结束 |
+| `attack_entity` | 近战攻击：自动接近、等攻击冷却、可选跳跃暴击；到挥击次数/目标死亡/超时结束 |
+| `use_item` | 按住右键使用手中物品（吃食物/喝药水/举盾/拉弓/桶/珍珠） |
+| `interact_block` | 右键方块（门/箱子/拉杆/工作台/床等）；可选 sneak |
+| `place_block` | 以生存规则从手持物品放置方块到指定面（搭路/搭塔核心原语） |
+| `dig_block` | 生存挖掘单个方块（真实挖掘进度与工具规则），掉落物需走近拾取 |
+| `stop_actions` | 急停：取消当前动作、释放所有合成按键、停止 Baritone |
 
-> mod 与 MCP server 使用 **protocol 8**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备。`exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
+> mod 与 MCP server 使用 **protocol 9**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备；protocol 9 新增 `survival` 消息族（行走/战斗/背包/挖掘/物品使用的生存工具集，见下节）。`exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
+
+## 生存模式工具
+
+生存工具集驱动**真实玩家客户端**：合成按键输入、原版容器点击、真实的攻击冷却与挖掘进度——一切遵循生存规则（没有免费方块，摔落伤害、饥饿和敌对生物都是真的）。与建造工具互不干扰；同一时间只允许一个持续动作（walk/follow/attack/dig/use_item），提交新动作会取消旧动作，`stop_actions` 立即全部停止。
+
+- **感知**：`get_survival_state`（生命/饥饿/氧气/效果/护甲/当前动作）、`scan_entities`（附近生物雷达，返回带生命值与敌对标记的 UUID 列表）、`manage_inventory`（无 action 时读取全部槽位与物品计数）。
+- **移动**：`walk_to` 走到坐标。`engine:"native"` 是内置转向引擎——朝目标转身、前进、单格台阶自动跳、卡住检测（约 4 秒无进展则报告 stuck）；`engine:"baritone"`（或 `auto` 且距离 > 48 格）在安装 Baritone 后使用其 A* 寻路（可爬梯、挖掘、搭桥）。`follow_entity` 按指定距离跟随实体一段时间。
+- **战斗**：`attack_entity` 自动接近目标、等攻击冷却恢复后挥击、可选跳跃暴击；目标死亡/挥击次数到/超时结束。敌对生物会反击，记得先看 `get_survival_state` 并准备好装备与食物。
+- **物品**：`manage_inventory` 的 action（select 切换手持快捷栏、swap/move/drop 整理槽位、dropAll 丢弃某物品全部 stacks）；`use_item` 按住右键（吃/喝/举盾/拉弓）。打开的容器（箱子等）用 raw 槽位号操作——`manage_inventory` 查询结果会列出打开容器的槽位。
+- **方块交互**：`interact_block` 右键方块（门/箱子/拉杆/床），`place_block` 以生存规则从手持物品放置（搭路、搭塔、封路的核心原语，`face` 指定贴合面），`dig_block` 真实挖掘单个方块（工具等级与挖掘时间生效，掉落物要走近拾取——`walk_to` 过去即可）。
+- **Baritone 是可选前置**：未安装时全部功能可用（`walk_to` 自动退回原生引擎，远距离会提示），安装后（fabric mod id `baritone`）自动启用 A* 寻路。集成是反射式的，不挑 Baritone 小版本。
+
+典型生存循环：`scan_entities` 发现僵尸 → `manage_inventory` 选好剑 → `attack_entity` 击杀 → `get_survival_state` 检查血量 → 饥饿低时 `manage_inventory` 选食物 + `use_item` → 需要补给时 `dig_block` 挖矿、`walk_to` 拾取 → 危险时 `stop_actions` 急停。
 
 ## 查询与落地
 

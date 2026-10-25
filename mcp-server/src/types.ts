@@ -200,6 +200,78 @@ export interface RunCommandResult {
   error?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Survival toolkit (protocol 9)
+// ---------------------------------------------------------------------------
+
+export interface SurvivalItem {
+  item: string;
+  count: number;
+  damage?: number;
+  maxDamage?: number;
+  name: string;
+}
+
+export interface SurvivalState {
+  health: number;
+  maxHealth: number;
+  food: number;
+  saturation: number;
+  air: number;
+  maxAir: number;
+  xpLevel: number;
+  xpProgress: number;
+  gameMode: string;
+  armor: number;
+  selectedSlot: number;
+  held: SurvivalItem | null;
+  velocity: { x: number; y: number; z: number };
+  onGround: boolean;
+  inWater: boolean;
+  onFire: boolean;
+  effects: Array<{ id: string; amplifier: number; duration: number; ambient: boolean }>;
+  action: { op: string; ticksActive: number; detail?: string } | null;
+  baritone: { available: boolean; pathing?: boolean };
+}
+
+export interface SurvivalEntity {
+  uuid: string;
+  type: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  distance: number;
+  health: number;
+  maxHealth: number;
+  hostile: boolean;
+}
+
+export interface SurvivalInventory {
+  selected: number;
+  held: SurvivalItem | null;
+  hotbar: Array<SurvivalItem | null>;
+  main: Array<SurvivalItem | null>;
+  armor: Record<string, SurvivalItem | null>;
+  offhand: SurvivalItem | null;
+  counts: Record<string, number>;
+  openContainer: {
+    containerId: number;
+    slots: number;
+    items: Array<SurvivalItem & { slot: number }>;
+  } | null;
+  note?: string;
+}
+
+/** Generic result for sustained/instant survival actions (walk, attack, dig, …). */
+export interface SurvivalActionResult {
+  op: string;
+  status: string;
+  ok: boolean;
+  ticksActive?: number;
+  [key: string]: unknown;
+}
+
 export interface SkipSample {
   reason: string;
   x: number;
