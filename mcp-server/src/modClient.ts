@@ -62,7 +62,7 @@ export interface ReconnectInfo {
   scheduled: boolean;
 }
 
-const PROTOCOL = 9;
+const PROTOCOL = 10;
 const CHUNK_SIZE = 4000;
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
@@ -635,6 +635,15 @@ export class ModClient {
    */
   async survival<T = any>(payload: Record<string, unknown>, timeoutMs = 30000): Promise<T> {
     return this.request<T>({ type: "survival", ...payload }, timeoutMs);
+  }
+
+  /**
+   * Runs one world-session op (listSaves/createWorld/openSave/connectServer/
+   * leaveWorld). Create/open/connect resolve as soon as the mod has started the
+   * vanilla flow; poll getPlayerState to wait for the world itself.
+   */
+  async session<T = any>(payload: Record<string, unknown>, timeoutMs = 30000): Promise<T> {
+    return this.request<T>({ type: "session", ...payload }, timeoutMs);
   }
 
   async runJob(payload: JobPayload, timeoutMs: number, meta?: JobMeta): Promise<JobResult> {

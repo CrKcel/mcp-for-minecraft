@@ -63,7 +63,7 @@ git push origin v1.0.0
 - `MCP_MC_SANDBOX_MAX_MB`：沙箱 worker 的堆上限（默认 768 MB）。
 - `MCP_MC_SANDBOX_INLINE=1`：在当前线程直接执行沙箱（调试用；没有堆隔离）。
 
-3. 进入世界（单人任意模式；联机服务器需要 OP 权限等级 ≥ 2）。默认模式下让 AI 先调用 `get_status`，再调用解锁后的工具；设置 `MCP_MC_EAGER=1` 时工具已全部注册，可直接调用。
+3. 进入世界（单人任意模式；联机服务器需要 OP 权限等级 ≥ 2）——也可由 AI 在主界面自行完成：先调 `get_status` 解锁会话工具集（`list_worlds`/`create_world`/`open_world`/`connect_server`），进世界后再调一次 `get_status` 切换到建造工具。默认模式下让 AI 先调用 `get_status`，再调用解锁后的工具；设置 `MCP_MC_EAGER=1` 时工具已全部注册，可直接调用。
 
 ### 渐进式披露
 
@@ -88,11 +88,11 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | 调用 `get_status` 时的状态 | 行为 |
 |---|---|
 | 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
-| 游戏已启动但未进入世界 | 返回提示：加入单人世界或服务器；工具保持隐藏 |
-| 已进入世界（生存/冒险） | 动态注册建造/查询工具 **和** 生存工具集（自动发送 `notifications/tools/list_changed`），返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"` |
+| 游戏已启动但在主界面 | 动态注册**会话工具集**（`list_worlds`/`create_world`/`open_world`/`connect_server`，`menuToolkit` 为 `"enabled"`），AI 可自行创建/进入世界或连接服务器；建造/生存工具保持隐藏 |
+| 已进入世界（生存/冒险） | 切换为建造/查询工具 **和** 生存工具集（自动发送 `notifications/tools/list_changed`），返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"`，会话工具集换出（`leave_world` 仍可用） |
 | 已进入世界（创造/旁观） | 只注册建造/查询工具；生存工具集保持隐藏（`survivalToolkit` 为 `"hidden"`），提示 `/gamemode survival` 后再次调用可解锁 |
 | 解锁后切换游戏模式 | 下次 `get_status` 自动重新披露（生存系模式启用生存工具集，否则禁用）；`stop_actions` 始终可用，保证切换时正在执行的动作总能急停 |
-| 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；重连后按当前世界与游戏模式恢复，下次 `get_status` 再校验 |
+| 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；重连后按当前状态恢复（主界面恢复会话工具集，在世界内恢复建造/生存工具），下次 `get_status` 再校验 |
 
 生存工具集（`get_survival_state`、`scan_entities`、`manage_inventory`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`）按游戏模式披露：创造/旁观模式下合成输入的生存玩法没有意义，建筑工具才是正确的工具集，因此自动隐藏。游戏模式来自 playerState 的 `gameMode` 字段（生存/创造/冒险/旁观）；旧版 mod 未上报该字段时退回 `creative`/`spectator` 标志判断（生存与冒险不可区分，均保留工具集）。eager 模式为保持工具列表固定，注册全部工具且不按模式切换。
 
@@ -102,7 +102,12 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 
 | 工具 | 说明 |
 |---|---|
-| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回各工具的一句话摘要；按游戏模式披露生存工具集（生存/冒险可见，创造/旁观隐藏，见「渐进式披露」） |
+| `get_status` | 首个调用；检查连接与世界状态，在线时解锁其余工具并返回各工具的一句话摘要；主界面解锁会话工具集（见下），进世界后按游戏模式披露建造/生存工具集（生存/冒险可见，创造/旁观隐藏，见「渐进式披露」） |
+| `list_worlds` | 【主界面】列出单人存档：目录 id（`levelId`，供 `open_world` 用）、名称、游戏模式、版本、最后游玩时间，以及损坏/锁定/需手动转换/不兼容等健康标志 |
+| `create_world` | 【主界面】创建并进入新世界：`worldType` 普通/超平坦/大型生物群系/放大器，`gameType`（默认创造）+ `hardcore`、`difficulty`、`allowCommands`（默认开）、`seed`、`generateStructures`、`bonusChest`；等待进入完成后返回结果 |
+| `open_world` | 【主界面】打开已有存档并进入：传 `levelId` 或显示名（自动经存档列表反查）；等待进入完成 |
+| `connect_server` | 【主界面】连接多人服务器（`host` 或 `host:port`，SRV 解析同游戏内菜单）；等待加入完成，失败时游戏会显示错误界面并返回 `joined:false` |
+| `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用会话工具集，即可切换存档/服务器 |
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
 | `get_heightmap` | 查询矩形区域每列高度与顶部方块：默认地表高度（原版高度图，可能是树冠/水面），`ground:true` 改为植被/雪层/流体之下的地面高度（地基用，最多 65,536 列）；聚合统计或找平地用 `inspect_terrain` |
@@ -130,7 +135,15 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏；`get_
 | `dig_block` | 生存挖掘单个方块（真实挖掘进度与工具规则），掉落物需走近拾取 |
 | `stop_actions` | 急停：取消当前动作、释放所有合成按键、停止 Baritone |
 
-> mod 与 MCP server 使用 **protocol 9**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备；protocol 9 新增 `survival` 消息族（行走/战斗/背包/挖掘/物品使用的生存工具集，见下节）。`exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
+> mod 与 MCP server 使用 **protocol 10**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。protocol 4 起 job 数据使用方块字典 + 整数数组编码；protocol 5 新增 `run_command`；protocol 6 新增装饰用的 `dataOps`（方块实体 SNBT）与 `entityOps`（实体），并扩展方块实体/实体查询；protocol 7 新增 compact 方块查询、状态过滤与 palette `full` 元数据；protocol 8 新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备；protocol 9 新增 `survival` 消息族（行走/战斗/背包/挖掘/物品使用的生存工具集，见下节）；protocol 10 新增 `session` 消息族（主界面世界会话：列出/创建/打开世界、连接服务器、退出世界）。`exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
+
+## 主界面世界会话工具
+
+会话工具集在**主界面**（游戏已启动、未进入世界）工作，让 AI 无需玩家操作即可进入游戏：`list_worlds` 列出存档（含损坏/锁定/需转换等标志），`create_world` 按原版预设创建新世界（普通/超平坦/大型生物群系/放大器；默认创造 + 允许命令，可调游戏模式/难度/种子/结构生成等），`open_world` 打开已有存档，`connect_server` 连接多人服务器。创建/打开/连接只负责启动原版异步流程，工具会轮询等待进入完成并在结果中报告 `joined`；超时不代表失败——可能仍在加载或游戏里弹出了错误/版本确认界面，调 `get_status` 复查。
+
+`leave_world` 在世界内保存并退回主界面，与会话工具形成闭环，AI 可在任意存档/服务器之间自主切换。切换的完整循环：`leave_world` → `get_status`（解锁会话工具）→ `open_world`/`create_world`/`connect_server` → `get_status`（切换回建造/生存工具）。
+
+工具集按状态披露：主界面只见四个会话工具，进入世界后换出为建造/生存工具（`leave_world` 保留）；eager 模式全量注册，mod 端对在世界内调用创建/打开/连接返回明确的 `in_world` 错误。版本不兼容/损坏的存档可能停在游戏内交互界面上，`list_worlds` 的标志位用于提前避开。
 
 ## 生存模式工具
 

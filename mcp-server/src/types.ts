@@ -163,6 +163,37 @@ export interface PlayerState {
   };
 }
 
+/** One save-game entry from the mod's session op listSaves. */
+export interface WorldSaveSummary {
+  levelId: string;
+  name: string;
+  gameMode: string;
+  hardcore: boolean;
+  commands: boolean;
+  version: string;
+  lastPlayed: number;
+  locked: boolean;
+  disabled: boolean;
+  conversionRequired: boolean;
+  experimental: boolean;
+  compatible: boolean;
+}
+
+/** Ack for a session op that started a world-entry flow (create/open/connect). */
+export interface SessionActionResult {
+  op: string;
+  accepted: boolean;
+  levelId?: string;
+  name?: string;
+  address?: string;
+}
+
+/** Result of the session op listSaves. */
+export interface ListSavesResult extends SessionActionResult {
+  saves: WorldSaveSummary[];
+  count: number;
+}
+
 /** Result of exporting a build job as a Litematica .litematic projection file. */
 export interface LitematicExportResult {
   jobId: string;

@@ -15,6 +15,7 @@ import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "./modClient.js";
 import { renderIsometric } from "./preview.js";
 import { runBuildScript, type SandboxResult } from "./sandbox.js";
+import { sessionToolDefinitions } from "./sessionTools.js";
 import { survivalToolkitActive, survivalToolDefinitions } from "./survivalTools.js";
 import {
   analyzeTerrain,
@@ -406,11 +407,13 @@ interface ToolDefinitionBase {
 
 export interface ToolDefinition extends ToolDefinitionBase {
   /**
-   * Which game modes the tool is disclosed in: "always" (default) for the shared
-   * building/query toolkit, "survival" for tools that only make sense while the
-   * player is in a survival-family game mode (survival or adventure).
+   * When the tool is disclosed: "always" (default) for the shared building/query
+   * toolkit available while a world is loaded, "survival" for tools that only
+   * make sense in a survival-family game mode (survival or adventure), "menu"
+   * for the world-session toolkit that acts while NO world is loaded (title
+   * screen).
    */
-  audience?: "always" | "survival";
+  audience?: "always" | "survival" | "menu";
 }
 
 interface ToolSummary {
@@ -1006,6 +1009,8 @@ function pickTerraformGround(
 
 function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
+    // World-session toolkit (title screen: save list, create/open/connect; leave_world is in-world)
+    ...sessionToolDefinitions(mod),
     defineTool({
       name: "run_build_script",
       title: "Run building script",
@@ -2824,21 +2829,28 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
   ];
 }
 
-/** World tools split by disclosure audience: the shared build toolkit and the survival-only toolkit. */
+/** World tools split by disclosure audience: the title-screen session toolkit, the shared build toolkit and the survival-only toolkit. */
 export interface RegisteredWorldTools {
+  menu: RegisteredTool[];
   build: RegisteredTool[];
   survival: RegisteredTool[];
 }
 
 export function registerWorldTools(server: McpServer, mod: ModClient): RegisteredWorldTools {
-  const registered: RegisteredWorldTools = { build: [], survival: [] };
+  const registered: RegisteredWorldTools = { menu: [], build: [], survival: [] };
   for (const tool of worldToolDefinitions(mod)) {
     const handle = server.registerTool(
       tool.name,
       { title: tool.title, description: tool.description, inputSchema: tool.inputSchema },
       (args) => tool.handler(args),
     );
-    (tool.audience === "survival" ? registered.survival : registered.build).push(handle);
+    if (tool.audience === "menu") {
+      registered.menu.push(handle);
+    } else if (tool.audience === "survival") {
+      registered.survival.push(handle);
+    } else {
+      registered.build.push(handle);
+    }
   }
   return registered;
 }
@@ -2846,12 +2858,20 @@ export function registerWorldTools(server: McpServer, mod: ModClient): Registere
 /**
  * One-line summaries of the world tools. With survival:false the survival-only
  * toolkit (movement/combat/inventory/digging) is omitted — get_status lists it
- * only while the player is in a survival-family game mode.
+ * only while the player is in a survival-family game mode. With menuOnly:true
+ * only the title-screen session toolkit is listed.
  */
-export function describeWorldTools(mod: ModClient, options: { survival?: boolean } = {}): ToolSummary[] {
+export function describeWorldTools(
+  mod: ModClient,
+  options: { survival?: boolean; menuOnly?: boolean } = {},
+): ToolSummary[] {
   const includeSurvival = options.survival ?? true;
   return worldToolDefinitions(mod)
-    .filter((tool) => includeSurvival || tool.audience !== "survival")
+    .filter((tool) =>
+      options.menuOnly
+        ? tool.audience === "menu"
+        : tool.audience !== "menu" && (includeSurvival || tool.audience !== "survival"),
+    )
     .map((tool) => ({
       name: tool.name,
       title: tool.title,
@@ -2866,7 +2886,7 @@ const OFFLINE_HINT =
 export function registerStatusTool(
   server: McpServer,
   mod: ModClient,
-  enableWorldTools: (player: PlayerState) => void,
+  enableWorldTools: (player: PlayerState | null) => void,
   eagerTools = false,
 ): void {
   server.registerTool(
@@ -2876,11 +2896,11 @@ export function registerStatusTool(
       description: eagerTools
         ? "Checks whether Minecraft is running and whether a world is loaded. " +
           "All tools are registered at startup, so no unlocking step is needed; this only reports readiness."
-        : "Call this first. Checks whether Minecraft is running and whether a world is loaded. " +
-          "Once both are true it enables the remaining tools and returns a one-line summary of each " +
-          "(full definitions arrive via the tool list). The survival toolkit is disclosed only in " +
-          "survival-family game modes — call get_status again after switching game mode. Otherwise it " +
-          "says what the user needs to do; the other tools stay hidden until then.",
+        : "Call this first. Checks whether Minecraft is running and whether a world is loaded. With a world " +
+          "loaded it enables the building tools (plus the survival toolkit in survival-family game modes); at " +
+          "the title screen it instead enables the world-session tools (list_worlds/create_world/open_world/" +
+          "connect_server) so the agent can enter a world by itself. Call it again whenever the game state " +
+          "changes.",
       inputSchema: {},
     },
     async () => {
@@ -2904,11 +2924,18 @@ export function registerStatusTool(
         status.player = player;
         status.inWorld = player.inWorld;
         if (!player.inWorld) {
+          enableWorldTools(null);
+          status.toolsEnabled = true;
+          status.menuToolkit = "enabled";
+          status.tools = describeWorldTools(mod, { menuOnly: true });
           status.hint =
-            "Minecraft is running, but no world is loaded. Join a singleplayer world or a server, " +
-            "then call get_status again.";
+            "Minecraft is running at the title screen. The world-session tools above are now enabled: list_worlds " +
+            "lists saves, create_world makes a new one (adjustable world type), open_world enters an existing save, " +
+            "connect_server joins multiplayer. Once a world is joined, call get_status again to switch to the " +
+            "building tools; leave_world returns here.";
           return textResult(status);
         }
+        status.menuToolkit = "hidden";
         const gameMode = player.gameMode
           ?? (player.creative ? "creative" : player.spectator ? "spectator" : "survival");
         const survivalActive = survivalToolkitActive(player);

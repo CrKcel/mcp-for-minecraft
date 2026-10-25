@@ -22,6 +22,7 @@ import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.litematic.LitematicaCompat;
 import crkcel.mcpForMinecraft.client.litematic.LitematicExporter;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
+import crkcel.mcpForMinecraft.client.session.SessionService;
 import crkcel.mcpForMinecraft.client.survival.BaritoneCompat;
 import crkcel.mcpForMinecraft.client.survival.SurvivalService;
 import crkcel.mcpForMinecraft.client.util.Blocks;
@@ -65,6 +66,7 @@ public final class MessageRouter {
     private final WorldQueryService worldQuery;
     private final CommandService commands;
     private final SurvivalService survival;
+    private final SessionService session;
     private final Map<String, PendingJob> pendingJobs = new ConcurrentHashMap<>();
     private int pendingSweep;
 
@@ -83,6 +85,7 @@ public final class MessageRouter {
         this.worldQuery = new WorldQueryService(mc, server, executor);
         this.commands = new CommandService(mc, server, pauseGuard);
         this.survival = new SurvivalService(mc, server, pauseGuard);
+        this.session = new SessionService(mc, server);
     }
 
     public void tick() {
@@ -160,6 +163,7 @@ public final class MessageRouter {
             case "worldQuery" -> worldQuery.handle(connection, message);
             case "command" -> commands.handle(connection, message);
             case "survival" -> survival.handle(connection, message);
+            case "session" -> session.handle(connection, message);
             case "jobHistory" -> jobHistory(connection, message);
             case "ping" -> {
                 JsonObject pong = new JsonObject();

@@ -53,18 +53,57 @@ function modWithPlayer(player: () => PlayerState) {
     info: null,
     error: null,
     reconnectInfo: { attempt: 0, inProgress: false, scheduled: false },
-    protocol: 9,
+    protocol: 10,
     ensureConnected: async () => {},
     getPlayerState: async () => player(),
   } as unknown as ModClient;
 }
 
-test("controller registers nothing until the first in-world get_status", () => {
+test("controller registers nothing until the first get_status", () => {
   const { server, registered } = fakeServer();
   const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
   controller.onDisconnect();
   controller.onReconnect();
   assert.equal(registered.size, 0);
+});
+
+test("title screen unlocks the session toolkit; joining a world swaps the groups", () => {
+  const { server, registered } = fakeServer();
+  const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
+
+  controller.onStatusUnlocked({ ...basePlayer, inWorld: false });
+  const menuList = stateEnabled(registered);
+  for (const name of ["list_worlds", "create_world", "open_world", "connect_server"]) {
+    assert.ok(menuList.includes(name), `${name} must be enabled at the title screen`);
+  }
+  assert.ok(!menuList.includes("run_build_script"), "build toolkit stays hidden at the title screen");
+  assert.ok(!menuList.includes("leave_world"), "leave_world is an in-world tool");
+  assert.ok(!menuList.includes("get_survival_state"));
+
+  controller.onStatusUnlocked({ ...basePlayer, gameMode: "creative" });
+  const worldList = stateEnabled(registered);
+  assert.ok(worldList.includes("run_build_script"));
+  assert.ok(worldList.includes("leave_world"), "leave_world stays reachable in-world");
+  for (const name of ["list_worlds", "create_world", "open_world", "connect_server"]) {
+    assert.ok(!worldList.includes(name), `${name} must be hidden in-world`);
+  }
+});
+
+test("reconnect at the title screen restores the session toolkit", async () => {
+  const { server, registered } = fakeServer();
+  const player: PlayerState = { ...basePlayer, inWorld: false };
+  const mod = modWithPlayer(() => player);
+  const controller = new DisclosureController(server, mod);
+
+  controller.onStatusUnlocked(player);
+  controller.onDisconnect();
+  assert.deepEqual(stateEnabled(registered), [], "bridge loss must hide all tools");
+
+  controller.onReconnect();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const reconnected = stateEnabled(registered);
+  assert.ok(reconnected.includes("list_worlds"), "reconnect at the title screen restores the session toolkit");
+  assert.ok(!reconnected.includes("run_build_script"), "world tools stay hidden without a world");
 });
 
 test("survival play enables both toolkits; creative hides the survival toolkit", () => {
@@ -194,12 +233,46 @@ test("get_status keeps survival summaries for survival-family modes", async () =
   assert.equal(legacyStatus.survivalToolkit, "hidden");
 });
 
+test("get_status at the title screen unlocks the session toolkit and lists its tools", async () => {
+  const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+  const statusServer = {
+    registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
+      handlers.set(name, handler);
+      return { name, enabled: true, enable() {}, disable() {} };
+    },
+  } as unknown as McpServer;
+  const mod = modWithPlayer(() => ({ ...basePlayer, inWorld: false }));
+  const unlockedWith: Array<PlayerState | null> = [];
+  registerStatusTool(
+    statusServer,
+    mod,
+    (player) => unlockedWith.push(player),
+    false,
+  );
+
+  const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
+  const status = JSON.parse(result.content[0].text);
+  assert.equal(status.inWorld, false);
+  assert.equal(status.menuToolkit, "enabled");
+  const names = (status.tools as Array<{ name: string }>).map((tool) => tool.name);
+  for (const name of ["list_worlds", "create_world", "open_world", "connect_server"]) {
+    assert.ok(names.includes(name), `${name} must be summarized at the title screen`);
+  }
+  assert.ok(!names.includes("run_build_script"), "build tools stay unlisted at the title screen");
+  assert.match(status.hint, /create_world/);
+  assert.equal(unlockedWith.length, 1);
+  assert.equal(unlockedWith[0], null, "the unlock callback receives null for the title-screen state");
+});
+
 test("describeWorldTools filters the survival toolkit and keeps stop_actions", () => {
   const mod = modWithPlayer(() => basePlayer);
   const buildOnly = describeWorldTools(mod, { survival: false }).map((tool) => tool.name);
   assert.ok(buildOnly.includes("run_build_script"));
   assert.ok(buildOnly.includes("stop_actions"));
+  assert.ok(buildOnly.includes("leave_world"));
   assert.ok(!buildOnly.includes("walk_to"));
   const full = describeWorldTools(mod).map((tool) => tool.name);
   assert.ok(full.includes("walk_to"));
+  const menu = describeWorldTools(mod, { menuOnly: true }).map((tool) => tool.name);
+  assert.deepEqual(menu.sort(), ["connect_server", "create_world", "list_worlds", "open_world"]);
 });
