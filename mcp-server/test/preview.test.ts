@@ -1,10 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  previewBlockAlpha,
-  previewBlockBoxes,
-  renderIsometric,
-} from "../src/preview.js";
+import { previewBlockAlpha, previewBlockBoxes } from "../src/preview/geometry.js";
+import { renderIsometric } from "../src/preview/render.js";
 import type { Op, Palette } from "../src/types.js";
 
 const palette: Palette = {

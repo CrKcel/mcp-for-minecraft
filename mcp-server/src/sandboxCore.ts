@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { DSL_BOOTSTRAP } from "./dsl.js";
 import { solveStates, type AutoStateStats } from "./stateSolver.js";
 import { validateTerrainSample } from "./terrain.js";
 import type { Bounds, DataOp, EntityOp, Op, Palette, PlayerState, WorldSample } from "./types.js";
@@ -17,6 +16,24 @@ function getThreeSource(): string | null {
     threeSource = null;
   }
   return threeSource;
+}
+
+/**
+ * The guest DSL runtime, bundled by scripts/build-dsl.mjs from the ordered
+ * fragments in src/dsl/ (byte-identical to the former single-string dsl.ts).
+ */
+let dslSource: string | null | undefined;
+
+function getDslSource(): string | null {
+  if (dslSource !== undefined) {
+    return dslSource;
+  }
+  try {
+    dslSource = readFileSync(new URL("../vendor/dsl.iife.js", import.meta.url), "utf8");
+  } catch {
+    dslSource = null;
+  }
+  return dslSource;
 }
 
 export interface SandboxOptions {
@@ -107,7 +124,11 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   if (three) {
     vm.runInContext(three, context, { timeout: 5000, filename: "three.iife.js" });
   }
-  vm.runInContext(DSL_BOOTSTRAP, context, { timeout: 5000 });
+  const dsl = getDslSource();
+  if (!dsl) {
+    throw new Error("vendor/dsl.iife.js is missing; run npm run build:dsl (part of build:vendor).");
+  }
+  vm.runInContext(dsl, context, { timeout: 5000, filename: "dsl.iife.js" });
 
   let scriptError: string | null = null;
   let scriptStack: string | null = null;

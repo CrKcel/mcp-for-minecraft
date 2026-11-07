@@ -20,6 +20,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import crkcel.mcpForMinecraft.client.util.Format;
 
 /**
  * Samples the terrain surface below vegetation and fluids.
@@ -147,11 +148,11 @@ public final class TerrainSampler {
                     cachedChunk = level.getChunkSource().getChunkNow(cx, cz);
                 }
                 if (cachedChunk == null) {
-                    unloadedChunks.add(chunkKey(cx, cz));
+                    unloadedChunks.add(Format.chunkKey(cx, cz));
                     unloadedSamples++;
                     continue;
                 }
-                loadedChunks.add(chunkKey(cx, cz));
+                loadedChunks.add(Format.chunkKey(cx, cz));
                 loadedSamples++;
 
                 Column column = scanColumn(level, cachedChunk, x, z, minY, request.maxScanDepth(), pos);
@@ -274,10 +275,6 @@ public final class TerrainSampler {
         table.add(value);
         indices.put(value, next);
         return next;
-    }
-
-    private static long chunkKey(int cx, int cz) {
-        return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
     }
 
     private record Column(

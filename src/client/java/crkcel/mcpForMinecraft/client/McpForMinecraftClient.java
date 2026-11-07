@@ -1,6 +1,5 @@
 package crkcel.mcpForMinecraft.client;
 
-import crkcel.mcpForMinecraft.client.camera.FreecamController;
 import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.MessageRouter;
@@ -26,6 +25,7 @@ public class McpForMinecraftClient implements ClientModInitializer {
         GamePauseGuard pauseGuard = new GamePauseGuard(mc);
         ScreenshotService screenshots = new ScreenshotService(mc, server, pauseGuard, configDir);
         MessageRouter router = new MessageRouter(mc, server, palette, screenshots, pauseGuard);
+        router.init();
         server.setRouter(router);
         server.start();
 
@@ -38,7 +38,7 @@ public class McpForMinecraftClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(_ -> {
             screenshots.abort();
             router.onGameDisconnect();
-            FreecamController.setActive(false);
+            screenshots.resetFreecam();
             pauseGuard.forceRelease();
             palette.shutdown();
             try {

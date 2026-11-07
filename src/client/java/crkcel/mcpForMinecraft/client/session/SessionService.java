@@ -1,8 +1,10 @@
 package crkcel.mcpForMinecraft.client.session;
 
 import com.google.gson.JsonArray;
+import crkcel.mcpForMinecraft.client.survival.JsonArgs;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
+import crkcel.mcpForMinecraft.client.net.Responses;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.multiplayer.ServerData;
@@ -55,7 +57,7 @@ public final class SessionService {
 
     private void run(WebSocket connection, String requestId, String op, JsonObject message) {
         if (op == null || op.isBlank()) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "invalid_session_op", "missing 'op'"));
+            ws.send(connection, Responses.error(requestId, "invalid_session_op", "missing 'op'"));
             return;
         }
         try {
@@ -65,13 +67,13 @@ public final class SessionService {
                 case "openSave" -> openSave(connection, requestId, message);
                 case "connectServer" -> connectServer(connection, requestId, message);
                 case "leaveWorld" -> leaveWorld(connection, requestId);
-                default -> ws.send(connection, McpWebSocketServer.error(
+                default -> ws.send(connection, Responses.error(
                         requestId, "unknown_session_op", "unknown op '" + op + "'"));
             }
         } catch (IllegalArgumentException e) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "invalid_session_args", e.getMessage()));
+            ws.send(connection, Responses.error(requestId, "invalid_session_args", e.getMessage()));
         } catch (RuntimeException e) {
-            ws.send(connection, McpWebSocketServer.error(
+            ws.send(connection, Responses.error(
                     requestId, "session_failed",
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
         }
@@ -84,7 +86,7 @@ public final class SessionService {
         try {
             candidates = source.findLevelCandidates();
         } catch (LevelStorageException e) {
-            ws.send(connection, McpWebSocketServer.error(
+            ws.send(connection, Responses.error(
                     requestId, "saves_unreadable", e.getMessage()));
             return;
         }
@@ -101,7 +103,7 @@ public final class SessionService {
                     ws.send(connection, result);
                 }))
                 .exceptionally(e -> {
-                    mc.execute(() -> ws.send(connection, McpWebSocketServer.error(
+                    mc.execute(() -> ws.send(connection, Responses.error(
                             requestId, "saves_unreadable",
                             e.getMessage() == null ? String.valueOf(e.getCause()) : e.getMessage())));
                     return null;
@@ -137,14 +139,14 @@ public final class SessionService {
         if (name.length() > 32) {
             name = name.substring(0, 32);
         }
-        boolean hardcore = flag(message, "hardcore", false);
+        boolean hardcore = JsonArgs.flag(message, "hardcore", false);
         GameType gameType = hardcore ? GameType.SURVIVAL : gameType(message);
         Difficulty difficulty = hardcore ? Difficulty.HARD : difficulty(message);
-        boolean allowCommands = flag(message, "allowCommands", true);
+        boolean allowCommands = JsonArgs.flag(message, "allowCommands", true);
         WorldOptions options = new WorldOptions(
                 seed(message),
-                flag(message, "generateStructures", true),
-                flag(message, "bonusChest", false));
+                JsonArgs.flag(message, "generateStructures", true),
+                JsonArgs.flag(message, "bonusChest", false));
         ResourceKey<WorldPreset> preset = preset(message);
         LevelSettings settings = new LevelSettings(
                 name,
@@ -179,7 +181,7 @@ public final class SessionService {
             throw new IllegalArgumentException("missing 'levelId'");
         }
         if (!mc.getLevelSource().levelExists(levelId)) {
-            ws.send(connection, McpWebSocketServer.error(
+            ws.send(connection, Responses.error(
                     requestId, "unknown_save", "no save named '" + levelId + "' (see listSaves)"));
             return;
         }
@@ -211,7 +213,7 @@ public final class SessionService {
 
     private void leaveWorld(WebSocket connection, String requestId) {
         if (mc.level == null) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "no_world", "no world is loaded"));
+            ws.send(connection, Responses.error(requestId, "no_world", "no world is loaded"));
             return;
         }
         mc.disconnectWithSavingScreen();
@@ -223,7 +225,7 @@ public final class SessionService {
         if (mc.level == null) {
             return true;
         }
-        ws.send(connection, McpWebSocketServer.error(
+        ws.send(connection, Responses.error(
                 requestId, "in_world",
                 "a world is already loaded; call the session op leaveWorld first"));
         return false;
@@ -291,11 +293,6 @@ public final class SessionService {
         return result;
     }
 
-    private static boolean flag(JsonObject message, String key, boolean fallback) {
-        return message.has(key) && !message.get(key).isJsonNull()
-                ? message.get(key).getAsBoolean()
-                : fallback;
-    }
 
     private static String string(JsonObject message, String key) {
         if (!message.has(key) || message.get(key).isJsonNull()) {

@@ -4,7 +4,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "../src/modClient.js";
 import type { PlayerState } from "../src/types.js";
 import { DisclosureController } from "../src/disclosure.js";
-import { describeWorldTools, registerStatusTool } from "../src/tools.js";
+import { describeWorldTools, registerStatusTool } from "../src/tools/index.js";
 
 process.env.MCP_MC_SANDBOX_INLINE = "1";
 

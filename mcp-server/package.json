@@ -8,13 +8,14 @@
     "mcp-for-minecraft": "dist/index.js"
   },
   "scripts": {
-    "build:vendor": "esbuild node_modules/three/build/three.core.js --bundle --format=iife --global-name=THREE --minify --outfile=vendor/three.iife.js --log-level=warning && esbuild node_modules/three/build/three.module.js --bundle --format=iife --global-name=THREE --minify --outfile=vendor/three-viewer.iife.js --log-level=warning && node -e \"require('fs').copyFileSync('node_modules/three/LICENSE','vendor/three.LICENSE')\"",
+    "build:vendor": "esbuild node_modules/three/build/three.core.js --bundle --format=iife --global-name=THREE --minify --outfile=vendor/three.iife.js --log-level=warning && esbuild node_modules/three/build/three.module.js --bundle --format=iife --global-name=THREE --minify --outfile=vendor/three-viewer.iife.js --log-level=warning && node -e \"require('fs').copyFileSync('node_modules/three/LICENSE','vendor/three.LICENSE')\" && npm run build:dsl",
     "build": "npm run build:vendor && tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "npm run build:vendor && tsx src/index.ts",
     "check": "tsc --noEmit",
     "pretest": "npm run build:vendor",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "build:dsl": "node scripts/build-dsl.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",

@@ -33,6 +33,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import crkcel.mcpForMinecraft.client.util.ClientState;
 
 /**
  * Renders one frame through a detached camera and returns it as PNG without
@@ -84,7 +85,7 @@ public final class ScreenshotService {
             }
             boolean wasPaused = mc.isPaused();
             boolean windowActive = mc.isWindowActive();
-            boolean serverPaused = isServerPaused();
+            boolean serverPaused = ClientState.serverPaused(mc);
             int settleTicks = readInt(message, "settleTicks", wasPaused ? 8 : 4, 1, MAX_CAPTURE_FRAMES);
             int width = readInt(message, "width", DEFAULT_WIDTH, MIN_SIZE, MAX_SIZE);
             int height = readInt(message, "height", DEFAULT_HEIGHT, MIN_SIZE, MAX_SIZE);
@@ -157,6 +158,11 @@ public final class ScreenshotService {
 
     public void tick() {
         // Captures are rendered synchronously; nothing to advance per tick.
+    }
+
+    /** Lifecycle reset for the freecam pose; ScreenshotService is the sole writer of FreecamController. */
+    public void resetFreecam() {
+        FreecamController.setActive(false);
     }
 
     public void abort() {
@@ -292,10 +298,6 @@ public final class ScreenshotService {
             warnings.add("The camera is inside a fluid.");
         }
         return new CameraSafety(true, inSolid, inFluid, Blocks.stringify(state), List.copyOf(warnings));
-    }
-
-    private boolean isServerPaused() {
-        return mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
     }
 
     private static int readInt(JsonObject message, String key, int fallback, int min, int max) {

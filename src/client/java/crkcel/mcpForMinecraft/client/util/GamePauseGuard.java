@@ -40,6 +40,24 @@ public final class GamePauseGuard {
         }
     }
 
+    /**
+     * Acquire that pairs with release through try-with-resources, so a missed
+     * release cannot wedge pause suppression. Use for new call sites; the raw
+     * acquire/release pair remains for existing code paths.
+     */
+    public PauseHandle hold() {
+        acquire();
+        return new PauseHandle(this);
+    }
+
+    /** A single pause-guard hold; closing releases it exactly once. */
+    public record PauseHandle(GamePauseGuard guard) implements AutoCloseable {
+        @Override
+        public void close() {
+            guard.release();
+        }
+    }
+
     public void release() {
         if (holds == 0) {
             return;

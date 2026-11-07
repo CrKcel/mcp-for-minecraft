@@ -1,14 +1,5 @@
+import { baseBlockId, isAirBlock } from "./blockSpec.js";
 import type { Bounds, Op, OpSummary, PlayerOverlap, PlayerState } from "./types.js";
-
-export function baseBlockId(spec: string): string {
-  const bracket = spec.indexOf("[");
-  return bracket >= 0 ? spec.slice(0, bracket) : spec;
-}
-
-export function isAirBlock(spec: string): boolean {
-  const id = baseBlockId(spec);
-  return id === "minecraft:air" || id === "minecraft:cave_air" || id === "minecraft:void_air";
-}
 
 export function summarizeOps(
   ops: Op[],

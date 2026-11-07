@@ -1,8 +1,9 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ModClient } from "./modClient.js";
+import { defineTool, type ToolDefinition } from "./toolkit.js";
+import { ensureUsable, errorResult, textResult } from "./toolResults.js";
 import type { ListSavesResult, PlayerState, SessionActionResult } from "./types.js";
-import { defineTool, type ToolDefinition } from "./tools.js";
 
 /**
  * World-session tools. They act while NO world is loaded (title screen): listing
@@ -16,20 +17,6 @@ import { defineTool, type ToolDefinition } from "./tools.js";
  * toolkit. The mod refuses world-entry ops while a world is loaded, so eager
  * clients get a clear error instead of a broken flow.
  */
-
-const textResult = (value: unknown): CallToolResult => ({
-  content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
-});
-
-const errorResult = (message: string): CallToolResult => ({
-  isError: true,
-  content: [{ type: "text", text: message }],
-});
-
-async function ensureUsable(mod: ModClient): Promise<string | null> {
-  await mod.ensureConnected();
-  return mod.compatibilityError;
-}
 
 /** How long the tools wait for the game to finish loading/joining after the mod acked; overridable for tests. */
 export const sessionWaitConfig = {

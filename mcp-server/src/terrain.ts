@@ -1,4 +1,4 @@
-import { baseBlockId } from "./diagnostics.js";
+import { baseBlockId } from "./blockSpec.js";
 import type { TerrainQueryResult, TerrainSample } from "./types.js";
 
 export interface TerrainWarning {

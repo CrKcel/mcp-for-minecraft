@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerWorldTools } from "../src/tools.js";
+import { registerWorldTools } from "../src/tools/index.js";
 import type {
   Palette,
   PaletteEntry,

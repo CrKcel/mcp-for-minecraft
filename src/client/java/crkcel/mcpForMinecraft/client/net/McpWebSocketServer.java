@@ -118,7 +118,7 @@ public final class McpWebSocketServer extends WebSocketServer {
     }
 
     public static JsonObject error(String requestId, String message) {
-        return error(requestId, null, message);
+        return Responses.error(requestId, message);
     }
 
     /** Reads a string field defensively; a non-primitive value must not throw out of message handling. */
@@ -134,15 +134,6 @@ public final class McpWebSocketServer extends WebSocketServer {
     }
 
     public static JsonObject error(String requestId, String code, String message) {
-        JsonObject error = new JsonObject();
-        error.addProperty("type", "error");
-        if (requestId != null) {
-            error.addProperty("requestId", requestId);
-        }
-        if (code != null) {
-            error.addProperty("code", code);
-        }
-        error.addProperty("message", message);
-        return error;
+        return Responses.error(requestId, code, message);
     }
 }

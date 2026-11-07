@@ -1,7 +1,7 @@
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "./modClient.js";
 import type { PlayerState } from "./types.js";
-import { registerWorldTools, type RegisteredWorldTools } from "./tools.js";
+import { registerWorldTools, type RegisteredWorldTools } from "./tools/index.js";
 import { survivalToolkitActive } from "./survivalTools.js";
 
 /**

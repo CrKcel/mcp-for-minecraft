@@ -2,8 +2,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseHex } from "./color.js";
-import { baseBlockId, isAirBlock } from "./diagnostics.js";
-import { previewBlockBoxes } from "./preview.js";
+import { baseBlockId, isAirBlock } from "./blockSpec.js";
+import { previewBlockBoxes } from "./preview/geometry.js";
 import type { Bounds, Op, Palette } from "./types.js";
 
 let threeSource: string | null | undefined;

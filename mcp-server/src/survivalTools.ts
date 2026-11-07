@@ -1,6 +1,8 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ModClient } from "./modClient.js";
+import { defineTool, type ToolDefinition } from "./toolkit.js";
+import { ensureUsable, errorResult, textResult } from "./toolResults.js";
 import type {
   PlayerState,
   SurvivalActionResult,
@@ -8,7 +10,6 @@ import type {
   SurvivalInventory,
   SurvivalState,
 } from "./types.js";
-import { defineTool, type ToolDefinition } from "./tools.js";
 
 /**
  * Survival-mode tools. They drive the actual player client — synthetic key input,
@@ -37,20 +38,6 @@ export function survivalToolkitActive(
     return player.gameMode !== "creative" && player.gameMode !== "spectator";
   }
   return !player.creative && !player.spectator;
-}
-
-const textResult = (value: unknown): CallToolResult => ({
-  content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
-});
-
-const errorResult = (message: string): CallToolResult => ({
-  isError: true,
-  content: [{ type: "text", text: message }],
-});
-
-async function ensureUsable(mod: ModClient): Promise<string | null> {
-  await mod.ensureConnected();
-  return mod.compatibilityError;
 }
 
 /** Slot reference: raw index into the active container menu, or semantic player-inventory slot. */

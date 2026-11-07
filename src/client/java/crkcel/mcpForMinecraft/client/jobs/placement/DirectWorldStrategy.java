@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
+import crkcel.mcpForMinecraft.client.jobs.EntitySpawnUtil;
+import crkcel.mcpForMinecraft.client.util.Format;
 
 /** Edits the integrated server directly; only usable in singleplayer. */
 public final class DirectWorldStrategy implements PlacementStrategy {
@@ -129,7 +131,7 @@ public final class DirectWorldStrategy implements PlacementStrategy {
             int unattempted = copy.size() - to;
             mc.execute(() -> done.accept(new BatchResult(
                     stats.total() + unattempted,
-                    "server-side placement failed: " + describe(e),
+                    "server-side placement failed: " + Format.describe(e),
                     0,
                     stats.counts(),
                     stats.samples())));
@@ -197,7 +199,7 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                     BlockState state = blockEntity.getBlockState();
                     level.sendBlockUpdated(op.pos(), state, state, UPDATE_FLAGS);
                 } catch (RuntimeException e) {
-                    stats.addDecor(SkipReason.NBT_INVALID, op.pos(), describe(e));
+                    stats.addDecor(SkipReason.NBT_INVALID, op.pos(), Format.describe(e));
                 }
             }
             List<BeSnapshot> snapshots = List.copyOf(beSnapshots);
@@ -236,12 +238,10 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                 try {
                     CompoundTag tag = op.nbt().copy();
                     tag.putString("id", op.typeId());
-                    Vec3 spawn = spawnPosition(op);
+                    Vec3 spawn = EntitySpawnUtil.spawnPosition(op);
                     tag.put("Pos", doubleList(spawn.x(), spawn.y(), spawn.z()));
                     tag.put("Rotation", floatList(op.yaw(), op.pitch()));
-                    if (op.facing() != null
-                            && ("minecraft:item_frame".equals(op.typeId())
-                            || "minecraft:glow_item_frame".equals(op.typeId()))) {
+                    if (op.facing() != null && EntitySpawnUtil.usesLegacyFacing(op.typeId())) {
                         tag.putByte("Facing", (byte) op.facing().get3DDataValue());
                     }
                     // Paintings store a legacy 2D facing byte; keep that in raw NBT until verified.
@@ -260,7 +260,7 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                     }
                     spawned.add(entity.getUUID());
                 } catch (RuntimeException e) {
-                    stats.addDecor(SkipReason.INVALID_ENTITY, op.pos(), describe(e));
+                    stats.addDecor(SkipReason.INVALID_ENTITY, op.pos(), Format.describe(e));
                 }
             }
             List<UUID> spawnedCopy = List.copyOf(spawned);
@@ -311,14 +311,6 @@ public final class DirectWorldStrategy implements PlacementStrategy {
                 List.of());
     }
 
-    private static Vec3 spawnPosition(ResolvedEntityOp op) {
-        BlockPos pos = op.pos();
-        if ("minecraft:armor_stand".equals(op.typeId())) {
-            return new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
-        }
-        return new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
-    }
-
     private static ListTag doubleList(double x, double y, double z) {
         ListTag list = new ListTag();
         list.add(DoubleTag.valueOf(x));
@@ -334,7 +326,4 @@ public final class DirectWorldStrategy implements PlacementStrategy {
         return list;
     }
 
-    private static String describe(Throwable error) {
-        return error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-    }
 }

@@ -12,7 +12,7 @@ Fabric 客户端 mod（Java）+ 本地 MCP server（TypeScript）：让 AI 通�
 
 # MCP server（Node 20+，需先 cd mcp-server && npm install）
 cd mcp-server
-npm run build                # 含 build:vendor（生成 vendor/three.iife.js 等沙箱/预览依赖）
+npm run build                # 含 build:vendor（生成 vendor/three.iife.js 与 vendor/dsl.iife.js 等沙箱/预览依赖）
 npm run check                # tsc --noEmit，类型检查门禁
 npm test                     # tsx --test test/*.test.ts（pretest 自动跑 build:vendor）
 ```
@@ -21,20 +21,37 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 **两端必须同步改、同步重建**：WebSocket 协议版本 10 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
-和 `mcp-server/src/modClient.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
+和 `mcp-server/src/bridge/protocol.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 README「MCP 工具」一节的 protocol 说明也要更新。
 
-- **mod**（`src/client/java/crkcel/mcpForMinecraft/client/`，loom 分离 source set，逻辑全在 client 端）
-  - `net/MessageRouter`：WS 消息分发（buildJob/exportJob/worldQuery/command/survival/session/…）
-  - `jobs/`：JobExecutor 构建/撤销；`jobs/placement/` 三种策略——direct（单人直改服务端 8192/tick）、
+- **mod**（`src/client/java/crkcel/mcpForMinecraft/client/`，loom 分离 source set，逻辑全在 client 端；
+  编译任务为 `compileClientJava`，不是 `compileJava`）
+  - `net/MessageRouter`：纯消息分发（buildJob/exportJob/worldQuery/command/survival/session/…）；
+    `net/StatusResponder`（playerState/jobHistory 读模型）、`net/Responses`（协议 error 信封）
+  - `jobs/`：JobExecutor 构建/撤销编排（`UndoPlanner` 纯排序规则、`JobStatus` 只读接口）；
+    `JobIngestion`（流式任务接入：累积→校验→JobSafety→提交）、`JobProtocol`（任务事件 JSON 广播）、
+    `RecentJobs`（历史，Entry 有 builder）、`EntitySpawnUtil`（实体生成 NBT 约定，exporter/strategy 共用）；
+    `jobs/placement/` 三种策略——direct（单人直改服务端 8192/tick）、
     command（OP ≥2，/setblock + /fill 合并批次 256/tick）、StrategyDetector 自动选择；
     无 OP 时 server 端回退导出 litematic
-  - `litematic/`、`survival/`、`session/`、`palette/`、`camera/`、`world/`：投影导出、生存工具、
-    主界面世界会话（列存档/建世界/连服务器/退世界）、调色板、freecam 截图、地形采样
+  - `litematic/`、`survival/`、`session/`、`palette/`、`camera/`、`world/`：投影导出；生存工具拆为
+    `SurvivalActions`（即时操作+瞄准/实体解析）、`SurvivalStatus`（状态/扫描）、`survival/task/`
+    （Task 基类 + 六个持续动作，经 `TaskContext` 访问服务）、`JsonArgs`；主界面世界会话
+    （列存档/建世界/连服务器/退世界）、调色板、freecam 截图（FreecamController 唯一写入者是
+    ScreenshotService）、地形采样与查询（`world/QueryRequests` 独立承载请求解析）
+  - `util/`：`Format`（round/describe/chunkKey）、`ClientState`（serverPaused）、`Blocks`、`GamePauseGuard`
 - **MCP server**（`mcp-server/src/`）
-  - `tools.ts`（世界工具注册）、`survivalTools.ts`、`sessionTools.ts`、`disclosure.ts`（渐进式披露：
+  - `tools/`：世界工具按职责拆分（definition/results/guide/delivery/worldSample/buildTool/
+    terrainTool/queryTools/paletteTool/playerTool/captureTool/jobTools/register/statusTool）；
+    `toolkit.ts`/`toolResults.ts` 是被 session/survival 工具共用的叶子模块（无循环依赖）
+  - `survivalTools.ts`、`sessionTools.ts`、`disclosure.ts`（渐进式披露：
     初始只注册 `get_status`，主界面解锁会话工具集，进世界后按游戏模式解锁建造/生存工具，`MCP_MC_EAGER=1` 全量）
-  - `dsl.ts`（建筑 DSL）、`opCodec.ts`（方块字典 + 整数数组编码）、`sandbox*.ts`
-    （node:vm 沙箱 + worker_threads，默认 768 MB 堆）、`preview.ts`/`htmlPreview.ts`
+  - `bridge/`：`protocol.ts`（PROTOCOL/帧大小）、`connection.ts`（WS 传输/心跳/重连/pending RPC）、
+    `jobs.ts`（JobTracker：任务流/撤销）；`modClient.ts` 只剩领域门面 + palette 缓存
+  - `dsl/`（建筑 DSL 源码，按序拼接为单 IIFE 的 26 个片段，`scripts/build-dsl.mjs` 生成
+    `vendor/dsl.iife.js`，沙箱运行时形态不变）、`blockSpec.ts`（共享方块规格解析）、
+    `domain.ts`/`protocol.ts`（数据模型 / wire 契约，`types.ts` 为兼容 barrel）、
+    `opCodec.ts`、`sandbox*.ts`（node:vm 沙箱 + worker_threads，默认 768 MB 堆）、
+    `preview/`（png 编码 / 方块几何 / 等距渲染）、`htmlPreview.ts`
 - **可选依赖**：Litematica/Malilib 走 Modrinth maven `compileOnly`，运行期反射探测（版本在 `gradle.properties`）；
   Baritone 纯反射集成。升级 MC/Fabric 版本时改 `gradle.properties`。

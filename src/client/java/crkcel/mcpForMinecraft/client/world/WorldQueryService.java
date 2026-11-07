@@ -3,8 +3,9 @@ package crkcel.mcpForMinecraft.client.world;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import crkcel.mcpForMinecraft.client.jobs.JobExecutor;
+import crkcel.mcpForMinecraft.client.jobs.JobStatus;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
+import crkcel.mcpForMinecraft.client.net.Responses;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.server.IntegratedServer;
@@ -32,32 +33,21 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import crkcel.mcpForMinecraft.client.util.ClientState;
+import crkcel.mcpForMinecraft.client.util.Format;
 
 /** Read-only block and heightmap queries. Prefers the integrated server for authoritative data. */
 public final class WorldQueryService {
-    private static final int MAX_VOLUME = 1_000_000;
-    /** Rejects degenerate thin strips that span millions of chunks despite a legal volume. */
-    private static final int MAX_CHUNK_SPAN = 4096;
-    private static final int MAX_HEIGHTMAP_COLUMNS = 16_384;
-    private static final int MAX_RETURNED = 10_000;
-    private static final int MAX_COMPACT_RETURNED = 262_144;
-    private static final int DEFAULT_LIMIT = 1_000;
-    private static final int DEFAULT_COMPACT_LIMIT = 100_000;
     private static final int MAX_UNLOADED_REPORTED = 64;
     private static final int MAX_SUMMARY = 100;
     private static final int MAX_BE_DATA = 64;
-    private static final int MAX_ENTITY_RETURNED = 500;
-    private static final int DEFAULT_ENTITY_LIMIT = 100;
     private static final int MAX_NBT_CHARS = 4096;
-    private static final int COORD_LIMIT = 30_000_000;
-    private static final String HEIGHTMAP_CHOICES =
-            "WORLD_SURFACE, OCEAN_FLOOR, MOTION_BLOCKING, MOTION_BLOCKING_NO_LEAVES";
 
     private final Minecraft mc;
     private final McpWebSocketServer ws;
-    private final JobExecutor executor;
+    private final JobStatus executor;
 
-    public WorldQueryService(Minecraft mc, McpWebSocketServer ws, JobExecutor executor) {
+    public WorldQueryService(Minecraft mc, McpWebSocketServer ws, JobStatus executor) {
         this.mc = mc;
         this.ws = ws;
         this.executor = executor;
@@ -68,7 +58,7 @@ public final class WorldQueryService {
         String kind = message.has("kind") ? message.get("kind").getAsString() : "";
         if (!"blocks".equals(kind) && !"heightmap".equals(kind)
                 && !"entities".equals(kind) && !"terrain".equals(kind)) {
-            ws.send(connection, McpWebSocketServer.error(
+            ws.send(connection, Responses.error(
                     requestId, "invalid_kind", "kind must be 'blocks', 'heightmap', 'entities' or 'terrain'"));
             return;
         }
@@ -84,17 +74,17 @@ public final class WorldQueryService {
     private void handleOnClient(WebSocket connection, String requestId, String kind, JsonObject message) {
         Level clientLevel = mc.level;
         if (clientLevel == null) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "no_world", "no world is loaded"));
+            ws.send(connection, Responses.error(requestId, "no_world", "no world is loaded"));
             return;
         }
         try {
-            QuerySpec spec = parseSpec(message, kind, clientLevel);
+            QueryRequests.QuerySpec spec = QueryRequests.parseSpec(message, kind, clientLevel);
             QueryContext context = new QueryContext(
                     spec,
                     requestId,
                     mc.isPaused(),
                     mc.isWindowActive(),
-                    isServerPaused(),
+                    ClientState.serverPaused(mc),
                     executor.isBusy(),
                     executor.currentJobId(),
                     executor.currentDone(),
@@ -102,36 +92,36 @@ public final class WorldQueryService {
 
             runOnPreferredLevel(connection, requestId, clientLevel,
                     (level, source) -> runQuery(level, context, source));
-        } catch (QueryException e) {
-            ws.send(connection, McpWebSocketServer.error(requestId, e.code, e.getMessage()));
+        } catch (QueryRequests.QueryException e) {
+            ws.send(connection, Responses.error(requestId, e.code, e.getMessage()));
         } catch (RuntimeException e) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "query_failed", e.getMessage()));
+            ws.send(connection, Responses.error(requestId, "query_failed", e.getMessage()));
         }
     }
 
     private void handleTerrainOnClient(WebSocket connection, String requestId, JsonObject message) {
         Level clientLevel = mc.level;
         if (clientLevel == null) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "no_world", "no world is loaded"));
+            ws.send(connection, Responses.error(requestId, "no_world", "no world is loaded"));
             return;
         }
         try {
-            TerrainSampler.Request request = parseTerrainRequest(message);
+            TerrainSampler.Request request = QueryRequests.parseTerrainRequest(message);
             RequestMeta meta = new RequestMeta(
                     requestId,
                     mc.isPaused(),
                     mc.isWindowActive(),
-                    isServerPaused(),
+                    ClientState.serverPaused(mc),
                     executor.isBusy(),
                     executor.currentJobId(),
                     executor.currentDone(),
                     executor.currentTotal());
             runOnPreferredLevel(connection, requestId, clientLevel,
                     (level, source) -> queryTerrain(level, meta, request, source));
-        } catch (QueryException e) {
-            ws.send(connection, McpWebSocketServer.error(requestId, e.code, e.getMessage()));
+        } catch (QueryRequests.QueryException e) {
+            ws.send(connection, Responses.error(requestId, e.code, e.getMessage()));
         } catch (RuntimeException e) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "query_failed", e.getMessage()));
+            ws.send(connection, Responses.error(requestId, "query_failed", e.getMessage()));
         }
     }
 
@@ -152,7 +142,7 @@ public final class WorldQueryService {
                 try {
                     ws.send(connection, query.run(serverLevel, "server"));
                 } catch (RuntimeException e) {
-                    ws.send(connection, McpWebSocketServer.error(
+                    ws.send(connection, Responses.error(
                             requestId, "query_failed", "server query failed: " + e.getMessage()));
                 }
             });
@@ -162,28 +152,28 @@ public final class WorldQueryService {
     }
 
     private JsonObject runQuery(Level level, QueryContext context, String source) {
-        if ("heightmap".equals(context.spec.kind)) {
+        if ("heightmap".equals(context.spec.kind())) {
             return queryHeightmap(level, context, source);
         }
-        if ("entities".equals(context.spec.kind)) {
+        if ("entities".equals(context.spec.kind())) {
             return queryEntities(level, context, source);
         }
         return queryBlocks(level, context, source);
     }
 
     private JsonObject queryBlocks(Level level, QueryContext context, String source) {
-        QuerySpec spec = context.spec;
-        int chunkX1 = spec.x1 >> 4;
-        int chunkX2 = spec.x2 >> 4;
-        int chunkZ1 = spec.z1 >> 4;
-        int chunkZ2 = spec.z2 >> 4;
+        QueryRequests.QuerySpec spec = context.spec;
+        int chunkX1 = spec.x1() >> 4;
+        int chunkX2 = spec.x2() >> 4;
+        int chunkZ1 = spec.z1() >> 4;
+        int chunkZ2 = spec.z2() >> 4;
 
         List<JsonObject> blocks = new ArrayList<>();
-        List<String> blockTable = spec.compact ? new ArrayList<>() : null;
-        Map<String, Integer> blockIndices = spec.compact ? new HashMap<>() : null;
-        JsonArray cells = spec.compact ? new JsonArray() : null;
+        List<String> blockTable = spec.compact() ? new ArrayList<>() : null;
+        Map<String, Integer> blockIndices = spec.compact() ? new HashMap<>() : null;
+        JsonArray cells = spec.compact() ? new JsonArray() : null;
         Map<String, Integer> counts = new HashMap<>();
-        Map<String, Integer> stateCounts = spec.summary ? new HashMap<>() : null;
+        Map<String, Integer> stateCounts = spec.summary() ? new HashMap<>() : null;
         Map<BlockState, Boolean> filterCache = new HashMap<>();
         Set<Long> loadedChunks = new LinkedHashSet<>();
         Set<Long> unloadedChunks = new LinkedHashSet<>();
@@ -197,23 +187,23 @@ public final class WorldQueryService {
             for (int cz = chunkZ1; cz <= chunkZ2; cz++) {
                 LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
                 if (chunk == null) {
-                    unloadedChunks.add(chunkKey(cx, cz));
+                    unloadedChunks.add(Format.chunkKey(cx, cz));
                     continue;
                 }
-                loadedChunks.add(chunkKey(cx, cz));
-                int startX = Math.max(spec.x1, cx << 4);
-                int endX = Math.min(spec.x2, (cx << 4) + 15);
-                int startZ = Math.max(spec.z1, cz << 4);
-                int endZ = Math.min(spec.z2, (cz << 4) + 15);
-                for (int y = spec.y1; y <= spec.y2; y++) {
+                loadedChunks.add(Format.chunkKey(cx, cz));
+                int startX = Math.max(spec.x1(), cx << 4);
+                int endX = Math.min(spec.x2(), (cx << 4) + 15);
+                int startZ = Math.max(spec.z1(), cz << 4);
+                int endZ = Math.min(spec.z2(), (cz << 4) + 15);
+                for (int y = spec.y1(); y <= spec.y2(); y++) {
                     for (int z = startZ; z <= endZ; z++) {
                         for (int x = startX; x <= endX; x++) {
                             scanned++;
                             BlockState state = chunk.getBlockState(new BlockPos(x, y, z));
-                            if (spec.skipAir && state.isAir()) {
+                            if (spec.skipAir() && state.isAir()) {
                                 continue;
                             }
-                            if (!matches(state, spec.filters, filterCache)) {
+                            if (!matches(state, spec.filters(), filterCache)) {
                                 continue;
                             }
                             matched++;
@@ -222,9 +212,9 @@ public final class WorldQueryService {
                             if (stateCounts != null) {
                                 stateCounts.merge(Blocks.stringify(state), 1, Integer::sum);
                             }
-                            if (returnedCount < spec.limit) {
+                            if (returnedCount < spec.limit()) {
                                 String stateText = Blocks.stringify(state);
-                                if (spec.compact) {
+                                if (spec.compact()) {
                                     Integer index = blockIndices.get(stateText);
                                     if (index == null) {
                                         index = blockTable.size();
@@ -243,7 +233,7 @@ public final class WorldQueryService {
                                     hit.addProperty("y", y);
                                     hit.addProperty("z", z);
                                     hit.addProperty("block", stateText);
-                                    if (spec.includeData) {
+                                    if (spec.includeData()) {
                                         BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, y, z));
                                         if (blockEntity != null) {
                                             if (beDataIncluded < MAX_BE_DATA) {
@@ -275,7 +265,7 @@ public final class WorldQueryService {
             }
         }
 
-        if (!spec.compact) {
+        if (!spec.compact()) {
             blocks.sort(Comparator
                     .comparingInt((JsonObject o) -> o.get("y").getAsInt())
                     .thenComparingInt(o -> o.get("x").getAsInt())
@@ -284,17 +274,17 @@ public final class WorldQueryService {
 
         JsonObject result = baseResult(level, context.meta(), source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "blocks");
-        result.add("from", intArray(spec.x1, spec.y1, spec.z1));
-        result.add("to", intArray(spec.x2, spec.y2, spec.z2));
-        result.addProperty("clampedY", spec.clampedY);
+        result.add("from", intArray(spec.x1(), spec.y1(), spec.z1()));
+        result.add("to", intArray(spec.x2(), spec.y2(), spec.z2()));
+        result.addProperty("clampedY", spec.clampedY());
         result.addProperty("scanned", scanned);
         result.addProperty("matched", matched);
         result.addProperty("returned", returnedCount);
         result.addProperty("truncated", matched > returnedCount);
-        result.addProperty("includeData", spec.includeData);
+        result.addProperty("includeData", spec.includeData());
         result.addProperty("dataIncluded", beDataIncluded);
         result.addProperty("dataTruncated", beDataSkipped);
-        result.addProperty("compact", spec.compact);
+        result.addProperty("compact", spec.compact());
 
         JsonArray blockArray = new JsonArray();
         blocks.forEach(blockArray::add);
@@ -312,7 +302,7 @@ public final class WorldQueryService {
             return byCount != 0 ? byCount : a.getKey().compareTo(b.getKey());
         });
         JsonArray countArray = new JsonArray();
-        if (spec.summary) {
+        if (spec.summary()) {
             for (int i = 0; i < Math.min(MAX_SUMMARY, summary.size()); i++) {
                 Map.Entry<String, Integer> entry = summary.get(i);
                 JsonObject item = new JsonObject();
@@ -348,26 +338,26 @@ public final class WorldQueryService {
     }
 
     private JsonObject queryEntities(Level level, QueryContext context, String source) {
-        QuerySpec spec = context.spec;
+        QueryRequests.QuerySpec spec = context.spec;
         Set<Long> loadedChunks = new LinkedHashSet<>();
         Set<Long> unloadedChunks = new LinkedHashSet<>();
-        for (int cx = spec.x1 >> 4; cx <= spec.x2 >> 4; cx++) {
-            for (int cz = spec.z1 >> 4; cz <= spec.z2 >> 4; cz++) {
+        for (int cx = spec.x1() >> 4; cx <= spec.x2() >> 4; cx++) {
+            for (int cz = spec.z1() >> 4; cz <= spec.z2() >> 4; cz++) {
                 if (level.getChunkSource().getChunkNow(cx, cz) == null) {
-                    unloadedChunks.add(chunkKey(cx, cz));
+                    unloadedChunks.add(Format.chunkKey(cx, cz));
                 } else {
-                    loadedChunks.add(chunkKey(cx, cz));
+                    loadedChunks.add(Format.chunkKey(cx, cz));
                 }
             }
         }
 
         AABB area = new AABB(
-                spec.x1, spec.y1, spec.z1,
-                spec.x2 + 1.0, spec.y2 + 1.0, spec.z2 + 1.0);
+                spec.x1(), spec.y1(), spec.z1(),
+                spec.x2() + 1.0, spec.y2() + 1.0, spec.z2() + 1.0);
         List<Entity> matched = new ArrayList<>();
         for (Entity entity : level.getEntities(EntityTypeTest.forClass(Entity.class), area, Entity::isAlive)) {
             String typeId = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
-            if (spec.entityType == null || spec.entityType.equals(typeId)) {
+            if (spec.entityType() == null || spec.entityType().equals(typeId)) {
                 matched.add(entity);
             }
         }
@@ -377,7 +367,7 @@ public final class WorldQueryService {
                 .thenComparingDouble(Entity::getX)
                 .thenComparingDouble(Entity::getZ));
 
-        int returned = Math.min(matched.size(), spec.limit);
+        int returned = Math.min(matched.size(), spec.limit());
         JsonArray entities = new JsonArray();
         Map<String, Integer> counts = new HashMap<>();
         for (int i = 0; i < matched.size(); i++) {
@@ -390,12 +380,12 @@ public final class WorldQueryService {
             JsonObject hit = new JsonObject();
             hit.addProperty("type", typeId);
             hit.addProperty("uuid", entity.getUUID().toString());
-            hit.addProperty("x", round(entity.getX()));
-            hit.addProperty("y", round(entity.getY()));
-            hit.addProperty("z", round(entity.getZ()));
-            hit.addProperty("yaw", round(entity.getYRot()));
-            hit.addProperty("pitch", round(entity.getXRot()));
-            if (spec.includeNbt) {
+            hit.addProperty("x", Format.round(entity.getX(), 3));
+            hit.addProperty("y", Format.round(entity.getY(), 3));
+            hit.addProperty("z", Format.round(entity.getZ(), 3));
+            hit.addProperty("yaw", Format.round(entity.getYRot(), 3));
+            hit.addProperty("pitch", Format.round(entity.getXRot(), 3));
+            if (spec.includeNbt()) {
                 try {
                     TagValueOutput output = TagValueOutput.createWithContext(
                             ProblemReporter.DISCARDING,
@@ -415,18 +405,18 @@ public final class WorldQueryService {
 
         JsonObject result = baseResult(level, context.meta(), source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "entities");
-        result.add("from", intArray(spec.x1, spec.y1, spec.z1));
-        result.add("to", intArray(spec.x2, spec.y2, spec.z2));
-        result.addProperty("clampedY", spec.clampedY);
-        result.addProperty("limit", spec.limit);
+        result.add("from", intArray(spec.x1(), spec.y1(), spec.z1()));
+        result.add("to", intArray(spec.x2(), spec.y2(), spec.z2()));
+        result.addProperty("clampedY", spec.clampedY());
+        result.addProperty("limit", spec.limit());
         result.addProperty("matched", matched.size());
         result.addProperty("returned", returned);
         result.addProperty("truncated", matched.size() > returned);
-        result.addProperty("includeNbt", spec.includeNbt);
-        if (spec.entityType == null) {
+        result.addProperty("includeNbt", spec.includeNbt());
+        if (spec.entityType() == null) {
             result.add("entityType", JsonNull.INSTANCE);
         } else {
-            result.addProperty("entityType", spec.entityType);
+            result.addProperty("entityType", spec.entityType());
         }
         result.add("entities", entities);
         List<Map.Entry<String, Integer>> summary = new ArrayList<>(counts.entrySet());
@@ -450,36 +440,32 @@ public final class WorldQueryService {
         return result;
     }
 
-    private static double round(double value) {
-        return Math.round(value * 1000.0) / 1000.0;
-    }
-
     private JsonObject queryHeightmap(Level level, QueryContext context, String source) {
-        QuerySpec spec = context.spec;
-        int width = spec.x2 - spec.x1 + 1;
-        int depth = spec.z2 - spec.z1 + 1;
+        QueryRequests.QuerySpec spec = context.spec;
+        int width = spec.x2() - spec.x1() + 1;
+        int depth = spec.z2() - spec.z1() + 1;
         JsonArray ys = new JsonArray();
-        JsonArray topBlocks = spec.includeTopBlock ? new JsonArray() : null;
+        JsonArray topBlocks = spec.includeTopBlock() ? new JsonArray() : null;
         Set<Long> loadedChunks = new LinkedHashSet<>();
         Set<Long> unloadedChunks = new LinkedHashSet<>();
         Integer minTop = null;
         Integer maxTop = null;
 
-        for (int z = spec.z1; z <= spec.z2; z++) {
-            for (int x = spec.x1; x <= spec.x2; x++) {
+        for (int z = spec.z1(); z <= spec.z2(); z++) {
+            for (int x = spec.x1(); x <= spec.x2(); x++) {
                 int cx = x >> 4;
                 int cz = z >> 4;
                 LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
                 if (chunk == null) {
-                    unloadedChunks.add(chunkKey(cx, cz));
+                    unloadedChunks.add(Format.chunkKey(cx, cz));
                     ys.add(JsonNull.INSTANCE);
                     if (topBlocks != null) {
                         topBlocks.add(JsonNull.INSTANCE);
                     }
                     continue;
                 }
-                loadedChunks.add(chunkKey(cx, cz));
-                int firstAirY = level.getHeight(spec.heightmap, x, z);
+                loadedChunks.add(Format.chunkKey(cx, cz));
+                int firstAirY = level.getHeight(spec.heightmap(), x, z);
                 int topY = Math.max(level.getMinY(), firstAirY - 1);
                 ys.add(topY);
                 minTop = minTop == null ? topY : Math.min(minTop, topY);
@@ -492,9 +478,9 @@ public final class WorldQueryService {
 
         JsonObject result = baseResult(level, context.meta(), source, loadedChunks.size(), unloadedChunks);
         result.addProperty("kind", "heightmap");
-        result.addProperty("heightmap", spec.heightmap.getSerializedName());
-        result.add("from", intArray(spec.x1, spec.z1));
-        result.add("to", intArray(spec.x2, spec.z2));
+        result.addProperty("heightmap", spec.heightmap().getSerializedName());
+        result.add("from", intArray(spec.x1(), spec.z1()));
+        result.add("to", intArray(spec.x2(), spec.z2()));
         result.addProperty("width", width);
         result.addProperty("depth", depth);
         if (minTop == null) {
@@ -614,20 +600,6 @@ public final class WorldQueryService {
         return parts.isEmpty() ? null : String.join(" ", parts);
     }
 
-    private static void validateChunkSpan(int x1, int x2, int z1, int z2) {
-        long spanX = ((long) (x2 >> 4)) - (x1 >> 4) + 1;
-        long spanZ = ((long) (z2 >> 4)) - (z1 >> 4) + 1;
-        if (spanX > MAX_CHUNK_SPAN || spanZ > MAX_CHUNK_SPAN) {
-            throw new QueryException("span_too_large",
-                    "query spans " + spanX + "x" + spanZ + " chunks; an axis may span at most "
-                            + MAX_CHUNK_SPAN + " chunks (narrow the region or split the query)");
-        }
-    }
-
-    private static long chunkKey(int cx, int cz) {
-        return ((long) cx << 32) | (cz & 0xFFFFFFFFL);
-    }
-
     private static JsonArray intArray(int... values) {
         JsonArray array = new JsonArray();
         for (int value : values) {
@@ -656,7 +628,7 @@ public final class WorldQueryService {
 
     private static boolean matches(
             BlockState state,
-            List<BlockMatcher> filters,
+            List<QueryRequests.BlockMatcher> filters,
             Map<BlockState, Boolean> cache) {
         if (filters.isEmpty()) {
             return true;
@@ -666,7 +638,7 @@ public final class WorldQueryService {
             return cached;
         }
         boolean result = false;
-        for (BlockMatcher filter : filters) {
+        for (QueryRequests.BlockMatcher filter : filters) {
             if (filter.matches(state)) {
                 result = true;
                 break;
@@ -674,310 +646,6 @@ public final class WorldQueryService {
         }
         cache.put(state, result);
         return result;
-    }
-
-    @SuppressWarnings({"rawtypes", "unchecked"})
-    private static String propertyValue(BlockState state, String name) {
-        for (var property : state.getProperties()) {
-            if (property.getName().equals(name)) {
-                Comparable value = state.getValue((Property) property);
-                return ((Property) property).getName(value);
-            }
-        }
-        return null;
-    }
-
-    private static TerrainSampler.Request parseTerrainRequest(JsonObject message) {
-        int[] from = readInts(message, "from", 2);
-        int[] to = readInts(message, "to", 2);
-        validateXZ(from[0]);
-        validateXZ(from[1]);
-        validateXZ(to[0]);
-        validateXZ(to[1]);
-        int x1 = Math.min(from[0], to[0]);
-        int x2 = Math.max(from[0], to[0]);
-        int z1 = Math.min(from[1], to[1]);
-        int z2 = Math.max(from[1], to[1]);
-        long area = (long) (x2 - x1 + 1) * (z2 - z1 + 1);
-        if (area > TerrainSampler.MAX_AREA) {
-            throw new QueryException("area_too_large",
-                    "terrain area is " + area + " columns; maximum is " + TerrainSampler.MAX_AREA);
-        }
-        int maxSamples = message.has("maxSamples")
-                ? Math.clamp(message.get("maxSamples").getAsInt(), 64, TerrainSampler.MAX_SAMPLES)
-                : TerrainSampler.DEFAULT_SAMPLES;
-        int step = message.has("step")
-                ? Math.clamp(message.get("step").getAsInt(), 1, TerrainSampler.MAX_STEP)
-                : 0;
-        boolean includeBiome = !message.has("includeBiome") || message.get("includeBiome").getAsBoolean();
-        int maxScanDepth = message.has("maxScanDepth")
-                ? Math.clamp(message.get("maxScanDepth").getAsInt(), 16, 256)
-                : TerrainSampler.DEFAULT_SCAN_DEPTH;
-        TerrainSampler.Request request = new TerrainSampler.Request(
-                x1, z1, x2, z2, step, maxSamples, includeBiome, maxScanDepth);
-        try {
-            TerrainSampler.plan(request);
-        } catch (IllegalArgumentException e) {
-            throw new QueryException("too_many_samples", e.getMessage());
-        }
-        return request;
-    }
-
-    private static QuerySpec parseSpec(JsonObject message, String kind, Level level) {
-        if ("heightmap".equals(kind)) {
-            int[] from = readInts(message, "from", 2);
-            int[] to = readInts(message, "to", 2);
-            validateXZ(from[0]);
-            validateXZ(to[0]);
-            validateXZ(from[1]);
-            validateXZ(to[1]);
-            int x1 = Math.min(from[0], to[0]);
-            int x2 = Math.max(from[0], to[0]);
-            int z1 = Math.min(from[1], to[1]);
-            int z2 = Math.max(from[1], to[1]);
-            long columns = (long) (x2 - x1 + 1) * (z2 - z1 + 1);
-            if (columns > MAX_HEIGHTMAP_COLUMNS) {
-                throw new QueryException("area_too_large",
-                        "heightmap area is " + columns + " columns; maximum is " + MAX_HEIGHTMAP_COLUMNS);
-            }
-            Heightmap.Types type = parseHeightmap(message);
-            boolean includeTopBlock = !message.has("includeTopBlock") || message.get("includeTopBlock").getAsBoolean();
-            return new QuerySpec(
-                    kind, x1, level.getMinY(), z1, x2, level.getMaxY(), z2, false,
-                    List.of(), true, 0, false, type, includeTopBlock, false, null, false, false);
-        }
-
-        if ("entities".equals(kind)) {
-            int[] from = readInts(message, "from", 3);
-            int[] to = readInts(message, "to", 3);
-            validateXZ(from[0]);
-            validateXZ(from[2]);
-            validateXZ(to[0]);
-            validateXZ(to[2]);
-            int x1 = Math.min(from[0], to[0]);
-            int x2 = Math.max(from[0], to[0]);
-            int z1 = Math.min(from[2], to[2]);
-            int z2 = Math.max(from[2], to[2]);
-            int minY = level.getMinY();
-            int maxY = level.getMaxY();
-            int rawY1 = Math.min(from[1], to[1]);
-            int rawY2 = Math.max(from[1], to[1]);
-            if (rawY2 < minY || rawY1 > maxY) {
-                throw new QueryException("outside_height",
-                        "Y range " + rawY1 + ".." + rawY2 + " does not intersect world height " + minY + ".." + maxY);
-            }
-            int y1 = Math.max(rawY1, minY);
-            int y2 = Math.min(rawY2, maxY);
-            boolean clampedY = y1 != rawY1 || y2 != rawY2;
-            long volume = (long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1);
-            if (volume > MAX_VOLUME) {
-                throw new QueryException("volume_too_large",
-                        "entity query volume is " + volume + " blocks; maximum is " + MAX_VOLUME);
-            }
-            validateChunkSpan(x1, x2, z1, z2);
-            int limit = DEFAULT_ENTITY_LIMIT;
-            if (message.has("limit")) {
-                limit = Math.clamp(message.get("limit").getAsInt(), 1, MAX_ENTITY_RETURNED);
-            }
-            String entityType = null;
-            if (message.has("entityType") && !message.get("entityType").isJsonNull()) {
-                entityType = message.get("entityType").getAsString().trim().toLowerCase(Locale.ROOT);
-                if (entityType.isEmpty()) {
-                    entityType = null;
-                } else if (entityType.indexOf(':') < 0) {
-                    entityType = "minecraft:" + entityType;
-                }
-            }
-            boolean includeNbt = message.has("includeNbt") && message.get("includeNbt").getAsBoolean();
-            return new QuerySpec(
-                    kind, x1, y1, z1, x2, y2, z2, clampedY,
-                    List.of(), true, limit, false,
-                    Heightmap.Types.WORLD_SURFACE, false, false, entityType, includeNbt, false);
-        }
-
-        int[] from = readInts(message, "from", 3);
-        int[] to = readInts(message, "to", 3);
-        validateXZ(from[0]);
-        validateXZ(from[2]);
-        validateXZ(to[0]);
-        validateXZ(to[2]);
-        int x1 = Math.min(from[0], to[0]);
-        int x2 = Math.max(from[0], to[0]);
-        int z1 = Math.min(from[2], to[2]);
-        int z2 = Math.max(from[2], to[2]);
-        int rawY1 = Math.min(from[1], to[1]);
-        int rawY2 = Math.max(from[1], to[1]);
-        int minY = level.getMinY();
-        int maxY = level.getMaxY();
-        if (rawY2 < minY || rawY1 > maxY) {
-            throw new QueryException("outside_height",
-                    "Y range " + rawY1 + ".." + rawY2 + " does not intersect world height " + minY + ".." + maxY);
-        }
-        int y1 = Math.max(rawY1, minY);
-        int y2 = Math.min(rawY2, maxY);
-        boolean clampedY = y1 != rawY1 || y2 != rawY2;
-
-        long volume = (long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1);
-        if (volume > MAX_VOLUME) {
-            throw new QueryException("volume_too_large",
-                    "query volume is " + volume + " blocks; maximum is " + MAX_VOLUME);
-        }
-        validateChunkSpan(x1, x2, z1, z2);
-
-        int limit = DEFAULT_LIMIT;
-        boolean skipAir = !message.has("skipAir") || message.get("skipAir").getAsBoolean();
-        boolean summary = message.has("summary") && message.get("summary").getAsBoolean();
-        boolean compact = message.has("compact") && message.get("compact").getAsBoolean();
-        boolean includeData = !compact && message.has("includeData") && message.get("includeData").getAsBoolean();
-        if (message.has("limit")) {
-            int max = compact ? MAX_COMPACT_RETURNED : MAX_RETURNED;
-            limit = Math.clamp(message.get("limit").getAsInt(), 1, max);
-        } else if (compact) {
-            limit = DEFAULT_COMPACT_LIMIT;
-        }
-        List<BlockMatcher> filters = parseFilters(message);
-        return new QuerySpec(
-                kind, x1, y1, z1, x2, y2, z2, clampedY,
-                filters, skipAir, limit, summary, Heightmap.Types.WORLD_SURFACE, false,
-                includeData, null, false, compact);
-    }
-
-    private static List<BlockMatcher> parseFilters(JsonObject message) {
-        List<BlockMatcher> filters = new ArrayList<>();
-        if (!message.has("filter") || message.get("filter").isJsonNull()) {
-            return filters;
-        }
-        JsonArray values;
-        if (message.get("filter").isJsonArray()) {
-            values = message.getAsJsonArray("filter");
-        } else {
-            values = new JsonArray();
-            values.add(message.get("filter").getAsString());
-        }
-        for (int i = 0; i < values.size(); i++) {
-            String raw = values.get(i).getAsString().trim();
-            if (raw.isEmpty()) {
-                continue;
-            }
-            Map<String, String> props = new HashMap<>();
-            int bracket = raw.indexOf('[');
-            if (bracket >= 0) {
-                if (!raw.endsWith("]")) {
-                    throw new QueryException("invalid_filter", "invalid state filter: " + raw);
-                }
-                String body = raw.substring(bracket + 1, raw.length() - 1);
-                raw = raw.substring(0, bracket);
-                if (!body.isBlank()) {
-                    for (String pair : body.split(",")) {
-                        int eq = pair.indexOf('=');
-                        if (eq <= 0) {
-                            throw new QueryException("invalid_filter", "invalid state filter property: " + pair);
-                        }
-                        String key = pair.substring(0, eq).trim();
-                        String value = pair.substring(eq + 1).trim();
-                        if (key.isEmpty() || value.isEmpty()) {
-                            throw new QueryException("invalid_filter", "invalid state filter property: " + pair);
-                        }
-                        props.put(key, value);
-                    }
-                }
-            }
-            if (raw.indexOf(':') < 0) {
-                raw = "minecraft:" + raw;
-            }
-            boolean wildcard = raw.endsWith("*");
-            if (wildcard) {
-                raw = raw.substring(0, raw.length() - 1);
-            }
-            filters.add(new BlockMatcher(raw, wildcard, Map.copyOf(props)));
-        }
-        return filters;
-    }
-
-    private static Heightmap.Types parseHeightmap(JsonObject message) {
-        String raw = message.has("heightmap")
-                ? message.get("heightmap").getAsString().trim().toUpperCase(Locale.ROOT)
-                : "WORLD_SURFACE";
-        return switch (raw) {
-            case "WORLD_SURFACE" -> Heightmap.Types.WORLD_SURFACE;
-            case "OCEAN_FLOOR" -> Heightmap.Types.OCEAN_FLOOR;
-            case "MOTION_BLOCKING" -> Heightmap.Types.MOTION_BLOCKING;
-            case "MOTION_BLOCKING_NO_LEAVES" -> Heightmap.Types.MOTION_BLOCKING_NO_LEAVES;
-            default -> throw new QueryException("invalid_heightmap", "heightmap must be one of: " + HEIGHTMAP_CHOICES);
-        };
-    }
-
-    private static int[] readInts(JsonObject message, String key, int expected) {
-        if (!message.has(key) || !message.get(key).isJsonArray()) {
-            throw new QueryException("invalid_region", "'" + key + "' must be an array of " + expected + " integers");
-        }
-        JsonArray array = message.getAsJsonArray(key);
-        if (array.size() != expected) {
-            throw new QueryException("invalid_region", "'" + key + "' must contain exactly " + expected + " integers");
-        }
-        int[] values = new int[expected];
-        for (int i = 0; i < expected; i++) {
-            values[i] = array.get(i).getAsInt();
-        }
-        return values;
-    }
-
-    private static void validateXZ(int value) {
-        if (Math.abs(value) > COORD_LIMIT) {
-            throw new QueryException("invalid_region", "X/Z coordinates must be within ±" + COORD_LIMIT);
-        }
-    }
-
-    private boolean isServerPaused() {
-        return mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
-    }
-
-    private record BlockMatcher(String prefix, boolean wildcard, Map<String, String> props) {
-        boolean matches(BlockState state) {
-            String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-            if (wildcard ? !id.startsWith(prefix) : !id.equals(prefix)) {
-                return false;
-            }
-            if (props.isEmpty()) {
-                return true;
-            }
-            for (Map.Entry<String, String> entry : props.entrySet()) {
-                String actual = propertyValue(state, entry.getKey());
-                if (actual == null) {
-                    return false;
-                }
-                String expected = entry.getValue();
-                if (expected.endsWith("*")) {
-                    if (!actual.startsWith(expected.substring(0, expected.length() - 1))) {
-                        return false;
-                    }
-                } else if (!actual.equals(expected)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-    }
-
-    private record QuerySpec(
-            String kind,
-            int x1,
-            int y1,
-            int z1,
-            int x2,
-            int y2,
-            int z2,
-            boolean clampedY,
-            List<BlockMatcher> filters,
-            boolean skipAir,
-            int limit,
-            boolean summary,
-            Heightmap.Types heightmap,
-            boolean includeTopBlock,
-            boolean includeData,
-            String entityType,
-            boolean includeNbt,
-            boolean compact) {
     }
 
     private record RequestMeta(
@@ -992,7 +660,7 @@ public final class WorldQueryService {
     }
 
     private record QueryContext(
-            QuerySpec spec,
+            QueryRequests.QuerySpec spec,
             String requestId,
             boolean paused,
             boolean windowActive,
@@ -1007,12 +675,4 @@ public final class WorldQueryService {
         }
     }
 
-    private static final class QueryException extends RuntimeException {
-        final String code;
-
-        QueryException(String code, String message) {
-            super(message);
-            this.code = code;
-        }
-    }
 }

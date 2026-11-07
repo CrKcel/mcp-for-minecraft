@@ -7,6 +7,7 @@ import com.mojang.brigadier.ParseResults;
 import com.mojang.brigadier.context.ContextChain;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
+import crkcel.mcpForMinecraft.client.net.Responses;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.ChatFormatting;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import crkcel.mcpForMinecraft.client.util.Format;
 
 /**
  * Executes commands for the MCP tools. Singleplayer commands run on the integrated server as the
@@ -55,34 +57,41 @@ public final class CommandService {
         this.mc = mc;
         this.ws = ws;
         this.pauseGuard = pauseGuard;
+    }
+
+    /**
+     * Registers the global Fabric chat listeners. Kept out of the constructor so
+     * service wiring stays side-effect free; called once from the client init.
+     */
+    public void init() {
         ClientReceiveMessageEvents.GAME.register((message, _) -> onGameMessage(message));
         ClientReceiveMessageEvents.ALLOW_GAME.register(this::allowGameMessage);
     }
 
     public void handle(WebSocket connection, JsonObject message) {
-        String requestId = requestId(message);
+        String requestId = Responses.requestId(message);
         String command;
         try {
             command = message.has("command") && !message.get("command").isJsonNull()
                     ? message.get("command").getAsString().trim()
                     : "";
         } catch (RuntimeException e) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "invalid_command", "'command' must be a string"));
+            ws.send(connection, Responses.error(requestId, "invalid_command", "'command' must be a string"));
             return;
         }
         if (command.startsWith("/")) {
             command = command.substring(1).trim();
         }
         if (command.isEmpty()) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "invalid_command", "command is empty"));
+            ws.send(connection, Responses.error(requestId, "invalid_command", "command is empty"));
             return;
         }
         if (command.indexOf('\n') >= 0 || command.indexOf('\r') >= 0) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "invalid_command", "command must be a single line"));
+            ws.send(connection, Responses.error(requestId, "invalid_command", "command must be a single line"));
             return;
         }
         if (command.length() > MAX_COMMAND_LENGTH) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "invalid_command",
+            ws.send(connection, Responses.error(requestId, "invalid_command",
                     "command is longer than " + MAX_COMMAND_LENGTH + " characters"));
             return;
         }
@@ -101,7 +110,7 @@ public final class CommandService {
 
     private void start(WebSocket connection, String requestId, String command, int waitTicks) {
         if (mc.player == null || mc.level == null) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "no_world", "no world is loaded"));
+            ws.send(connection, Responses.error(requestId, "no_world", "no world is loaded"));
             return;
         }
         IntegratedServer integrated = mc.getSingleplayerServer();
@@ -133,8 +142,8 @@ public final class CommandService {
         try {
             integrated.execute(() -> runServerCommand(call, integrated, player));
         } catch (RuntimeException e) {
-            finishServerCall(call, McpWebSocketServer.error(
-                    requestId, "command_failed", "could not schedule the command: " + describe(e)));
+            finishServerCall(call, Responses.error(
+                    requestId, "command_failed", "could not schedule the command: " + Format.describe(e)));
         }
     }
 
@@ -143,7 +152,7 @@ public final class CommandService {
         try {
             result = executeAsPlayer(call, server, player);
         } catch (RuntimeException e) {
-            result = McpWebSocketServer.error(call.requestId, "command_failed", describe(e));
+            result = Responses.error(call.requestId, "command_failed", Format.describe(e));
         }
         finishServerCall(call, result);
     }
@@ -253,7 +262,7 @@ public final class CommandService {
     private void startClientCommand(WebSocket connection, String requestId, String command, int waitTicks) {
         ClientPacketListener listener = mc.getConnection();
         if (listener == null) {
-            ws.send(connection, McpWebSocketServer.error(requestId, "not_connected", "not connected to a server"));
+            ws.send(connection, Responses.error(requestId, "not_connected", "not connected to a server"));
             return;
         }
         ClientCapture capture = new ClientCapture(connection, requestId, command, ticks + waitTicks, waitTicks);
@@ -262,8 +271,8 @@ public final class CommandService {
             listener.sendCommand(command);
         } catch (RuntimeException e) {
             captures.remove(capture);
-            ws.send(connection, McpWebSocketServer.error(
-                    requestId, "command_failed", "could not send the command: " + describe(e)));
+            ws.send(connection, Responses.error(
+                    requestId, "command_failed", "could not send the command: " + Format.describe(e)));
         }
     }
 
@@ -304,7 +313,7 @@ public final class CommandService {
         }
         for (ServerCall call : serverCalls) {
             if (ticks >= call.deadlineTick) {
-                finishServerCall(call, McpWebSocketServer.error(call.requestId, "command_timeout",
+                finishServerCall(call, Responses.error(call.requestId, "command_timeout",
                         "the integrated server did not run the command in time; unpause or focus the game and retry"));
             }
         }
@@ -359,14 +368,14 @@ public final class CommandService {
     public void onGameDisconnect() {
         for (ClientCapture capture : captures) {
             if (capture.done.compareAndSet(false, true)) {
-                ws.send(capture.connection, McpWebSocketServer.error(
+                ws.send(capture.connection, Responses.error(
                         capture.requestId, "left_world", "left the world before command feedback arrived"));
             }
         }
         captures.clear();
         for (ServerCall call : serverCalls) {
             if (call.done.compareAndSet(false, true)) {
-                ws.send(call.connection, McpWebSocketServer.error(
+                ws.send(call.connection, Responses.error(
                         call.requestId, "left_world", "left the world before the command finished"));
                 if (call.pauseHeld) {
                     pauseGuard.release();
@@ -376,18 +385,10 @@ public final class CommandService {
         serverCalls.clear();
     }
 
-    private static String requestId(JsonObject message) {
-        return message.has("requestId") ? message.get("requestId").getAsString() : null;
-    }
-
     private static JsonArray toJson(List<String> messages) {
         JsonArray array = new JsonArray();
         messages.forEach(array::add);
         return array;
-    }
-
-    private static String describe(Throwable error) {
-        return error.getMessage() == null ? error.getClass().getName() : error.getMessage();
     }
 
     private static final class ResultCapture implements CommandResultCallback {

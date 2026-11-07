@@ -2,6 +2,7 @@ package crkcel.mcpForMinecraft.client.jobs;
 
 import crkcel.mcpForMinecraft.client.jobs.placement.PlacementStrategy;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
+import crkcel.mcpForMinecraft.client.util.ClientState;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -19,7 +20,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /** Drives one build job at a time from the client tick loop. */
-public final class JobExecutor {
+public final class JobExecutor implements JobStatus {
     public record JobAccepted(
             String jobId, String strategy, int total, int dataTotal, int entityTotal, boolean undo,
             BlockPos origin, JobBounds bounds, JobSafety safety, List<String> warnings) {
@@ -84,11 +85,11 @@ public final class JobExecutor {
     private final Set<Long> jobBlockPositions = new HashSet<>();
     private UndoRecord undoTarget;
     private String activeUndoRequestId;
-    private int index;
-    private int dataIndex;
-    private int entityIndex;
-    private int removeIndex;
-    private int beIndex;
+    private final Cursor index = new Cursor();
+    private final Cursor dataIndex = new Cursor();
+    private final Cursor entityIndex = new Cursor();
+    private final Cursor removeIndex = new Cursor();
+    private final Cursor beIndex = new Cursor();
     private int blockSkipped;
     private int dataApplied;
     private int entitiesApplied;
@@ -187,40 +188,7 @@ public final class JobExecutor {
     }
 
     private List<ResolvedOp> resolveUndoOps(UndoRecord record) {
-        List<UndoJournal.Entry> ordered = new ArrayList<>(record.entries());
-        ordered.sort((a, b) -> {
-            boolean aRemove = a.state().isAir();
-            boolean bRemove = b.state().isAir();
-            // Remove newly placed blocks top-down (block entities first) so
-            // signs/banners do not pop when their support disappears; restore
-            // old blocks bottom-up.
-            if (aRemove != bRemove) {
-                return aRemove ? -1 : 1;
-            }
-            if (aRemove) {
-                int byY = Integer.compare(b.pos().getY(), a.pos().getY());
-                if (byY != 0) {
-                    return byY;
-                }
-                boolean aEntityBlock = isEntityBlockNow(a.pos());
-                boolean bEntityBlock = isEntityBlockNow(b.pos());
-                if (aEntityBlock != bEntityBlock) {
-                    return aEntityBlock ? -1 : 1;
-                }
-            } else {
-                int byY = Integer.compare(a.pos().getY(), b.pos().getY());
-                if (byY != 0) {
-                    return byY;
-                }
-            }
-            int byX = Integer.compare(a.pos().getX(), b.pos().getX());
-            return byX != 0 ? byX : Integer.compare(a.pos().getZ(), b.pos().getZ());
-        });
-        List<ResolvedOp> ops = new ArrayList<>(ordered.size());
-        for (UndoJournal.Entry entry : ordered) {
-            ops.add(new ResolvedOp(entry.pos(), entry.state()));
-        }
-        return ops;
+        return UndoPlanner.plan(record.entries(), this::isEntityBlockNow);
     }
 
     public boolean hasUndo() {
@@ -244,7 +212,7 @@ public final class JobExecutor {
     }
 
     public int currentDone() {
-        return index + dataIndex + entityIndex + removeIndex + beIndex;
+        return index.value + dataIndex.value + entityIndex.value + removeIndex.value + beIndex.value;
     }
 
     public int currentTotal() {
@@ -329,14 +297,14 @@ public final class JobExecutor {
             return true;
         }
         if (job.undo()) {
-            return removeIndex >= job.removeEntities().size()
-                    && index >= job.ops().size()
-                    && beIndex >= job.beRestores().size();
+            return removeIndex.value >= job.removeEntities().size()
+                    && index.value >= job.ops().size()
+                    && beIndex.value >= job.beRestores().size();
         }
-        return index >= job.ops().size()
+        return index.value >= job.ops().size()
                 && settleTicks <= 0
-                && dataIndex >= job.dataOps().size()
-                && entityIndex >= job.entityOps().size();
+                && dataIndex.value >= job.dataOps().size()
+                && entityIndex.value >= job.entityOps().size();
     }
 
     private void start() {
@@ -369,11 +337,11 @@ public final class JobExecutor {
         skipStats.clear();
         runtimeWarnings.clear();
         journalIncomplete = false;
-        index = 0;
-        dataIndex = 0;
-        entityIndex = 0;
-        removeIndex = 0;
-        beIndex = 0;
+        index.value = 0;
+        dataIndex.value = 0;
+        entityIndex.value = 0;
+        removeIndex.value = 0;
+        beIndex.value = 0;
         blockSkipped = 0;
         dataApplied = 0;
         entitiesApplied = 0;
@@ -406,293 +374,254 @@ public final class JobExecutor {
             return;
         }
         if (job.undo()) {
-            if (removeIndex < job.removeEntities().size()) {
+            if (removeIndex.value < job.removeEntities().size()) {
                 stepRemoveEntities();
-            } else if (index < job.ops().size()) {
+            } else if (index.value < job.ops().size()) {
                 stepBlocks();
-            } else if (beIndex < job.beRestores().size()) {
+            } else if (beIndex.value < job.beRestores().size()) {
                 stepRestoreData();
             }
             return;
         }
-        if (index < job.ops().size()) {
+        if (index.value < job.ops().size()) {
             stepBlocks();
         } else if (settleTicks > 0) {
             settleTicks--;
-        } else if (dataIndex < job.dataOps().size()) {
+        } else if (dataIndex.value < job.dataOps().size()) {
             stepData();
-        } else if (entityIndex < job.entityOps().size()) {
+        } else if (entityIndex.value < job.entityOps().size()) {
             stepEntities();
         }
     }
 
     private void stepBlocks() {
-        int budget = Math.max(1, strategy.opsPerTick());
-        int end = Math.min(index + budget, current.ops().size());
-        List<ResolvedOp> batch = current.ops().subList(index, end);
-        boolean direct = strategy != null && "direct".equals(strategy.id());
-        if (!current.undo() && activeJournal != null && mc.level != null && !direct) {
-            for (ResolvedOp op : batch) {
-                if (isChunkUnloaded(op.pos())) {
-                    // The client sees void air in unloaded chunks; journaling that
-                    // would turn a later undo into "restore air" and destroy the
-                    // real blocks on a multiplayer server.
-                    journalIncomplete = true;
-                    continue;
+        runBatch(index, current.ops(), strategy.opsPerTick(), "placement error: ", true, batch -> {
+            boolean direct = strategy != null && "direct".equals(strategy.id());
+            if (!current.undo() && activeJournal != null && mc.level != null && !direct) {
+                for (ResolvedOp op : batch) {
+                    if (isChunkUnloaded(op.pos())) {
+                        // The client sees void air in unloaded chunks; journaling that
+                        // would turn a later undo into "restore air" and destroy the
+                        // real blocks on a multiplayer server.
+                        journalIncomplete = true;
+                        continue;
+                    }
+                    try {
+                        var previous = mc.level.getBlockState(op.pos());
+                        activeJournal.record(op.pos(), previous);
+                        if (previous.getBlock() instanceof EntityBlock) {
+                            BlockEntity blockEntity = mc.level.getBlockEntity(op.pos());
+                            if (blockEntity != null) {
+                                activeJournal.recordBe(
+                                        op.pos(),
+                                        blockEntity.saveWithFullMetadata(mc.level.registryAccess()));
+                            }
+                        }
+                    } catch (RuntimeException ignored) {
+                        // command mode has no server-side API; undo stays best-effort on the client
+                    }
                 }
-                try {
-                    var previous = mc.level.getBlockState(op.pos());
-                    activeJournal.record(op.pos(), previous);
-                    if (previous.getBlock() instanceof EntityBlock) {
+            }
+            if (journalIncomplete) {
+                addRuntimeNote("Some undo snapshots were skipped because chunks were not loaded on the client; "
+                        + "this job's undo may be incomplete.");
+            }
+        }, (job, batch, size) -> strategy.execute(batch, result -> {
+            int skippedNow = beginBatchResult(job, result);
+            if (skippedNow < 0) {
+                return;
+            }
+            blockSkipped += skippedNow;
+            if (result != null) {
+                unverified += Math.max(0, result.unverified());
+                skipStats.merge(result);
+                addRuntimeNote(result.note());
+                if (!current.undo() && activeJournal != null) {
+                    for (BlockSnapshot snapshot : result.previousBlocks()) {
+                        activeJournal.record(snapshot.pos(), snapshot.state());
+                    }
+                    for (BeSnapshot snapshot : result.previousBlockEntities()) {
+                        activeJournal.recordBe(snapshot.pos(), snapshot.nbt());
+                    }
+                }
+            }
+            afterBatchResult();
+        }));
+    }
+
+    private void stepData() {
+        runBatch(dataIndex, current.dataOps(), strategy.decorPerTick(), "decoration data error: ", true, batch -> {
+            if (!current.undo() && activeJournal != null && mc.level != null
+                    && (strategy == null || !"direct".equals(strategy.id()))) {
+                for (ResolvedDataOp op : batch) {
+                    if (jobBlockPositions.contains(op.pos().asLong())) {
+                        // The block itself is part of this job; its previous state is
+                        // already journaled and undo will restore air/that state.
+                        continue;
+                    }
+                    if (isChunkUnloaded(op.pos())) {
+                        journalIncomplete = true;
+                        continue;
+                    }
+                    try {
                         BlockEntity blockEntity = mc.level.getBlockEntity(op.pos());
                         if (blockEntity != null) {
                             activeJournal.recordBe(
                                     op.pos(),
                                     blockEntity.saveWithFullMetadata(mc.level.registryAccess()));
                         }
+                    } catch (RuntimeException ignored) {
+                        // command mode has no server-side API; best-effort on the client
                     }
-                } catch (RuntimeException ignored) {
-                    // command mode has no server-side API; undo stays best-effort on the client
                 }
             }
-        }
-        if (journalIncomplete) {
-            addRuntimeNote("Some undo snapshots were skipped because chunks were not loaded on the client; "
-                    + "this job's undo may be incomplete.");
-        }
-        pausedDuringJob |= pausedOrUnfocused();
-        int batchStart = index;
-        index = end;
-        inFlight = true;
-        BuildJob job = current;
-        try {
-            strategy.execute(batch, result -> {
-                if (current != job) {
-                    return;
-                }
-                inFlight = false;
-                int skippedNow = result == null ? 0 : Math.max(0, result.skipped());
-                skipped += skippedNow;
-                blockSkipped += skippedNow;
-                if (result != null) {
-                    unverified += Math.max(0, result.unverified());
-                    skipStats.merge(result);
-                    addRuntimeNote(result.note());
-                    if (!current.undo() && activeJournal != null) {
-                        for (BlockSnapshot snapshot : result.previousBlocks()) {
-                            activeJournal.record(snapshot.pos(), snapshot.state());
-                        }
-                        for (BeSnapshot snapshot : result.previousBlockEntities()) {
+        }, (job, batch, size) -> strategy.applyData(batch, result -> {
+            int skippedNow = beginBatchResult(job, result);
+            if (skippedNow < 0) {
+                return;
+            }
+            dataApplied += Math.max(0, size - skippedNow);
+            if (result != null) {
+                unverified += Math.max(0, result.unverified());
+                skipStats.merge(result);
+                addRuntimeNote(result.note());
+                if (!current.undo() && activeJournal != null) {
+                    for (BeSnapshot snapshot : result.previousBlockEntities()) {
+                        if (!jobBlockPositions.contains(snapshot.pos().asLong())) {
                             activeJournal.recordBe(snapshot.pos(), snapshot.nbt());
                         }
                     }
                 }
-                if (cancelled) {
-                    finish("cancelled");
-                } else {
-                    maybeProgress();
-                }
-            });
-        } catch (RuntimeException e) {
-            inFlight = false;
-            // The batch did not complete: rewind so `placed` does not count ops
-            // that were never applied.
-            index = batchStart;
-            if (current == job) {
-                failCurrent(job, "placement error: " + e.getMessage());
             }
-        }
-    }
-
-    private void stepData() {
-        int budget = Math.max(1, strategy.decorPerTick());
-        int end = Math.min(dataIndex + budget, current.dataOps().size());
-        List<ResolvedDataOp> batch = current.dataOps().subList(dataIndex, end);
-        int size = batch.size();
-        if (!current.undo() && activeJournal != null && mc.level != null
-                && (strategy == null || !"direct".equals(strategy.id()))) {
-            for (ResolvedDataOp op : batch) {
-                if (jobBlockPositions.contains(op.pos().asLong())) {
-                    // The block itself is part of this job; its previous state is
-                    // already journaled and undo will restore air/that state.
-                    continue;
-                }
-                if (isChunkUnloaded(op.pos())) {
-                    journalIncomplete = true;
-                    continue;
-                }
-                try {
-                    BlockEntity blockEntity = mc.level.getBlockEntity(op.pos());
-                    if (blockEntity != null) {
-                        activeJournal.recordBe(
-                                op.pos(),
-                                blockEntity.saveWithFullMetadata(mc.level.registryAccess()));
-                    }
-                } catch (RuntimeException ignored) {
-                    // command mode has no server-side API; best-effort on the client
-                }
-            }
-        }
-        pausedDuringJob |= pausedOrUnfocused();
-        int dataStart = dataIndex;
-        dataIndex = end;
-        inFlight = true;
-        BuildJob job = current;
-        try {
-            strategy.applyData(batch, result -> {
-                if (current != job) {
-                    return;
-                }
-                inFlight = false;
-                int skippedNow = result == null ? 0 : Math.max(0, result.skipped());
-                skipped += skippedNow;
-                dataApplied += Math.max(0, size - skippedNow);
-                if (result != null) {
-                    unverified += Math.max(0, result.unverified());
-                    skipStats.merge(result);
-                    addRuntimeNote(result.note());
-                    if (!current.undo() && activeJournal != null) {
-                        for (BeSnapshot snapshot : result.previousBlockEntities()) {
-                            if (!jobBlockPositions.contains(snapshot.pos().asLong())) {
-                                activeJournal.recordBe(snapshot.pos(), snapshot.nbt());
-                            }
-                        }
-                    }
-                }
-                if (cancelled) {
-                    finish("cancelled");
-                } else {
-                    maybeProgress();
-                }
-            });
-        } catch (RuntimeException e) {
-            inFlight = false;
-            dataIndex = dataStart;
-            if (current == job) {
-                failCurrent(job, "decoration data error: " + e.getMessage());
-            }
-        }
+            afterBatchResult();
+        }));
     }
 
     private void stepEntities() {
-        int budget = Math.max(1, strategy.decorPerTick());
-        int end = Math.min(entityIndex + budget, current.entityOps().size());
-        List<ResolvedEntityOp> batch = current.entityOps().subList(entityIndex, end);
-        int size = batch.size();
-        pausedDuringJob |= pausedOrUnfocused();
-        int entityStart = entityIndex;
-        entityIndex = end;
-        inFlight = true;
-        BuildJob job = current;
-        try {
-            strategy.applyEntities(batch, result -> {
-                if (current != job) {
-                    return;
-                }
-                inFlight = false;
-                int skippedNow = result == null ? 0 : Math.max(0, result.skipped());
-                skipped += skippedNow;
-                entitiesApplied += Math.max(0, size - skippedNow);
-                if (result != null) {
-                    unverified += Math.max(0, result.unverified());
-                    skipStats.merge(result);
-                    addRuntimeNote(result.note());
-                    if (!current.undo() && activeJournal != null) {
-                        for (UUID uuid : result.spawnedEntities()) {
-                            activeJournal.recordEntity(uuid);
+        runBatch(entityIndex, current.entityOps(), strategy.decorPerTick(), "decoration entity error: ", true, null,
+                (job, batch, size) -> strategy.applyEntities(batch, result -> {
+                    int skippedNow = beginBatchResult(job, result);
+                    if (skippedNow < 0) {
+                        return;
+                    }
+                    entitiesApplied += Math.max(0, size - skippedNow);
+                    if (result != null) {
+                        unverified += Math.max(0, result.unverified());
+                        skipStats.merge(result);
+                        addRuntimeNote(result.note());
+                        if (!current.undo() && activeJournal != null) {
+                            for (UUID uuid : result.spawnedEntities()) {
+                                activeJournal.recordEntity(uuid);
+                            }
                         }
                     }
-                }
-                if (cancelled) {
-                    finish("cancelled");
-                } else {
-                    maybeProgress();
-                }
-            });
-        } catch (RuntimeException e) {
-            inFlight = false;
-            entityIndex = entityStart;
-            if (current == job) {
-                failCurrent(job, "decoration entity error: " + e.getMessage());
-            }
-        }
+                    afterBatchResult();
+                }));
     }
 
     private void stepRemoveEntities() {
-        int budget = Math.max(1, strategy.decorPerTick());
-        int end = Math.min(removeIndex + budget, current.removeEntities().size());
-        List<UUID> batch = current.removeEntities().subList(removeIndex, end);
-        int size = batch.size();
-        int removeStart = removeIndex;
-        removeIndex = end;
+        runBatch(removeIndex, current.removeEntities(), strategy.decorPerTick(), "entity undo error: ", false, null,
+                (job, batch, size) -> strategy.removeEntities(batch, result -> {
+                    int skippedNow = beginBatchResult(job, result);
+                    if (skippedNow < 0) {
+                        return;
+                    }
+                    entitiesApplied += Math.max(0, size - skippedNow);
+                    if (result != null) {
+                        skipStats.merge(result);
+                        addRuntimeNote(result.note());
+                    }
+                    afterBatchResult();
+                }));
+    }
+
+    private void stepRestoreData() {
+        runBatch(beIndex, current.beRestores(), strategy.decorPerTick(), "block entity undo error: ", false, null,
+                (job, batch, size) -> strategy.applyData(batch.stream()
+                        .map(snapshot -> new ResolvedDataOp(snapshot.pos(), snapshot.nbt()))
+                        .toList(), result -> {
+                    int skippedNow = beginBatchResult(job, result);
+                    if (skippedNow < 0) {
+                        return;
+                    }
+                    dataApplied += Math.max(0, size - skippedNow);
+                    if (result != null) {
+                        unverified += Math.max(0, result.unverified());
+                        skipStats.merge(result);
+                        addRuntimeNote(result.note());
+                    }
+                    afterBatchResult();
+                }));
+    }
+
+    /** Mutable batch cursor for one step phase. */
+    private static final class Cursor {
+        int value;
+    }
+
+    /** Per-phase batch dispatch handed to {@link #runBatch}. */
+    private interface BatchDispatch<T> {
+        void dispatch(BuildJob job, List<T> batch, int batchSize);
+    }
+
+    /**
+     * One paced step phase shared by the five step methods: slices the remaining
+     * work into the per-tick budget, optionally journals it, dispatches to the
+     * strategy and rewinds the cursor on a synchronous failure so partial
+     * batches are not counted.
+     */
+    private <T> void runBatch(
+            Cursor cursor,
+            List<T> source,
+            int budget,
+            String errorPrefix,
+            boolean trackPause,
+            java.util.function.Consumer<List<T>> preJournal,
+            BatchDispatch<T> dispatch) {
+        if (source.isEmpty() || cursor.value >= source.size()) {
+            return;
+        }
+        List<T> batch = source.subList(cursor.value, Math.min(cursor.value + Math.max(1, budget), source.size()));
+        if (preJournal != null) {
+            preJournal.accept(batch);
+        }
+        if (trackPause) {
+            pausedDuringJob |= pausedOrUnfocused();
+        }
+        int batchStart = cursor.value;
+        cursor.value += batch.size();
         inFlight = true;
         BuildJob job = current;
         try {
-            strategy.removeEntities(batch, result -> {
-                if (current != job) {
-                    return;
-                }
-                inFlight = false;
-                int skippedNow = result == null ? 0 : Math.max(0, result.skipped());
-                skipped += skippedNow;
-                entitiesApplied += Math.max(0, size - skippedNow);
-                if (result != null) {
-                    skipStats.merge(result);
-                    addRuntimeNote(result.note());
-                }
-                if (cancelled) {
-                    finish("cancelled");
-                } else {
-                    maybeProgress();
-                }
-            });
+            dispatch.dispatch(job, batch, batch.size());
         } catch (RuntimeException e) {
             inFlight = false;
-            removeIndex = removeStart;
+            cursor.value = batchStart;
             if (current == job) {
-                failCurrent(job, "entity undo error: " + e.getMessage());
+                failCurrent(job, errorPrefix + e.getMessage());
             }
         }
     }
 
-    private void stepRestoreData() {
-        int budget = Math.max(1, strategy.decorPerTick());
-        int end = Math.min(beIndex + budget, current.beRestores().size());
-        List<BeSnapshot> batch = current.beRestores().subList(beIndex, end);
-        List<ResolvedDataOp> ops = batch.stream()
-                .map(snapshot -> new ResolvedDataOp(snapshot.pos(), snapshot.nbt()))
-                .toList();
-        int size = ops.size();
-        int beStart = beIndex;
-        beIndex = end;
-        inFlight = true;
-        BuildJob job = current;
-        try {
-            strategy.applyData(ops, result -> {
-                if (current != job) {
-                    return;
-                }
-                inFlight = false;
-                int skippedNow = result == null ? 0 : Math.max(0, result.skipped());
-                skipped += skippedNow;
-                dataApplied += Math.max(0, size - skippedNow);
-                if (result != null) {
-                    unverified += Math.max(0, result.unverified());
-                    skipStats.merge(result);
-                    addRuntimeNote(result.note());
-                }
-                if (cancelled) {
-                    finish("cancelled");
-                } else {
-                    maybeProgress();
-                }
-            });
-        } catch (RuntimeException e) {
-            inFlight = false;
-            beIndex = beStart;
-            if (current == job) {
-                failCurrent(job, "block entity undo error: " + e.getMessage());
-            }
+    /**
+     * Common batch-completion prologue: drops stale completions (the job was
+     * replaced mid-flight), releases the in-flight flag and tallies skips.
+     * Returns the clamped skip count, or -1 for a stale completion.
+     */
+    private int beginBatchResult(BuildJob job, PlacementStrategy.BatchResult result) {
+        if (current != job) {
+            return -1;
+        }
+        inFlight = false;
+        return Math.max(0, result == null ? 0 : result.skipped());
+    }
+
+    /** Common batch-completion tail: cancelled jobs finish, others report progress. */
+    private void afterBatchResult() {
+        if (cancelled) {
+            finish("cancelled");
+        } else {
+            maybeProgress();
         }
     }
 
@@ -721,7 +650,7 @@ public final class JobExecutor {
             addRuntimeNote("The undo journal hit its size limit; this job's undo record is incomplete.");
         }
         int total = job.totalUnits();
-        int placed = Math.max(0, index - blockSkipped);
+        int placed = Math.max(0, index.value - blockSkipped);
         long millis = System.currentTimeMillis() - startedAt;
         String strategyId = strategy == null ? null : strategy.id();
         List<String> warnings = warningsFor(job);
@@ -751,7 +680,7 @@ public final class JobExecutor {
             UndoRecord next = history.peek();
             boolean paused = mc.isPaused();
             boolean windowActive = mc.isWindowActive();
-            boolean serverPaused = serverPaused();
+            boolean serverPaused = ClientState.serverPaused(mc);
             boolean pauseSuppressed = pauseGuard.isSuppressed();
             boolean pausedDuringJobValue = pausedDuringJob;
             int depth = history.depth();
@@ -777,31 +706,29 @@ public final class JobExecutor {
                     windowActive,
                     serverPaused,
                     pauseSuppressed);
-            recentJobs.add(new RecentJobs.Entry(
-                    job.id(),
-                    "undo",
-                    dimension,
-                    strategyId,
-                    job.origin(),
-                    bbox,
-                    total,
-                    placed,
-                    skipped,
-                    reasons,
-                    samples,
-                    unverifiedCount,
-                    millis,
-                    note,
-                    "cancelled".equals(note) ? "undo_cancelled" : "undo_completed",
-                    !history.isEmpty(),
-                    depth,
-                    job.createdAt(),
-                    paused,
-                    pausedDuringJobValue,
-                    windowActive,
-                    serverPaused,
-                    pauseSuppressed,
-                    warnings));
+            recentJobs.add(entryFor(job)
+                    .kind("undo")
+                    .dimension(dimension)
+                    .strategy(strategyId)
+                    .bounds(bbox)
+                    .total(total)
+                    .placed(placed)
+                    .skipped(skipped)
+                    .skipReasons(reasons)
+                    .skippedSamples(samples)
+                    .unverified(unverifiedCount)
+                    .millis(millis)
+                    .note(note)
+                    .status("cancelled".equals(note) ? "undo_cancelled" : "undo_completed")
+                    .undoable(!history.isEmpty())
+                    .undoDepth(depth)
+                    .paused(paused)
+                    .pausedDuringJob(pausedDuringJobValue)
+                    .windowActive(windowActive)
+                    .serverPaused(serverPaused)
+                    .pauseSuppressed(pauseSuppressed)
+                    .warnings(warnings)
+                    .build());
             listener.undoCompleted(outcome);
             return;
         }
@@ -829,7 +756,7 @@ public final class JobExecutor {
         UndoRecord next = history.peek();
         boolean paused = mc.isPaused();
         boolean windowActive = mc.isWindowActive();
-        boolean serverPaused = serverPaused();
+        boolean serverPaused = ClientState.serverPaused(mc);
         boolean pauseSuppressed = pauseGuard.isSuppressed();
         boolean viewMayBeStale = (paused || !windowActive || serverPaused) && !pauseSuppressed;
         boolean pausedDuringJobValue = pausedDuringJob;
@@ -861,31 +788,28 @@ public final class JobExecutor {
                 serverPaused,
                 pauseSuppressed,
                 viewMayBeStale);
-        recentJobs.add(new RecentJobs.Entry(
-                job.id(),
-                "build",
-                dimension,
-                strategyId,
-                job.origin(),
-                job.bounds(),
-                total,
-                placed,
-                skipped,
-                reasons,
-                samples,
-                unverifiedCount,
-                millis,
-                note,
-                "cancelled".equals(note) ? "cancelled" : "completed",
-                !history.isEmpty(),
-                depth,
-                job.createdAt(),
-                paused,
-                pausedDuringJobValue,
-                windowActive,
-                serverPaused,
-                pauseSuppressed,
-                warnings));
+        recentJobs.add(entryFor(job)
+                .kind("build")
+                .dimension(dimension)
+                .strategy(strategyId)
+                .total(total)
+                .placed(placed)
+                .skipped(skipped)
+                .skipReasons(reasons)
+                .skippedSamples(samples)
+                .unverified(unverifiedCount)
+                .millis(millis)
+                .note(note)
+                .status("cancelled".equals(note) ? "cancelled" : "completed")
+                .undoable(!history.isEmpty())
+                .undoDepth(depth)
+                .paused(paused)
+                .pausedDuringJob(pausedDuringJobValue)
+                .windowActive(windowActive)
+                .serverPaused(serverPaused)
+                .pauseSuppressed(pauseSuppressed)
+                .warnings(warnings)
+                .build());
         listener.completed(outcome);
     }
 
@@ -900,7 +824,7 @@ public final class JobExecutor {
         if (activeJournal != null && activeJournal.isTruncated()) {
             addRuntimeNote("The undo journal hit its size limit; this job's undo record is incomplete.");
         }
-        int placed = Math.max(0, index - blockSkipped);
+        int placed = Math.max(0, index.value - blockSkipped);
         long millis = System.currentTimeMillis() - startedAt;
         String strategyId = strategy == null ? null : strategy.id();
         String dimension = job.dimension();
@@ -935,37 +859,33 @@ public final class JobExecutor {
         activeUndoRequestId = null;
         boolean paused = mc.isPaused();
         boolean windowActive = mc.isWindowActive();
-        boolean serverPaused = serverPaused();
+        boolean serverPaused = ClientState.serverPaused(mc);
         boolean pauseSuppressed = pauseGuard.isSuppressed();
         boolean pausedDuringJobValue = pausedDuringJob;
         int depth = history.depth();
         clearCurrent();
         pauseGuard.release();
-        recentJobs.add(new RecentJobs.Entry(
-                job.id(),
-                job.undo() ? "undo" : "build",
-                dimension,
-                strategyId,
-                job.origin(),
-                job.bounds(),
-                job.totalUnits(),
-                placed,
-                skipped,
-                reasons,
-                samples,
-                unverifiedCount,
-                millis,
-                message,
-                job.undo() ? "undo_failed" : "failed",
-                !history.isEmpty(),
-                depth,
-                job.createdAt(),
-                paused,
-                pausedDuringJobValue,
-                windowActive,
-                serverPaused,
-                pauseSuppressed,
-                warnings));
+        recentJobs.add(entryFor(job)
+                .kind(job.undo() ? "undo" : "build")
+                .dimension(dimension)
+                .strategy(strategyId)
+                .placed(placed)
+                .skipped(skipped)
+                .skipReasons(reasons)
+                .skippedSamples(samples)
+                .unverified(unverifiedCount)
+                .millis(millis)
+                .note(message)
+                .status(job.undo() ? "undo_failed" : "failed")
+                .undoable(!history.isEmpty())
+                .undoDepth(depth)
+                .paused(paused)
+                .pausedDuringJob(pausedDuringJobValue)
+                .windowActive(windowActive)
+                .serverPaused(serverPaused)
+                .pauseSuppressed(pauseSuppressed)
+                .warnings(warnings)
+                .build());
         listener.failed(new JobFailure(
                 job.id(),
                 message,
@@ -993,31 +913,15 @@ public final class JobExecutor {
         undoTarget = null;
         activeUndoRequestId = null;
         List<String> warnings = safetyWarnings(job);
-        recentJobs.add(new RecentJobs.Entry(
-                job.id(),
-                job.undo() ? "undo" : "build",
-                job.dimension(),
-                null,
-                job.origin(),
-                job.bounds(),
-                job.totalUnits(),
-                0,
-                0,
-                Map.of(),
-                List.of(),
-                0,
-                0,
-                message,
-                code,
-                hasUndo(),
-                undoDepth(),
-                job.createdAt(),
-                mc.isPaused(),
-                false,
-                mc.isWindowActive(),
-                serverPaused(),
-                pauseGuard.isSuppressed(),
-                warnings));
+        recentJobs.add(entryFor(job)
+                .kind(job.undo() ? "undo" : "build")
+                .note(message)
+                .status(code)
+                .undoable(hasUndo())
+                .undoDepth(undoDepth())
+                .pausedDuringJob(false)
+                .warnings(warnings)
+                .build());
         listener.failed(new JobFailure(
                 job.id(),
                 message,
@@ -1044,31 +948,15 @@ public final class JobExecutor {
             undoTarget = null;
             activeUndoRequestId = null;
         }
-        recentJobs.add(new RecentJobs.Entry(
-                job.id(),
-                job.undo() ? "undo" : "build",
-                job.dimension(),
-                null,
-                job.origin(),
-                job.bounds(),
-                job.totalUnits(),
-                0,
-                0,
-                Map.of(),
-                List.of(),
-                0,
-                0,
-                note,
-                "cancelled",
-                hasUndo(),
-                undoDepth(),
-                job.createdAt(),
-                mc.isPaused(),
-                false,
-                mc.isWindowActive(),
-                serverPaused(),
-                pauseGuard.isSuppressed(),
-                safetyWarnings(job)));
+        recentJobs.add(entryFor(job)
+                .kind(job.undo() ? "undo" : "build")
+                .note(note)
+                .status("cancelled")
+                .undoable(hasUndo())
+                .undoDepth(undoDepth())
+                .pausedDuringJob(false)
+                .warnings(safetyWarnings(job))
+                .build());
     }
 
     private List<String> warningsFor(BuildJob job) {
@@ -1084,6 +972,21 @@ public final class JobExecutor {
         return List.copyOf(warnings);
     }
 
+    /** History-entry skeleton pre-filled with the job identity and live client state. */
+    private RecentJobs.Entry.Builder entryFor(BuildJob job) {
+        return RecentJobs.Entry.builder()
+                .jobId(job.id())
+                .dimension(job.dimension())
+                .origin(job.origin())
+                .bounds(job.bounds())
+                .total(job.totalUnits())
+                .createdAt(job.createdAt())
+                .paused(mc.isPaused())
+                .windowActive(mc.isWindowActive())
+                .serverPaused(ClientState.serverPaused(mc))
+                .pauseSuppressed(pauseGuard.isSuppressed());
+    }
+
     private List<String> safetyWarnings(BuildJob job) {
         return job.safety() == null ? List.of() : job.safety().warnings();
     }
@@ -1096,11 +999,11 @@ public final class JobExecutor {
         inFlight = false;
         cancelled = false;
         journalIncomplete = false;
-        index = 0;
-        dataIndex = 0;
-        entityIndex = 0;
-        removeIndex = 0;
-        beIndex = 0;
+        index.value = 0;
+        dataIndex.value = 0;
+        entityIndex.value = 0;
+        removeIndex.value = 0;
+        beIndex.value = 0;
         blockSkipped = 0;
         dataApplied = 0;
         entitiesApplied = 0;
@@ -1124,10 +1027,6 @@ public final class JobExecutor {
     }
 
     private boolean pausedOrUnfocused() {
-        return mc.isPaused() || !mc.isWindowActive() || serverPaused();
-    }
-
-    private boolean serverPaused() {
-        return mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
+        return mc.isPaused() || !mc.isWindowActive() || ClientState.serverPaused(mc);
     }
 }

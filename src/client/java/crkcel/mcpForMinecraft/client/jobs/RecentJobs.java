@@ -105,6 +105,69 @@ public final class RecentJobs {
             json.add("warnings", warningArray);
             return json;
         }
+
+        /** Builder for the 23-field entry; the shared tail (client pause state) is filled by JobExecutor. */
+        public static Builder builder() {
+            return new Builder();
+        }
+
+        public static final class Builder {
+            private String jobId;
+            private String kind = "build";
+            private String dimension = "unknown";
+            private String strategy;
+            private BlockPos origin;
+            private JobBounds bounds;
+            private int total;
+            private int placed;
+            private int skipped;
+            private Map<String, Integer> skipReasons = Map.of();
+            private List<SkipSample> skippedSamples = List.of();
+            private int unverified;
+            private long millis;
+            private String note = "";
+            private String status = "completed";
+            private boolean undoable;
+            private int undoDepth;
+            private long createdAt;
+            private boolean paused;
+            private boolean pausedDuringJob;
+            private boolean windowActive;
+            private boolean serverPaused;
+            private boolean pauseSuppressed;
+            private List<String> warnings = List.of();
+
+            public Builder jobId(String value) { this.jobId = value; return this; }
+            public Builder kind(String value) { this.kind = value; return this; }
+            public Builder dimension(String value) { this.dimension = value; return this; }
+            public Builder strategy(String value) { this.strategy = value; return this; }
+            public Builder origin(BlockPos value) { this.origin = value; return this; }
+            public Builder bounds(JobBounds value) { this.bounds = value; return this; }
+            public Builder total(int value) { this.total = value; return this; }
+            public Builder placed(int value) { this.placed = value; return this; }
+            public Builder skipped(int value) { this.skipped = value; return this; }
+            public Builder skipReasons(Map<String, Integer> value) { this.skipReasons = value; return this; }
+            public Builder skippedSamples(List<SkipSample> value) { this.skippedSamples = value; return this; }
+            public Builder unverified(int value) { this.unverified = value; return this; }
+            public Builder millis(long value) { this.millis = value; return this; }
+            public Builder note(String value) { this.note = value; return this; }
+            public Builder status(String value) { this.status = value; return this; }
+            public Builder undoable(boolean value) { this.undoable = value; return this; }
+            public Builder undoDepth(int value) { this.undoDepth = value; return this; }
+            public Builder createdAt(long value) { this.createdAt = value; return this; }
+            public Builder paused(boolean value) { this.paused = value; return this; }
+            public Builder pausedDuringJob(boolean value) { this.pausedDuringJob = value; return this; }
+            public Builder windowActive(boolean value) { this.windowActive = value; return this; }
+            public Builder serverPaused(boolean value) { this.serverPaused = value; return this; }
+            public Builder pauseSuppressed(boolean value) { this.pauseSuppressed = value; return this; }
+            public Builder warnings(List<String> value) { this.warnings = value; return this; }
+
+            public Entry build() {
+                return new Entry(jobId, kind, dimension, strategy, origin, bounds, total, placed, skipped,
+                        skipReasons, skippedSamples, unverified, millis, note, status, undoable, undoDepth,
+                        createdAt, paused, pausedDuringJob, windowActive, serverPaused, pauseSuppressed, warnings);
+            }
+        }
     }
 
     public void add(Entry entry) {

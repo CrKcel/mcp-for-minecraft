@@ -2,6 +2,7 @@ package crkcel.mcpForMinecraft.client.litematic;
 
 import crkcel.mcpForMinecraft.client.jobs.JobBounds;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedDataOp;
+import crkcel.mcpForMinecraft.client.jobs.EntitySpawnUtil;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedEntityOp;
 import crkcel.mcpForMinecraft.client.jobs.ResolvedOp;
 import net.minecraft.client.Minecraft;
@@ -297,7 +298,7 @@ public final class LitematicExporter {
         for (ResolvedEntityOp op : entityOps) {
             CompoundTag tag = op.nbt().copy();
             tag.putString("id", op.typeId());
-            Vec3 spawn = spawnPosition(op).subtract(
+            Vec3 spawn = EntitySpawnUtil.spawnPosition(op).subtract(
                     new Vec3(bounds.minX(), bounds.minY(), bounds.minZ()));
             ListTag position = new ListTag();
             position.add(DoubleTag.valueOf(spawn.x()));
@@ -308,22 +309,12 @@ public final class LitematicExporter {
             rotation.add(FloatTag.valueOf(op.yaw()));
             rotation.add(FloatTag.valueOf(op.pitch()));
             tag.put("Rotation", rotation);
-            if (op.facing() != null
-                    && ("minecraft:item_frame".equals(op.typeId())
-                    || "minecraft:glow_item_frame".equals(op.typeId()))) {
+            if (op.facing() != null && EntitySpawnUtil.usesLegacyFacing(op.typeId())) {
                 tag.putByte("Facing", (byte) op.facing().get3DDataValue());
             }
             list.add(tag);
         }
         return list;
-    }
-
-    private static Vec3 spawnPosition(ResolvedEntityOp op) {
-        BlockPos pos = op.pos();
-        if ("minecraft:armor_stand".equals(op.typeId())) {
-            return new Vec3(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5);
-        }
-        return new Vec3(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
     }
 
     private static CompoundTag vecTag(int x, int y, int z) {
