@@ -6,9 +6,20 @@ import { DisclosureController, registerStatusTool } from "./capabilities/index.j
 
 const eagerTools = /^(1|true|yes|on)$/i.test((process.env.MCP_MC_EAGER ?? "").trim());
 
+/** How get_status reports state and discloses tools; the only part that differs between the two modes. */
+const GET_STATUS_HINT = eagerTools
+  ? "All tools are registered at startup, so get_status only reports whether Minecraft is reachable and the " +
+    "current game mode. Ask the user to start Minecraft and load a world before building. If the game is " +
+    "offline, ask the user to start it, then call get_status again. "
+  : "Call get_status first and again whenever the game state changes: it re-checks state on every call. In a " +
+    "world it unlocks the building tools and returns a one-line summary of each; at the title screen it unlocks " +
+    "the world-session tools so you can enter a world yourself. The survival toolkit is disclosed only in " +
+    "survival/adventure mode, while creative/spectator play gets the building toolkit. If the game is offline, " +
+    "ask the user to start it, then call get_status again. ";
+
 /** Shared workflow hint appended to the server instructions in both modes. */
 const WORKFLOW_HINT =
-  "At the title screen get_status instead unlocks the world-session tools: list_worlds (existing saves), " +
+  "At the title screen use the world-session tools: list_worlds (existing saves), " +
   "create_world (new world with normal/flat/large_biomes/amplified type, seed, game mode), open_world and " +
   "connect_server join it — leave_world saves and returns to the title screen for switching. " +
   "Inspect terrain with inspect_terrain (height/slope/surface report plus flat-site search) and query_blocks; " +
@@ -21,8 +32,7 @@ const WORKFLOW_HINT =
   "hex for nearest-colour search), check the world with get_player_state, run in-game commands with run_command, " +
   "verify with query_blocks (includeData for block entities) and query_entities, capture interiors with " +
   "capture_view views/inside, and use undo_last_job repeatedly to roll back up to 10 recent builds. " +
-  "For survival play there is a separate toolkit, disclosed only while the player is in survival/adventure mode " +
-  "(get_status re-checks the game mode on every call; stop_actions always stays available): get_survival_state " +
+  "For survival play there is a separate toolkit (stop_actions always stays available): get_survival_state " +
   "(health/hunger/effects), scan_entities (mob radar with uuids), manage_inventory (read and rearrange slots), " +
   "walk_to/follow_entity (movement, optional Baritone A* when that mod is installed), attack_entity (approach + " +
   "charged melee swings), use_item (eat/drink/bow), interact_block (doors/chests), place_block (bridging/towers), " +
@@ -32,19 +42,7 @@ const WORKFLOW_HINT =
 const mod = new ModClient();
 const server = new McpServer(
   { name: "mcp-for-minecraft", version: "0.1.0" },
-  {
-    instructions: eagerTools
-      ? "All tools are registered at startup. Ask the user to start Minecraft and load a world before building; " +
-        "get_status reports whether the game is reachable and the current game mode. " +
-        WORKFLOW_HINT
-      : "Call get_status first. When Minecraft is running and a world is loaded, it unlocks the building tools " +
-        "and returns a one-line summary of each; at the title screen it instead unlocks the world-session tools " +
-        "(list_worlds/create_world/open_world/connect_server) so you can enter a world yourself. get_status " +
-        "re-checks the game state on every call: the survival toolkit is disclosed only in survival/adventure " +
-        "mode, while creative/spectator play gets the building toolkit. If it reports that the game is offline, " +
-        "ask the user to start the game, then call get_status again. " +
-        WORKFLOW_HINT,
-  },
+  { instructions: GET_STATUS_HINT + WORKFLOW_HINT },
 );
 
 const disclosure = new DisclosureController(server, mod, eagerTools);
