@@ -1,0 +1,48 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "request": "attach",
+      "name": "Minecraft Client (attach 5005)",
+      "hostName": "localhost",
+      "port": 5005,
+      "preLaunchTask": "gradle: runClient (debug)"
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "MCP Server (tsx)",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--import", "tsx"],
+      "program": "${workspaceFolder}/mcp-server/src/index.ts",
+      "cwd": "${workspaceFolder}/mcp-server",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "MCP Server (tsx, inline sandbox)",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--import", "tsx"],
+      "program": "${workspaceFolder}/mcp-server/src/index.ts",
+      "cwd": "${workspaceFolder}/mcp-server",
+      "env": {
+        "MCP_MC_SANDBOX_INLINE": "1"
+      },
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    },
+    {
+      "type": "node",
+      "request": "launch",
+      "name": "MCP Server (dist)",
+      "program": "${workspaceFolder}/mcp-server/dist/index.js",
+      "cwd": "${workspaceFolder}/mcp-server",
+      "preLaunchTask": "mcp: build",
+      "console": "integratedTerminal",
+      "skipFiles": ["<node_internals>/**"]
+    }
+  ]
+}
