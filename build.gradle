@@ -52,7 +52,28 @@ dependencies {
     // Optional: present at runtime only when the player installs them; loom
     // auto-remaps mod jars found on the compile classpath
     compileOnly "maven.modrinth:malilib:${project.malilib_version}"
-    compileOnly "maven.modrinth:litematica:${project.litematica_version}"}
+    compileOnly "maven.modrinth:litematica:${project.litematica_version}"
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.13.4"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher"
+}
+
+// All mod logic lives in the client source set (split environment), so the tests
+// need the client classes plus the client-mapped Minecraft/fabric classpath.
+sourceSets {
+    test {
+        compileClasspath += sourceSets.client.output + configurations.clientCompileClasspath
+        runtimeClasspath += sourceSets.client.output + configurations.clientRuntimeClasspath
+    }
+}
+
+test {
+    useJUnitPlatform()
+    testLogging {
+        events "failed"
+        exceptionFormat "full"
+    }
+}
 
 processResources {
     inputs.property "version", project.version

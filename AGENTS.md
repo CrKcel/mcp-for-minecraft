@@ -7,6 +7,7 @@ Fabric 客户端 mod（Java）+ 本地 MCP server（TypeScript）：通用 LLM�
 ```bash
 # mod（Java 25；jar 输出到 build/libs/）
 ./gradlew build
+./gradlew test               # JUnit 5 单元测试（src/test/java；注册表相关用例经 GameBootstrap 启动原版注册表）
 ./gradlew runClient          # 开发客户端
 ./gradlew runServer          # 需先放 run/eula.txt
 

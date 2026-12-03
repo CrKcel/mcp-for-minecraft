@@ -84,6 +84,25 @@ public final class CommandFillStrategy implements PlacementStrategy {
                     List.of()));
             return;
         }
+        for (Box box : planBoxes(batch)) {
+            String block = Blocks.stringify(box.state());
+            long volume = (long) (box.x2() - box.x1() + 1)
+                    * (box.y2() - box.y1() + 1)
+                    * (box.z2() - box.z1() + 1);
+            if (volume == 1) {
+                connection.sendCommand(
+                        "setblock " + box.x1() + " " + box.y1() + " " + box.z1() + " " + block);
+            } else {
+                connection.sendCommand(
+                        "fill " + box.x1() + " " + box.y1() + " " + box.z1()
+                                + " " + box.x2() + " " + box.y2() + " " + box.z2() + " " + block);
+            }
+        }
+        done.accept(new BatchResult(0, null, batch.size(), Map.of(), List.of()));
+    }
+
+    /** Merges same-state runs into the largest axis-aligned boxes the greedy scan finds. */
+    static List<Box> planBoxes(List<ResolvedOp> batch) {
         List<ResolvedOp> sorted = new ArrayList<>(batch);
         sorted.sort(Comparator.comparingInt((ResolvedOp op) -> op.pos().getY())
                 .thenComparingInt(op -> op.pos().getX())
@@ -125,22 +144,7 @@ public final class CommandFillStrategy implements PlacementStrategy {
             }
             boxes.add(new Box(x1, y1, z1, x2, y2, z2, state));
         }
-
-        for (Box box : boxes) {
-            String block = Blocks.stringify(box.state());
-            long volume = (long) (box.x2() - box.x1() + 1)
-                    * (box.y2() - box.y1() + 1)
-                    * (box.z2() - box.z1() + 1);
-            if (volume == 1) {
-                connection.sendCommand(
-                        "setblock " + box.x1() + " " + box.y1() + " " + box.z1() + " " + block);
-            } else {
-                connection.sendCommand(
-                        "fill " + box.x1() + " " + box.y1() + " " + box.z1()
-                                + " " + box.x2() + " " + box.y2() + " " + box.z2() + " " + block);
-            }
-        }
-        done.accept(new BatchResult(0, null, batch.size(), Map.of(), List.of()));
+        return boxes;
     }
 
     private static boolean same(Map<Long, ResolvedOp> byPos, int x, int y, int z, BlockState state) {
@@ -179,6 +183,6 @@ public final class CommandFillStrategy implements PlacementStrategy {
         return true;
     }
 
-    private record Box(int x1, int y1, int z1, int x2, int y2, int z2, BlockState state) {
+    record Box(int x1, int y1, int z1, int x2, int y2, int z2, BlockState state) {
     }
 }

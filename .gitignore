@@ -19,6 +19,8 @@ hs_err_pid*
 
 # Common working directory
 run
+# log4j output from unit tests bootstrapping the registries
+logs
 
 # MCP server
 mcp-server/node_modules
