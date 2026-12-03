@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runBuildScriptInline } from "../src/sandbox.js";
-import type { Palette, PaletteEntry } from "../src/types.js";
+import { runBuildScriptInline } from "../src/capabilities/build/sandbox.js";
+import type { Palette, PaletteEntry } from "../src/core/types.js";
 
 const bool = ["true", "false"];
 const dirs = ["north", "east", "south", "west"];

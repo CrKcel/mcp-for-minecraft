@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { formatState, parseStateSpec } from "../src/blockSpec.js";
-import { runBuildScriptInline } from "../src/sandbox.js";
+import { formatState, parseStateSpec } from "../src/capabilities/build/blockSpec.js";
+import { runBuildScriptInline } from "../src/capabilities/build/sandbox.js";
 
 /**
  * Parity between the host-side block-spec parser (blockSpec.ts) and the

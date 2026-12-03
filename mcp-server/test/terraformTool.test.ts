@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runBuildScriptInline } from "../src/sandbox.js";
-import { buildTerraformScript, computeTerraformRegion } from "../src/tools/index.js";
-import type { Palette, PaletteEntry, TerrainSample } from "../src/types.js";
+import { runBuildScriptInline } from "../src/capabilities/build/sandbox.js";
+import { buildTerraformScript, computeTerraformRegion } from "../src/capabilities/build/index.js";
+import type { Palette, PaletteEntry, TerrainSample } from "../src/core/types.js";
 
 test("computeTerraformRegion normalizes corners and adds the blend margin", () => {
   const region = computeTerraformRegion([10, 20], [1, 5], 3, "flatten");

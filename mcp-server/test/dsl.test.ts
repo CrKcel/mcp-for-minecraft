@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { runBuildScript, runBuildScriptInline } from "../src/sandbox.js";
+import { runBuildScript, runBuildScriptInline } from "../src/capabilities/build/sandbox.js";
 
 const allBlocks = [
   "minecraft:air",

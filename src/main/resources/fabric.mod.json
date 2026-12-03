@@ -3,7 +3,7 @@
   "id": "mcp-for-minecraft",
   "version": "${version}",
   "name": "mcp-for-minecraft",
-  "description": "Light-weight mcp tool for AI agent",
+  "description": "In-game agent for the mcp-for-minecraft toolkit: lets LLM agents perceive and control Minecraft (query, build, survival, session) over MCP",
   "authors": [],
   "contact": {},
   "license": "AGPL-3.0",

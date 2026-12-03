@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-// Builds the sandbox DSL runtime: concatenates the src/dsl fragments (in file
-// order — the fragments share one IIFE scope, exactly like the original single
-// string did) into vendor/dsl.iife.js, which sandboxCore.ts evaluates inside
-// the vm context. Keep fragment names prefixed with their order.
+// Builds the sandbox DSL runtime: concatenates the src/capabilities/build/dsl
+// fragments (in file order — the fragments share one IIFE scope, exactly like
+// the original single string did) into vendor/dsl.iife.js, which sandboxCore.ts
+// evaluates inside the vm context. Keep fragment names prefixed with their order.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(fileURLToPath(import.meta.url), "..", "..");
-const dslDir = join(root, "src", "dsl");
+const dslDir = join(root, "src", "capabilities", "build", "dsl");
 const outDir = join(root, "vendor");
 mkdirSync(outDir, { recursive: true });
 

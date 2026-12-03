@@ -2,19 +2,39 @@
 
 [![Build](https://github.com/CrKcel/mcp-for-minecraft/actions/workflows/build.yml/badge.svg)](https://github.com/CrKcel/mcp-for-minecraft/actions/workflows/build.yml)
 
-Fabric mod + 本地 MCP server，让 AI 通过**写 JavaScript**在 Minecraft 中生成建筑。
+通用 LLM–Minecraft 工具集：Fabric mod + 本地 MCP server，让 AI 通过 MCP 全面**感知**与**操作** Minecraft——查询世界、建造结构、生存行动、管理会话、执行指令、截图验证。建造只是能力域之一。
 
-AI 编写建筑脚本，MCP server 在 `node:vm` 沙箱中执行，DSL 把 `box/walls/sphere/line`、门窗屋顶等构件展开为方块操作列表，经 `ws://127.0.0.1:25585` 发给游戏内 mod，按 tick 执行。除了建造，AI 还能查询地形与方块、预览/截图验证、整备地形，以及在主界面自行创建/进入世界、用生存工具集移动、战斗和采集。
+两端经 `ws://127.0.0.1:25585` 通信：mod 作为游戏内代理接收操作并回报世界状态，MCP server 把能力以工具形式暴露给任何 MCP 客户端，并按当前游戏状态渐进式披露可用工具集。
 
-## 核心特性
+## 核心特性（按能力域）
 
-- **代码驱动建造**：脚本化 DSL，涵盖基础形体、屋顶/窗/门/楼梯/栏杆/拱等构件，以及 three.js 网格体素化。
-- **两级放置策略 + 投影导出回退**：单人直改整合服务端；联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时自动导出为 Litematica（投影）`.litematic` 文件。
-- **先看后建**：`dryRun` 统计、等轴测 PNG 预览、three.js HTML 交互预览、Freecam 离屏截图验证。
-- **地形与结构处理**：地形检查与平地选址、平整/平滑/换肤整备、已有结构采样与复用。
+### 感知
+
+- **世界查询**：方块区域查询（compact/状态过滤/方块实体 SNBT）、装饰实体查询、每列高度图、地形报告与平地选址、玩家状态。
+- **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，支持 CIELAB 最近色查找，mod 方块自动包含。
+- **视觉验证**：Freecam 离屏截图（定点/自动取景/多角度），不改变可见视角。
+
+### 建造
+
+- **代码驱动建造**：AI 编写建筑脚本，MCP server 在 `node:vm` 沙箱中执行；DSL 涵盖基础形体、屋顶/窗/门/楼梯/栏杆/拱等构件，以及 three.js 网格体素化。
+- **两级放置策略 + 投影导出回退**：单人直改整合服务端；联机需 OP 权限（等级 ≥ 2）用批量 `/setblock`、`/fill`；无 OP 时自动导出为 Litematica `.litematic` 文件。
+- **先看后建**：`dryRun` 统计、等轴测 PNG 预览、three.js HTML 交互预览、截图验证；不满意可 `undo_last_job` 回滚。
 - **精细结构支持**：自动推导楼梯 `shape` 与栅栏/墙/玻璃板连接；预览按真实子方块几何渲染。
-- **不仅仅是建造**：主界面世界会话（列表/创建/打开存档、连接服务器）与生存工具集（移动/战斗/背包/挖掘）。
-- **运行时调色板**：从方块注册表 + 资源包图集取平均色，按创造物品栏/tag 分类，mod 方块自动包含。
+
+### 生存
+
+- **真实玩家控制**：移动（内置转向引擎，可选 Baritone A* 寻路）、跟随、近战战斗（接近/冷却/跳劈）、急停。
+- **物品与交互**：背包读取与槽位操作、使用物品、右键方块、按生存规则放置与挖掘方块。
+- **状态雷达**：生命/饥饿/药水效果/护甲/手持物品/动作状态，附近生物扫描（类型/距离/生命值/敌对性）。
+
+### 会话
+
+- **主界面世界管理**：列出/创建/打开单人存档、连接多人服务器、保存退出回主界面——AI 可全程自行进出世界。
+
+### 直通与地形
+
+- **指令直通**：以玩家身份执行任意游戏指令并回收反馈。
+- **地形整备**：平整/平滑/换肤，支持分层材质、区域外过渡、清植被、跳过水域，与建造相同的 dryRun/preview/export 流程。
 
 ## 环境要求
 
@@ -61,26 +81,28 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 
 ### 4. 进入世界
 
-单人任意模式即可；联机服务器需要 OP 权限等级 ≥ 2。也可以交给 AI：在主界面调用 `get_status` 会解锁会话工具集，AI 可自行 `list_worlds` / `create_world` / `open_world` / `connect_server`，进入世界后再调一次 `get_status` 切换为建造工具。
+单人任意模式即可；联机服务器需要 OP 权限等级 ≥ 2。也可以交给 AI：在主界面调用 `get_status` 会解锁会话工具集，AI 可自行 `list_worlds` / `create_world` / `open_world` / `connect_server`，进入世界后再调一次 `get_status` 切换为建造/生存工具。
 
-### 5. 让 AI 开始建造
+### 5. 让 AI 开始工作
 
 直接用自然语言描述需求，例如：
 
 > 在坐标 (100, 70, 100) 建一座 12×8 的石头小屋，坡屋顶，带窗和一扇门。
 
-推荐流程：`inspect_terrain` / `get_heightmap` 了解地形 → `run_build_script` 传 `mode:"dryRun"` 检查统计 → `mode:"preview"` 查看预览 → 正式放置 → 不满意时 `undo_last_job` 回滚。
+> 走到 (200, 64, 200)，路上攻击靠近的僵尸。
+
+建造推荐流程：`inspect_terrain` / `get_heightmap` 了解地形 → `run_build_script` 传 `mode:"dryRun"` 检查统计 → `mode:"preview"` 查看预览 → 正式放置 → 不满意时 `undo_last_job` 回滚。
 
 ## 工具一览
 
-| 分类 | 工具 |
+| 能力域 | 工具 |
 |---|---|
 | 状态 | `get_status`、`get_player_state`、`get_job_history` |
-| 主界面会话 | `list_worlds`、`create_world`、`open_world`、`connect_server`、`leave_world` |
-| 查询 | `query_blocks`、`query_entities`、`get_heightmap`、`inspect_terrain`、`get_palette` |
-| 建造 | `run_build_script`、`get_scripting_guide`、`edit_terrain`、`undo_last_job`、`cancel_job`、`run_command` |
-| 预览验证 | `capture_view` |
+| 感知 | `query_blocks`、`query_entities`、`get_heightmap`、`inspect_terrain`、`get_palette`、`capture_view` |
+| 建造 | `run_build_script`、`get_scripting_guide`、`edit_terrain`、`undo_last_job`、`cancel_job` |
 | 生存 | `get_survival_state`、`scan_entities`、`manage_inventory`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`、`stop_actions` |
+| 会话 | `list_worlds`、`create_world`、`open_world`、`connect_server`、`leave_world` |
+| 直通 | `run_command` |
 
 默认采用渐进式披露：启动时只暴露 `get_status`，调用后按当前状态动态解锁其余工具。完整参数说明、脚本 DSL、放置策略、投影导出与协议细节见[技术文档](docs/TECHNICAL.md)。
 

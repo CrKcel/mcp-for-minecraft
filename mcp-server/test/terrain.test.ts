@@ -6,8 +6,8 @@ import {
   terrainIndex,
   terrainSampleFromResult,
   validateTerrainSample,
-} from "../src/terrain.js";
-import type { TerrainQueryResult, TerrainSample } from "../src/types.js";
+} from "../src/capabilities/build/terrain.js";
+import type { TerrainQueryResult, TerrainSample } from "../src/core/types.js";
 
 interface GridOptions {
   width: number;

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ModClient } from "../src/modClient.js";
-import { survivalToolkitActive, survivalToolDefinitions } from "../src/survivalTools.js";
+import type { ModClient } from "../src/core/modClient.js";
+import { survivalToolkitActive, survivalToolDefinitions } from "../src/capabilities/survival/survivalTools.js";
 
 interface Recorded {
   payload: Record<string, unknown>;

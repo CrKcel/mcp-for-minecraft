@@ -1,19 +1,19 @@
 # 技术文档
 
-本文档收录 mcp-for-minecraft 的技术细节：MCP 工具参考、脚本 DSL、装饰与地形、预览、放置策略、投影导出、通信协议与构建发布。概念概述与快速上手见 [README](../README.md)；代码结构与开发约定见 [AGENTS.md](../AGENTS.md)。
+本文档收录 mcp-for-minecraft 的技术细节：通信协议、按能力域组织的 MCP 工具参考（感知/建造/生存/会话/直通）、脚本 DSL、装饰与地形、预览、放置策略、投影导出、沙箱与构建发布。概念概述与快速上手见 [README](../README.md)；代码结构与开发约定见 [AGENTS.md](../AGENTS.md)。
 
 - [通信与协议](#通信与协议)
 - [MCP 工具](#mcp-工具)
 - [渐进式披露](#渐进式披露)
-- [主界面世界会话工具](#主界面世界会话工具)
-- [生存模式工具](#生存模式工具)
-- [查询与落地](#查询与落地)
-- [地形检查与整备](#地形检查与整备)
-- [预览与诊断](#预览与诊断)
-- [脚本 DSL](#脚本-dsl)
+- [主界面世界会话工具（会话域）](#主界面世界会话工具)
+- [生存模式工具（生存域）](#生存模式工具)
+- [查询与落地（感知域）](#查询与落地)
+- [脚本 DSL（建造域）](#脚本-dsl)
 - [装饰（方块实体与实体）](#装饰方块实体与实体)
 - [放置策略与限制](#放置策略与限制)
 - [投影导出（可选 Litematica 集成）](#投影导出可选-litematica-集成)
+- [地形检查与整备](#地形检查与整备)
+- [预览与诊断](#预览与诊断)
 - [沙箱与调试](#沙箱与调试)
 - [CI / CD](#ci--cd)
 - [TODO](#todo)
@@ -36,28 +36,41 @@ protocol 迭代记录：
 
 ## MCP 工具
 
+工具按能力域分组。默认渐进式披露：启动时只暴露 `get_status`，调用后按游戏状态解锁其余工具，规则见「渐进式披露」。
+
+### 状态
+
 | 工具 | 说明 |
 |---|---|
 | `get_status` | 首个调用；检查连接与世界状态，按当前状态解锁其余工具并返回摘要，规则见「渐进式披露」 |
-| `list_worlds` | 【主界面】列出单人存档：目录 id（`levelId`，供 `open_world` 用）、名称、游戏模式、版本、最后游玩时间，以及损坏/锁定/需手动转换/不兼容等健康标志 |
-| `create_world` | 【主界面】创建并进入新世界：`worldType` 普通/超平坦/大型生物群系/放大器，`gameType`（默认创造）+ `hardcore`、`difficulty`、`allowCommands`（默认开）、`seed`、`generateStructures`、`bonusChest`；等待进入完成后返回结果 |
-| `open_world` | 【主界面】打开已有存档并进入：传 `levelId` 或显示名（自动经存档列表反查）；等待进入完成 |
-| `connect_server` | 【主界面】连接多人服务器（`host` 或 `host:port`，SRV 解析同游戏内菜单）；等待加入完成，失败时游戏会显示错误界面并返回 `joined:false` |
-| `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用会话工具集，即可切换存档/服务器 |
+| `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
+| `get_job_history` | 最近 50 个构建/撤销/导出任务：状态、bbox、跳过原因、警告、撤销深度 |
+
+### 感知
+
+| 工具 | 说明 |
+|---|---|
 | `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
 | `get_heightmap` | 查询矩形区域每列高度与顶部方块：默认地表高度（原版高度图，可能是树冠/水面），`ground:true` 改为植被/雪层/流体之下的地面高度（地基用，最多 65,536 列）；聚合统计或找平地用 `inspect_terrain` |
 | `inspect_terrain` | 地形报告 + 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点（地面高度、建议 Y、填挖量、评分）；大区域自动降采样并标注 |
+| `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags）；传 `hex` 时改为 CIELAB 最近色查找（按距离排序，可配 `k`） |
+| `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
+
+### 建造
+
+| 工具 | 说明 |
+|---|---|
 | `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks` 预取高度图或已有方块并注入 `world.*`；`mode` 选择交付方式：`place`（默认）放置、`dryRun` 输出统计、`preview` 返回等轴测 PNG（iso/back/top，无需 OP；`previewFocus` 放大细节区域，`previewContext` 默认以暗色画出周围已有方块，`previewHtml` 额外生成 three.js 交互预览）、`export` 导出投影文件（无需 OP，可选 `litematicName`）；`autoState` 默认自动补全楼梯 shape 与栏杆连接 |
 | `get_scripting_guide` | 返回 `run_build_script` 的完整 DSL 参考（全部 helper、材质、装饰、three.js）；工具描述内只带速查表 |
 | `edit_terrain` | 参数化地形整备：`flatten` 平整到 `y`（或按 `target` mean/median/min/max 推导）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、与 `run_build_script` 相同的 `mode`（place/dryRun/preview/export）；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
-| `get_job_history` | 最近 50 个构建/撤销/导出任务：状态、bbox、跳过原因、警告、撤销深度 |
-| `get_palette` | 按 category/tag 查询方块调色板（id、平均色、分类、tags）；传 `hex` 时改为 CIELAB 最近色查找（按距离排序，可配 `k`） |
-| `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、任务进度、撤销深度 |
-| `run_command` | 以玩家身份执行游戏指令并返回反馈，反馈不回显到玩家聊天；前导 `/` 可省略。单机走集成服务端，联机在客户端发送并抓取聊天反馈；单机/联机的差异与限制见「放置策略与限制」 |
-| `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；返回相机/区块编译警告 |
 | `undo_last_job` | 撤销最近一次构建，可连续调用，最多回滚最近 10 个任务 |
 | `cancel_job` | 取消当前/排队任务 |
+
+### 生存
+
+| 工具 | 说明 |
+|---|---|
 | `get_survival_state` | 生存状态：生命/饥饿/饱和/氧气/经验/游戏模式/护甲值/药水效果/手持物品/速度/当前动作/Baritone 可用性 |
 | `scan_entities` | 附近生物雷达（按距离排序）：UUID、类型、名称、坐标、距离、生命值、是否敌对；供 attack/follow/look_at 引用 |
 | `manage_inventory` | 读取背包（快捷栏/主背包/盔甲/副手/物品计数/打开的容器）并执行 select/swap/move/drop/dropAll 槽位操作 |
@@ -70,6 +83,22 @@ protocol 迭代记录：
 | `place_block` | 以生存规则从手持物品放置方块到指定面（搭路/搭塔核心原语） |
 | `dig_block` | 生存挖掘单个方块（真实挖掘进度与工具规则），掉落物需走近拾取 |
 | `stop_actions` | 急停：取消当前动作、释放所有合成按键、停止 Baritone |
+
+### 会话
+
+| 工具 | 说明 |
+|---|---|
+| `list_worlds` | 【主界面】列出单人存档：目录 id（`levelId`，供 `open_world` 用）、名称、游戏模式、版本、最后游玩时间，以及损坏/锁定/需手动转换/不兼容等健康标志 |
+| `create_world` | 【主界面】创建并进入新世界：`worldType` 普通/超平坦/大型生物群系/放大器，`gameType`（默认创造）+ `hardcore`、`difficulty`、`allowCommands`（默认开）、`seed`、`generateStructures`、`bonusChest`；等待进入完成后返回结果 |
+| `open_world` | 【主界面】打开已有存档并进入：传 `levelId` 或显示名（自动经存档列表反查）；等待进入完成 |
+| `connect_server` | 【主界面】连接多人服务器（`host` 或 `host:port`，SRV 解析同游戏内菜单）；等待加入完成，失败时游戏会显示错误界面并返回 `joined:false` |
+| `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用会话工具集，即可切换存档/服务器 |
+
+### 直通
+
+| 工具 | 说明 |
+|---|---|
+| `run_command` | 以玩家身份执行游戏指令并返回反馈，反馈不回显到玩家聊天；前导 `/` 可省略。单机走集成服务端，联机在客户端发送并抓取聊天反馈；单机/联机的差异与限制见「放置策略与限制」 |
 
 ## 渐进式披露
 
@@ -175,69 +204,6 @@ console.log(stats.modified);   // 返回 columns/loaded/modified/filled/carved/c
 未传 `worldSample` 时 `world` 为 `null`；采样范围外或未加载列为 `null`。
 
 单人时查询直接读整合服务端，即使客户端画面暂停/失焦也返回权威数据；联机时回退到客户端世界，并在结果中标记 `source: "client"`。查询不会强制加载或生成区块，未加载区块会被跳过并报告。
-
-## 地形检查与整备
-
-先 `inspect_terrain` 了解区域，需要选址时传 `site`：
-
-```json
-{
-  "from": [0, 0], "to": [127, 127],
-  "maxSamples": 65536,
-  "site": { "width": 32, "depth": 24, "tolerance": 3, "maxWater": 0, "maxVegetation": 0.1 }
-}
-```
-
-- 地面高度取“植被、雪层、流体之下的完整固体方块”，不是树叶或水面；报告同时给出地表材质、`waterDepth` 和植被 `clearance`。建筑屋顶/平台会被当作地面，必要时先 `query_blocks` 核实。
-- 大区域按 `maxSamples` 自动降采样，`region.step > 1` 时结果标记为近似；需要精确列数据时缩小区域或提高 `maxSamples`。
-- 选址返回互不重叠的候选矩形，包含 `groundY{min,max,mean,median}`、`suggestedGroundY`、`buildBaseY`、`estimatedFillBlocks/estimatedCutBlocks`、评分和地表统计；`near` 默认玩家位置，评分越低越好。
-- 只读已加载区块；联机时 `source:"client"`，结果可能缺少未加载区块或存在延迟。
-
-选好站点后可用 `edit_terrain` 整备：
-
-```json
-{
-  "operation": "flatten",
-  "from": [32, 48], "to": [63, 79],
-  "y": 64,
-  "edgeBlend": 4,
-  "clearAbove": 6,
-  "layers": { "top": "grass_block", "filler": "dirt", "deep": "stone" },
-  "dryRun": true
-}
-```
-
-推荐流程：`inspect_terrain` → 选站点 → `edit_terrain mode:"dryRun"` 查看填挖量 → `mode:"preview"`（默认绘制周围方块）→ 正式放置 → 如需回滚用 `undo_last_job`。
-
-- `y` 是最终地面**顶方块**的 Y；建筑地板从 `y+1` 开始。省略 `y` 时按 `mode`（默认 median）从区域内地面高度取目标。
-- `edgeBlend` 在区域外侧加一圈平滑过渡，避免整齐的悬崖；`clearAbove` 清理目标上方植被，超过高度的列会计入 `unclearedColumns`。
-- `skipWater` 默认 true，不修改水域；设为 false 时只填高于水面的目标，无法排水。
-- `layers` 缺省时填方沿用每列采样到的地表方块；挖方默认不重铺顶层，需要新地表时显式给 `layers.top`。
-- `smooth` 使用 `iterations`/`strength`；`paint` 只换地表、不改高度，需要 `material` 和可选 `depth`。
-- 正式放置要求目标区域全部加载，并会拒绝把玩家埋进新地面；`dryRun`/`preview` 只给出警告。
-- 区域 + `edgeBlend` 最多 65,536 列；地形任务 op 数可能较大，建议先 dryRun，必要时提高 `maxOps`。
-
-## 预览与诊断
-
-`run_build_script` 传 `mode:"preview"` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色，并用全局子方块深度排序做简单面明暗：楼梯支持全部 5 种 `shape` 和上下半梯，半砖、活板门、门、栅栏门、栅栏、墙（low/tall）、玻璃板、铁栏杆、梯子、火把、灯笼等使用真实比例的子方块几何。`previewFocus:{from,to}` 可以只渲染并自动取景一个细节区域；`previewContext` 默认开启，会预取周围已有方块并以暗色作为背景，便于判断新细节是否贴合原建筑（传 `previewContext:false` 关闭）；`previewHtml:true` 额外生成自包含 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，现在同样使用子方块几何，可在浏览器里旋转/缩放查看。
-
-装饰脚本在 `preview`/`dryRun` 中会返回 `decor` 统计（`dataOps`、`entityOps`、类型/样本）；等轴测预览只画方块，验证方式见「装饰」。
-
-`autoState` 默认开启：脚本结束后由 host 侧状态求解器扫描最终布局，补全楼梯 `shape`（straight/inner/outer、混合材质、上下半梯）、栅栏/栅栏门/墙/玻璃板/铁栏杆连接、墙的 `up` 与栅栏门 `in_wall`。显式写出的属性不会被覆盖；结果中的 `autoState` 会给出 `shapes`、`connections`、`boundarySensitive` 与警告。需要完全手写状态时传 `autoState:false`。边界上的状态建议配合 `worldSample.blocks`，否则求解器看不到任务范围外的邻居。
-
-`mode:"preview"`、`"dryRun"` 和 `"export"` 都不要求 OP。`dryRun` 返回：
-
-- `blocks / nonAir / air / distinct / duplicateWrites / internalOverwrites` 与按 base id 的 `counts`；`internalOverwrites` 是构件内部（窗框、屋顶楼梯等）的覆盖写入，不计入用户层面的 `duplicateWrites`；
-- `maxOps / opsUsed / opsHeadroom`；
-- `playerOverlap`（bbox 是否与玩家相交、盒内空气 op 数）；
-- `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear 等）。
-
-脚本编译阶段会按调色板携带的属性 schema 校验方块 id、属性名和值（未知属性、非法值、重复属性会直接抛错并带坐标）；构件自动生成的连接/楼梯状态仍由游戏在提交任务时确认，剩余非法项会出现在 `jobQueued.invalidSamples`。正式任务结果还会给出：
-
-- `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`rejected` 等；
-- `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
-- `warnings`：玩家/附近实体位于建造区内的安全提醒；
-- `get_job_history` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
 
 ## 脚本 DSL
 
@@ -368,6 +334,69 @@ b.flowerPot(o.add(5, 1, 0), 'oak_sapling');
 - 导出不进入 JobExecutor 的撤销体系；结果记录在 `get_job_history`（kind `export`）中。
 - 过度稀疏的结构（包围盒体积超 1 亿格或打包存储超限）会被拒绝并提示缩小范围/分块导出。
 - mod 对 Litematica 是**可选依赖**：编译期通过 Modrinth maven 以 `compileOnly` 引入（版本见 `gradle.properties`），运行期用 `isModLoaded` 探测，未安装时所有功能退化为"只写文件"；`fabric.mod.json` 声明 `recommends: litematica`。`.litematic` 写入器只使用原版 NBT API，格式按 Litematica 26.2 的 v7 读取逻辑实现并经过离线解码校验。
+
+## 地形检查与整备
+
+先 `inspect_terrain` 了解区域，需要选址时传 `site`：
+
+```json
+{
+  "from": [0, 0], "to": [127, 127],
+  "maxSamples": 65536,
+  "site": { "width": 32, "depth": 24, "tolerance": 3, "maxWater": 0, "maxVegetation": 0.1 }
+}
+```
+
+- 地面高度取“植被、雪层、流体之下的完整固体方块”，不是树叶或水面；报告同时给出地表材质、`waterDepth` 和植被 `clearance`。建筑屋顶/平台会被当作地面，必要时先 `query_blocks` 核实。
+- 大区域按 `maxSamples` 自动降采样，`region.step > 1` 时结果标记为近似；需要精确列数据时缩小区域或提高 `maxSamples`。
+- 选址返回互不重叠的候选矩形，包含 `groundY{min,max,mean,median}`、`suggestedGroundY`、`buildBaseY`、`estimatedFillBlocks/estimatedCutBlocks`、评分和地表统计；`near` 默认玩家位置，评分越低越好。
+- 只读已加载区块；联机时 `source:"client"`，结果可能缺少未加载区块或存在延迟。
+
+选好站点后可用 `edit_terrain` 整备：
+
+```json
+{
+  "operation": "flatten",
+  "from": [32, 48], "to": [63, 79],
+  "y": 64,
+  "edgeBlend": 4,
+  "clearAbove": 6,
+  "layers": { "top": "grass_block", "filler": "dirt", "deep": "stone" },
+  "dryRun": true
+}
+```
+
+推荐流程：`inspect_terrain` → 选站点 → `edit_terrain mode:"dryRun"` 查看填挖量 → `mode:"preview"`（默认绘制周围方块）→ 正式放置 → 如需回滚用 `undo_last_job`。
+
+- `y` 是最终地面**顶方块**的 Y；建筑地板从 `y+1` 开始。省略 `y` 时按 `mode`（默认 median）从区域内地面高度取目标。
+- `edgeBlend` 在区域外侧加一圈平滑过渡，避免整齐的悬崖；`clearAbove` 清理目标上方植被，超过高度的列会计入 `unclearedColumns`。
+- `skipWater` 默认 true，不修改水域；设为 false 时只填高于水面的目标，无法排水。
+- `layers` 缺省时填方沿用每列采样到的地表方块；挖方默认不重铺顶层，需要新地表时显式给 `layers.top`。
+- `smooth` 使用 `iterations`/`strength`；`paint` 只换地表、不改高度，需要 `material` 和可选 `depth`。
+- 正式放置要求目标区域全部加载，并会拒绝把玩家埋进新地面；`dryRun`/`preview` 只给出警告。
+- 区域 + `edgeBlend` 最多 65,536 列；地形任务 op 数可能较大，建议先 dryRun，必要时提高 `maxOps`。
+
+## 预览与诊断
+
+`run_build_script` 传 `mode:"preview"` 时只编译脚本并返回等轴测 PNG（默认 768×768），不放置方块；`previewView` 可选 `iso`（默认）、`back`（另一侧）或 `top`（平面图）。预览会剔除完全被包围的方块，按 `palette` 平均色上色，并用全局子方块深度排序做简单面明暗：楼梯支持全部 5 种 `shape` 和上下半梯，半砖、活板门、门、栅栏门、栅栏、墙（low/tall）、玻璃板、铁栏杆、梯子、火把、灯笼等使用真实比例的子方块几何。`previewFocus:{from,to}` 可以只渲染并自动取景一个细节区域；`previewContext` 默认开启，会预取周围已有方块并以暗色作为背景，便于判断新细节是否贴合原建筑（传 `previewContext:false` 关闭）；`previewHtml:true` 额外生成自包含 three.js HTML 文件（临时目录），返回 `htmlPreview.path`，现在同样使用子方块几何，可在浏览器里旋转/缩放查看。
+
+装饰脚本在 `preview`/`dryRun` 中会返回 `decor` 统计（`dataOps`、`entityOps`、类型/样本）；等轴测预览只画方块，验证方式见「装饰」。
+
+`autoState` 默认开启：脚本结束后由 host 侧状态求解器扫描最终布局，补全楼梯 `shape`（straight/inner/outer、混合材质、上下半梯）、栅栏/栅栏门/墙/玻璃板/铁栏杆连接、墙的 `up` 与栅栏门 `in_wall`。显式写出的属性不会被覆盖；结果中的 `autoState` 会给出 `shapes`、`connections`、`boundarySensitive` 与警告。需要完全手写状态时传 `autoState:false`。边界上的状态建议配合 `worldSample.blocks`，否则求解器看不到任务范围外的邻居。
+
+`mode:"preview"`、`"dryRun"` 和 `"export"` 都不要求 OP。`dryRun` 返回：
+
+- `blocks / nonAir / air / distinct / duplicateWrites / internalOverwrites` 与按 base id 的 `counts`；`internalOverwrites` 是构件内部（窗框、屋顶楼梯等）的覆盖写入，不计入用户层面的 `duplicateWrites`；
+- `maxOps / opsUsed / opsHeadroom`；
+- `playerOverlap`（bbox 是否与玩家相交、盒内空气 op 数）；
+- `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear 等）。
+
+脚本编译阶段会按调色板携带的属性 schema 校验方块 id、属性名和值（未知属性、非法值、重复属性会直接抛错并带坐标）；构件自动生成的连接/楼梯状态仍由游戏在提交任务时确认，剩余非法项会出现在 `jobQueued.invalidSamples`。正式任务结果还会给出：
+
+- `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`rejected` 等；
+- `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
+- `warnings`：玩家/附近实体位于建造区内的安全提醒；
+- `get_job_history` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
 
 ## 沙箱与调试
 

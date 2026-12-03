@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { previewBlockAlpha, previewBlockBoxes } from "../src/preview/geometry.js";
-import { renderIsometric } from "../src/preview/render.js";
-import type { Op, Palette } from "../src/types.js";
+import { previewBlockAlpha, previewBlockBoxes } from "../src/capabilities/build/preview/geometry.js";
+import { renderIsometric } from "../src/capabilities/build/preview/render.js";
+import type { Op, Palette } from "../src/core/types.js";
 
 const palette: Palette = {
   mc: "test",
@@ -159,7 +159,7 @@ test("preview context adds dimmed existing blocks", () => {
 });
 
 test("HTML preview uses sub-block boxes", async () => {
-  const { writeHtmlPreview } = await import("../src/htmlPreview.js");
+  const { writeHtmlPreview } = await import("../src/capabilities/build/htmlPreview.js");
   const { readFileSync, rmSync } = await import("node:fs");
   const ops: Op[] = [
     { x: 0, y: 0, z: 0, block: "minecraft:oak_stairs[facing=north,half=bottom,shape=inner_left]" },

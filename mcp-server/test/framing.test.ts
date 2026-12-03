@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { computeFraming, computeInsideFraming, nextInsideCorner } from "../src/framing.js";
+import { computeFraming, computeInsideFraming, nextInsideCorner } from "../src/capabilities/build/framing.js";
 
 const room = { minX: 0, minY: 64, minZ: 0, maxX: 9, maxY: 69, maxZ: 7 };
 

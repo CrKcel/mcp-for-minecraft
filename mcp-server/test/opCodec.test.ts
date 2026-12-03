@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { packOps } from "../src/opCodec.js";
+import { packOps } from "../src/core/opCodec.js";
 
 test("packs repeated blocks into a dictionary and integer arrays", () => {
   const packed = packOps([
