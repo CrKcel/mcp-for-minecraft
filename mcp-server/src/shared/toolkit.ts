@@ -14,7 +14,13 @@ interface ToolDefinitionBase {
   summary: string;
   description: string;
   inputSchema: z.ZodRawShape;
-  handler: (args: any) => Promise<CallToolResult>;
+  handler: (args: any, context?: ToolCallContext) => Promise<CallToolResult>;
+}
+
+/** Per-call context handed to tool handlers (SDK extra, reduced to what tools use). */
+export interface ToolCallContext {
+  /** Aborted when the MCP client cancels the request. */
+  signal?: AbortSignal;
 }
 
 export interface ToolDefinition extends ToolDefinitionBase {
@@ -40,7 +46,7 @@ export function defineTool<S extends z.ZodRawShape>(definition: {
   summary: string;
   description: string;
   inputSchema: S;
-  handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>;
+  handler: (args: z.infer<z.ZodObject<S>>, context?: ToolCallContext) => Promise<CallToolResult>;
 } & Partial<Pick<ToolDefinition, "audience">>): ToolDefinition {
   return definition as ToolDefinition;
 }

@@ -5,6 +5,8 @@ import { survivalToolDefinitions } from "./survival/survivalTools.js";
 import type { ToolDefinition, ToolSummary } from "../shared/toolkit.js";
 import { buildToolDefinitions } from "./build/buildTool.js";
 import { captureToolDefinitions } from "./perception/captureTool.js";
+import { chatToolDefinitions } from "./chat/chatTools.js";
+import { eventToolDefinitions } from "./events/eventTools.js";
 import { guideToolDefinitions } from "./build/guide.js";
 import { jobControlToolDefinitions, jobHistoryToolDefinitions } from "./build/jobTools.js";
 import { paletteToolDefinitions } from "./perception/paletteTool.js";
@@ -26,6 +28,9 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
     ...playerToolDefinitions(mod),
     ...captureToolDefinitions(mod),
     ...jobControlToolDefinitions(mod),
+    // Reactive toolkit (chat and game events; in-world, every game mode)
+    ...chatToolDefinitions(mod),
+    ...eventToolDefinitions(mod),
     // Survival-mode toolkit (movement, combat, inventory, digging, item use)
     ...survivalToolDefinitions(mod),
   ];
@@ -44,7 +49,7 @@ export function registerWorldTools(server: McpServer, mod: ModClient): Registere
 const handle = server.registerTool(
   tool.name,
   { title: tool.title, description: tool.description, inputSchema: tool.inputSchema },
-  (args) => tool.handler(args),
+  (args, extra) => tool.handler(args, { signal: extra?.signal }),
 );
 if (tool.audience === "menu") {
   registered.menu.push(handle);

@@ -7,6 +7,7 @@
 - [渐进式披露](#渐进式披露)
 - [主界面世界会话工具（会话域）](#主界面世界会话工具)
 - [生存模式工具（生存域）](#生存模式工具)
+- [反应式事件与聊天](#反应式事件与聊天)
 - [查询与落地（感知域）](#查询与落地)
 - [脚本 DSL（建造域）](#脚本-dsl)
 - [装饰（方块实体与实体）](#装饰方块实体与实体)
@@ -20,7 +21,7 @@
 
 ## 通信与协议
 
-两端经 `ws://127.0.0.1:25585` 通信（`MCP_MC_PORT` 可改）；WebSocket 仅绑定 `127.0.0.1` 且不做鉴权，本机任意进程都可以连接并操作游戏。mod 与 MCP server 使用 **protocol 10**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。两端职责与代码结构见 [AGENTS.md](../AGENTS.md)。
+两头通信使用 **protocol 11**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。两端职责与代码结构见 [AGENTS.md](../AGENTS.md)。
 
 protocol 迭代记录：
 
@@ -31,6 +32,7 @@ protocol 迭代记录：
 - protocol 8：新增 terrain 世界查询（地面/水域/植被/生物群系）与地形统计/整备
 - protocol 9：新增 `survival` 消息族（行走/战斗/背包/挖掘/物品使用的生存工具集）
 - protocol 10：新增 `session` 消息族（主界面世界会话：列出/创建/打开世界、连接服务器、退出世界）
+- protocol 11：新增 `event` 事件流（每连接独立 streamId/seq）、`events` 订阅消息族与 `chat` 发送消息族（read_chat/send_chat/subscribe_events/read_events/watch_for）
 
 `exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
 
@@ -94,6 +96,16 @@ protocol 迭代记录：
 | `connect_server` | 【主界面】连接多人服务器（`host` 或 `host:port`，SRV 解析同游戏内菜单）；等待加入完成，失败时游戏会显示错误界面并返回 `joined:false` |
 | `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用会话工具集，即可切换存档/服务器 |
 
+### 反应式与聊天
+
+| 工具 | 说明 |
+|---|---|
+| `subscribe_events` | 配置事件采集（**全量替换**，无参数恢复默认）：`events` 选择事件类型，`entityNear` 开启实体接近雷达（半径 ≤96、可选类型/hostile、重进冷却），`blockRegions` 开启方块区域 diff（最多 4 个区域、合计 ≤4096 方块）。默认采集 chat/system/health/hurt/death/player_join/player_leave/world_join/world_leave；`events:[]` 可完全关闭 |
+| `read_events` | 带游标的事件增量读取：传上次结果的 `nextCursor` 作 `since` 只取更新事件；`types` 过滤类型；结果含 `nextCursor`（已扫描水位）、`hasMore`、`continuous`/`gaps`（断线/溢出丢失）与 `streamReset`（游标来自旧 stream）。首次使用自动安装默认订阅 |
+| `read_chat` | 聊天读取：默认只读玩家聊天，`includeSystem:true` 加系统/命令反馈消息；`since`/`limit` 同 `read_events`。每条含 `text`（展示文本）、`content`（原始内容）、`sender {name,uuid}` 或 null（未签名/插件消息）、`signed` |
+| `send_chat` | 发送聊天：无 `target` 为公开聊天（原版签名路径），有 `target` 为私聊（`/msg`）。单行 ≤256 字符，前导 `/` 被拒绝（用 `run_command`）；`accepted:true` 仅表示客户端已发送，不承诺送达/目标在线/服务器接受 |
+| `watch_for` | 一次性等待：`condition` 为预定义条件（`chat` 子串/正则/sender、`health_below`、`hurt`、`death`、`entity_near`、`player_join`/`player_leave`、`block_change` 区域），命中首条事件即返回 `{status:"matched", event, nextCursor}`。默认只等未来事件，传 `since` 先回放缓冲；`health_below`/`entity_near` 会触发即时快照，已满足的条件立即完成。`timeoutSeconds` 默认 30、上限 300，超时是正常结果；断线/离开世界/客户端取消/失效游标为错误 |
+
 ### 直通
 
 | 工具 | 说明 |
@@ -124,8 +136,8 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 |---|---|
 | 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
 | 游戏已启动但在主界面 | 动态注册**会话工具集**（`list_worlds`/`create_world`/`open_world`/`connect_server`，`menuToolkit` 为 `"enabled"`），AI 可自行创建/进入世界或连接服务器；建造/生存工具保持隐藏 |
-| 已进入世界（生存/冒险） | 切换为建造/查询工具 **和** 生存工具集（自动发送 `notifications/tools/list_changed`），返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"`，会话工具集换出（`leave_world` 仍可用） |
-| 已进入世界（创造/旁观） | 只注册建造/查询工具；生存工具集保持隐藏（`survivalToolkit` 为 `"hidden"`），提示 `/gamemode survival` 后再次调用可解锁 |
+| 已进入世界（生存/冒险） | 切换为建造/查询工具（含反应式与聊天）**和** 生存工具集（自动发送 `notifications/tools/list_changed`），返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"`，会话工具集换出（`leave_world` 仍可用） |
+| 已进入世界（创造/旁观） | 只注册建造/查询工具（含反应式与聊天）；生存工具集保持隐藏（`survivalToolkit` 为 `"hidden"`），提示 `/gamemode survival` 后再次调用可解锁 |
 | 解锁后切换游戏模式 | 下次 `get_status` 自动重新披露（生存系模式启用生存工具集，否则禁用）；`stop_actions` 始终可用，保证切换时正在执行的动作总能急停 |
 | 解锁后掉线（bridge 断开） | 自动禁用其余工具并通知客户端隐藏；重连后按当前状态恢复（主界面恢复会话工具集，在世界内恢复建造/生存工具），下次 `get_status` 再校验 |
 
@@ -152,6 +164,20 @@ eager 模式下 mod 端对在世界内调用创建/打开/连接返回明确的 
 - **Baritone 是可选前置**：未安装时全部功能可用（`walk_to` 退回原生引擎，远距离会提示），安装后（fabric mod id `baritone`）自动启用 A*；集成为反射式，不挑小版本。
 
 典型生存循环：`scan_entities` 发现僵尸 → `manage_inventory` 选好剑 → `attack_entity` 击杀 → `get_survival_state` 检查血量 → 饥饿低时 `manage_inventory` 选食物 + `use_item` → 需要补给时 `dig_block` 挖矿、`walk_to` 拾取 → 危险时 `stop_actions` 急停。
+
+## 反应式事件与聊天
+
+反应式能力把「盲轮询」升级为「事件驱动」：mod 采集游戏事件并按 WebSocket 连接推送，MCP server 保存最近 1000 条事件、提供游标读取与一次性等待。工具集在世界内所有游戏模式披露（与建造工具同组），无需 OP。
+
+- **事件流模型**：每条订阅连接拥有独立 `streamId`；事件按 `seq` 从 1 连续递增（同一连接内重新配置订阅、切换世界/维度都不重置）。游标是不透明字符串 `<streamId>:<seq>`，`since` 为排他语义；`read_events` 的 `nextCursor` 是本次扫描的水位（含被过滤的事件），避免反复扫描无关事件。断线重连后新 `streamId`、`seq` 重新从 1 开始——旧游标被报告为 `streamReset`，`continuous:false` 与 `gaps` 表示丢失范围（at-most-once；mod 不保存历史）。
+- **默认事件集**：`chat`、`system`、`health`、`hurt`、`death`、`player_join`、`player_leave`、`world_join`、`world_leave`。`entity_near` 与 `block_change` 为可选，需在 `subscribe_events` 中显式开启。
+- **聊天**：接收端注册 `CHAT`、`GAME` 与 `GAME_CANCELED`——`GAME` 与 `GAME_CANCELED` 互斥触发同一条系统消息，二者合并记录一次（被 `run_command` 隐藏的反馈以 `visible:false` 出现）。sender/content 可能为 null（未签名/插件消息）。发送端公开聊天走原版签名路径（`ClientPacketListener.sendChat`），私聊走 `/msg`；`accepted` 仅代表客户端已发送。自己发的消息不会本地伪造，经服务器回显正常采集。
+- **生命/受伤/死亡**：每 tick 对比血量/吸收值/受伤动画快照。血量变化发 `health`（`snapshot:true` 表示订阅时的即时快照）；有效生命下降或受伤动画开始发 `hurt`（`amount` 为有效下降量，可为 0）；死亡发一次 `death`。重生与维度切换会重建基线，不伪造事件；P0 不报告攻击者（客户端归因不可靠）。
+- **实体接近**：`entityNear` 开启后每 5 tick 扫描一次半径内生物（只算客户端可见实体），新进入的实体发一次 `enter`（按距离优先，每轮最多 32 条，重进冷却默认 40 tick）；持续在范围内不重复。订阅快照（`snapshot:true`）以 `transition:"snapshot"` 报告当前范围内实体且不触发重进冷却。
+- **玩家进出**：每 5 tick 对比在线玩家列表，新 UUID 发 `player_join`、消失发 `player_leave`（带最后已知名称）；改名只更新名称；首次进世界只建基线。
+- **方块区域**：每 10 tick 对订阅区域做快照 diff（只比较方块状态，不含容器/告示牌 NBT）。`block_change` 事件合并一轮内的多个变化，`changes` 最多 256 条（`truncated:true` 表示更多）、`changeCount` 为真实数量。区块未加载时跳过本轮并把未知当未知（不当作空气），基线与维度不匹配或区块卸载恢复时发 `reset:true` 事件（不触发 `watch_for(block_change)`）。
+- **watch_for**：在 MCP server 的事件流上按条件等待，命中首条匹配事件即返回；默认只等待未来事件（传 `since` 先回放缓冲）。条件所需的采集（事件类型、雷达参数、方块区域）会自动并入订阅；`health_below` 与 `entity_near` 会附带快照，因此「当前已满足」的条件立即完成。超时是正常结果（`status:"timeout"`）；bridge 断线、离开世界、客户端取消与失效游标是错误。取消信号来自 MCP 客户端的请求取消；watch 超时后订阅保持不自动回滚——用 `subscribe_events` 全量重配来停止不需要的采集。
+- **多连接**：订阅配置、stream 与 seq 按连接隔离（事件用定向 send，不走 job 式广播），多个 MCP server 可同时连接互不干扰。
 
 ## 查询与落地
 

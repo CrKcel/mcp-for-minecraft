@@ -31,6 +31,12 @@
 
 - **主界面世界管理**：列出/创建/打开单人存档、连接多人服务器、保存退出回主界面——AI 可全程自行进出世界。
 
+### 反应式与聊天
+
+- **游戏事件流**：聊天、血量/受伤/死亡、玩家进出、实体接近、方块区域变化——mod 采集推送，MCP server 按游标增量读取。
+- **聊天读写**：`read_chat` 游标读聊天（含系统消息可选）、`send_chat` 公开聊天或私聊。
+- **一次性等待**：`watch_for` 等到首个匹配事件才返回——「被攻击就逃跑」「有人说话就回应」「怪物靠近告警」「指定玩家上线」不再靠盲轮询。
+
 ### 直通与地形
 
 - **指令直通**：以玩家身份执行任意游戏指令并回收反馈。
@@ -91,6 +97,12 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 
 > 走到 (200, 64, 200)，路上攻击靠近的僵尸。
 
+> 被僵尸打就立刻跑回小屋，并在聊天里喊一声。
+
+> 盯着聊天，有人提到我的名字就回复「在」。
+
+反应式用法：`watch_for` 默认只等待未来事件（传 `since` 可回放缓冲），适合「等待 → 反应 → 再等待」的循环；`read_events`/`read_chat` 用 `nextCursor` 增量读取。事件历史保存在 MCP server 内存（最近 1000 条），断线期间的事件会丢失并以 `gaps` 标注。
+
 建造推荐流程：`inspect_terrain` / `get_heightmap` 了解地形 → `run_build_script` 传 `mode:"dryRun"` 检查统计 → `mode:"preview"` 查看预览 → 正式放置 → 不满意时 `undo_last_job` 回滚。
 
 ## 工具一览
@@ -102,6 +114,7 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 | 建造 | `run_build_script`、`get_scripting_guide`、`edit_terrain`、`undo_last_job`、`cancel_job` |
 | 生存 | `get_survival_state`、`scan_entities`、`manage_inventory`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`、`stop_actions` |
 | 会话 | `list_worlds`、`create_world`、`open_world`、`connect_server`、`leave_world` |
+| 反应式 | `subscribe_events`、`read_events`、`read_chat`、`send_chat`、`watch_for` |
 | 直通 | `run_command` |
 
 默认采用渐进式披露：启动时只暴露 `get_status`，调用后按当前状态动态解锁其余工具。完整参数说明、脚本 DSL、放置策略、投影导出与协议细节见[技术文档](docs/TECHNICAL.md)。

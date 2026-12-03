@@ -70,6 +70,8 @@ public final class StatusResponder {
             supports.addProperty("terrainQuery", true);
             supports.addProperty("litematicExport", true);
             supports.addProperty("survival", true);
+            supports.addProperty("events", true);
+            supports.addProperty("chat", true);
             supports.addProperty("baritone", BaritoneCompat.available());
             result.add("supports", supports);
             result.addProperty("minY", mc.level.getMinY());

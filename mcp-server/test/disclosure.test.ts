@@ -53,7 +53,7 @@ function modWithPlayer(player: () => PlayerState) {
     info: null,
     error: null,
     reconnectInfo: { attempt: 0, inProgress: false, scheduled: false },
-    protocol: 10,
+    protocol: 11,
     ensureConnected: async () => {},
     getPlayerState: async () => player(),
   } as unknown as ModClient;

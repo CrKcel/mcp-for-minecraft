@@ -2,7 +2,9 @@ package crkcel.mcpForMinecraft.client.net;
 
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
+import crkcel.mcpForMinecraft.client.chat.ChatService;
 import crkcel.mcpForMinecraft.client.commands.CommandService;
+import crkcel.mcpForMinecraft.client.events.EventService;
 import crkcel.mcpForMinecraft.client.jobs.JobExecutor;
 import crkcel.mcpForMinecraft.client.jobs.JobIngestion;
 import crkcel.mcpForMinecraft.client.jobs.JobProtocol;
@@ -38,6 +40,8 @@ public final class MessageRouter {
     private final CommandService commands;
     private final SurvivalService survival;
     private final SessionService session;
+    private final EventService events;
+    private final ChatService chat;
 
     public MessageRouter(
             Minecraft mc,
@@ -57,11 +61,14 @@ public final class MessageRouter {
         this.commands = new CommandService(mc, server, pauseGuard);
         this.survival = new SurvivalService(mc, server, pauseGuard);
         this.session = new SessionService(mc, server);
+        this.events = new EventService(mc, server);
+        this.chat = new ChatService(mc, server);
     }
 
     /** Explicit service initialization (global Fabric event registrations). Called once from the client init. */
     public void init() {
         commands.init();
+        events.init();
     }
 
     public void tick() {
@@ -70,6 +77,7 @@ public final class MessageRouter {
         commands.tick();
         survival.tick();
         ingestion.tick();
+        events.tick();
     }
 
     /** The MCP bridge disconnected: stop work, keep undo/recent history. */
@@ -80,8 +88,14 @@ public final class MessageRouter {
             screenshots.abort();
             commands.onBridgeDisconnect();
             survival.onBridgeDisconnect();
+            events.onBridgeDisconnect();
             screenshots.resetFreecam();
         });
+    }
+
+    /** One bridge connection closed while others (if any) stay open. */
+    public void onConnectionClosed(WebSocket connection) {
+        events.onConnectionClosed(connection);
     }
 
     /** The game left the world or the client is stopping: full reset. */
@@ -92,6 +106,7 @@ public final class MessageRouter {
             screenshots.abort();
             commands.onGameDisconnect();
             survival.onGameDisconnect();
+            events.onGameDisconnect();
             screenshots.resetFreecam();
         });
     }
@@ -132,6 +147,8 @@ public final class MessageRouter {
             case "command" -> commands.handle(connection, message);
             case "survival" -> survival.handle(connection, message);
             case "session" -> session.handle(connection, message);
+            case "events" -> events.handle(connection, message);
+            case "chat" -> chat.handle(connection, message);
             case "jobHistory" -> status.jobHistory(connection, message);
             case "ping" -> {
                 JsonObject pong = new JsonObject();

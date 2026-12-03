@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class McpWebSocketServer extends WebSocketServer {
     public static final int DEFAULT_PORT = 25585;
-    public static final int PROTOCOL = 10;
+    public static final int PROTOCOL = 11;
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/ws");
 
     private final Set<WebSocket> authenticated = ConcurrentHashMap.newKeySet();
@@ -45,7 +45,11 @@ public final class McpWebSocketServer extends WebSocketServer {
     public void onClose(WebSocket connection, int code, String reason, boolean remote) {
         authenticated.remove(connection);
         MessageRouter current = router;
-        if (current != null && authenticated.isEmpty()) {
+        if (current == null) {
+            return;
+        }
+        current.onConnectionClosed(connection);
+        if (authenticated.isEmpty()) {
             current.onBridgeDisconnect();
         }
     }
@@ -79,6 +83,8 @@ public final class McpWebSocketServer extends WebSocketServer {
             capabilities.addProperty("terrainQuery", true);
             capabilities.addProperty("survival", true);
             capabilities.addProperty("session", true);
+            capabilities.addProperty("events", true);
+            capabilities.addProperty("chat", true);
             ack.add("capabilities", capabilities);
             send(connection, ack);
             return;

@@ -469,3 +469,175 @@ export type WorldQueryResult =
   | HeightmapQueryResult
   | EntityQueryResult
   | TerrainQueryResult;
+
+// ---------------------------------------------------------------------------
+// Game events and chat (protocol 11)
+// ---------------------------------------------------------------------------
+
+export const EVENT_KINDS = [
+  "chat",
+  "system",
+  "health",
+  "hurt",
+  "death",
+  "entity_near",
+  "player_join",
+  "player_leave",
+  "block_change",
+  "world_join",
+  "world_leave",
+] as const;
+
+export type EventKind = (typeof EVENT_KINDS)[number];
+
+/** Event kinds collected by default; entity_near/block_change need an explicit subscription. */
+export const DEFAULT_EVENT_KINDS: readonly EventKind[] = [
+  "chat",
+  "system",
+  "health",
+  "hurt",
+  "death",
+  "player_join",
+  "player_leave",
+  "world_join",
+  "world_leave",
+];
+
+export interface EventSender {
+  name: string;
+  uuid: string;
+}
+
+export interface ChatEventData {
+  text: string;
+  content: string;
+  sender: EventSender | null;
+  signed: boolean;
+  sourceTs: number | null;
+}
+
+export interface SystemEventData {
+  text: string;
+  overlay: boolean;
+  visible: boolean;
+}
+
+export interface HealthEventData {
+  health: number;
+  maxHealth: number;
+  absorption: number;
+  previousHealth: number;
+  previousAbsorption: number;
+  snapshot: boolean;
+}
+
+export interface HurtEventData {
+  health: number;
+  maxHealth: number;
+  absorption: number;
+  amount: number;
+  hurtTime: number;
+}
+
+export interface DeathEventData {
+  health: number;
+  maxHealth: number;
+  pos: [number, number, number];
+}
+
+export interface EntityNearEventData {
+  uuid: string;
+  type: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  distance: number;
+  health: number;
+  maxHealth: number;
+  hostile: boolean;
+  transition: "enter" | "snapshot";
+}
+
+export interface PlayerPresenceEventData {
+  name: string;
+  uuid: string;
+}
+
+export interface BlockChangeItem {
+  x: number;
+  y: number;
+  z: number;
+  before: string | null;
+  after: string | null;
+}
+
+export interface BlockChangeEventData {
+  regionId: string;
+  from: [number, number, number];
+  to: [number, number, number];
+  changeCount: number;
+  changes: BlockChangeItem[];
+  truncated: boolean;
+  reset: boolean;
+  reason?: string;
+}
+
+export interface WorldEventData {
+  dimension: string | null;
+  reason?: string;
+}
+
+export interface GameEventMessage {
+  type: "event";
+  streamId: string;
+  seq: number;
+  ts: number;
+  tick: number;
+  event: EventKind;
+  dimension: string | null;
+  data: Record<string, any>;
+}
+
+export interface EntityNearConfig {
+  radius?: number;
+  type?: string;
+  hostile?: boolean;
+  cooldownTicks?: number;
+}
+
+export interface BlockRegionConfig {
+  id?: string;
+  from: [number, number, number];
+  to: [number, number, number];
+}
+
+export interface EventSubscriptionConfig {
+  events?: EventKind[];
+  entityNear?: EntityNearConfig | null;
+  blockRegions?: BlockRegionConfig[];
+}
+
+export interface EventSubscriptionState {
+  events: EventKind[];
+  entityNear: (Required<Pick<EntityNearConfig, "radius" | "cooldownTicks">> & EntityNearConfig) | null;
+  blockRegions: Array<{ id: string; from: [number, number, number]; to: [number, number, number] }>;
+}
+
+export interface EventsResult {
+  op: "subscribe" | "status";
+  streamId: string;
+  seq: number;
+  cursor: string;
+  inWorld: boolean;
+  dimension: string | null;
+  subscription: EventSubscriptionState;
+  blockStatus: Array<{ id: string; active: boolean; stale: boolean; unloadedChunks: number }>;
+}
+
+export interface ChatSendResult {
+  accepted: boolean;
+  mode: "public" | "private";
+  target?: string;
+}
+

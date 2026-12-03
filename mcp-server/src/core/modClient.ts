@@ -4,6 +4,9 @@ import type {
   Palette,
 } from "./domain.js";
 import type {
+  ChatSendResult,
+  EventSubscriptionConfig,
+  EventsResult,
   JobHistoryResult,
   JobResult,
   LitematicExportResult,
@@ -16,6 +19,14 @@ import type {
 } from "./protocol.js";
 import { BridgeConnection } from "./bridge/connection.js";
 import { JobTracker } from "./bridge/jobs.js";
+import {
+  EventHub,
+  type EventReadQuery,
+  type EventReadResult,
+  type WatchCondition,
+  type WatchOptions,
+  type WatchOutcome,
+} from "./bridge/events.js";
 
 const PALETTE_TTL_MS = 10 * 60 * 1000;
 
@@ -39,6 +50,7 @@ export interface ReconnectInfo {
 export class ModClient {
   private readonly connection = new BridgeConnection();
   private readonly jobs = new JobTracker(this.connection);
+  private readonly events = new EventHub(this.connection);
   private paletteCache: { palette: Palette; at: number } | null = null;
 
   constructor() {
@@ -153,5 +165,35 @@ export class ModClient {
 
   async screenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {
     return this.connection.request<ScreenshotResult>({ type: "screenshot", ...options }, 30000);
+  }
+
+  /** Sends a public chat message, or a private one when target is set. */
+  async sendChat(message: string, target?: string): Promise<ChatSendResult> {
+    const payload: Record<string, unknown> = { type: "chat", op: "send", message };
+    if (target !== undefined) {
+      payload.target = target;
+    }
+    return this.connection.request<ChatSendResult>(payload, 15000);
+  }
+
+  subscribeEvents(config: EventSubscriptionConfig): Promise<EventsResult> {
+    return this.events.subscribeEvents(config);
+  }
+
+  getEventStatus(): Promise<EventsResult> {
+    return this.events.status();
+  }
+
+  readEvents(query: EventReadQuery = {}): Promise<EventReadResult> {
+    return this.events.readEvents(query);
+  }
+
+  watchFor(condition: WatchCondition, options: WatchOptions): Promise<WatchOutcome> {
+    return this.events.watch(condition, options);
+  }
+
+  /** Rejects pending watchers (auxiliary shutdown hook; connection.stop() covers transport). */
+  stopEvents(): void {
+    this.events.stop();
   }
 }

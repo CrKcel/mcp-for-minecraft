@@ -37,7 +37,15 @@ const WORKFLOW_HINT =
   "walk_to/follow_entity (movement, optional Baritone A* when that mod is installed), attack_entity (approach + " +
   "charged melee swings), use_item (eat/drink/bow), interact_block (doors/chests), place_block (bridging/towers), " +
   "dig_block (survival-timed mining) and stop_actions (emergency stop). One sustained action runs at a time; " +
-  "everything obeys survival rules.";
+  "everything obeys survival rules. " +
+  "Reactive play: read_chat reads recent chat (cursor-based, includeSystem optionally) and send_chat talks " +
+  "publicly or whispers a target; read_events incrementally reads game events (chat, vitals, hurt/death, player " +
+  "presence, entity proximity, watched block regions) by passing nextCursor as `since`; subscribe_events " +
+  "reconfigures what is collected (entity proximity and block regions are opt-in). watch_for is a one-shot wait " +
+  "that returns when a condition matches — use it for “alert when hurt, then flee”, “reply when someone talks”, " +
+  "“warn when a hostile mob approaches” or “know when a player joins”; it waits for future events by default " +
+  "(pass `since` to replay buffered history) and timing out is a normal result, so loop with short timeouts " +
+  "instead of very long waits.";
 
 const mod = new ModClient();
 const server = new McpServer(

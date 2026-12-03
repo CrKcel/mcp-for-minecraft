@@ -48,10 +48,17 @@ export class BridgeConnection {
   private peerAlive = true;
   private readonly disconnectListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<() => void>();
+  private readonly eventListeners = new Set<(message: Record<string, any>) => void>();
   private delegate: BridgeEventHandler | null = null;
 
   setDelegate(delegate: BridgeEventHandler): void {
     this.delegate = delegate;
+  }
+
+  /** Registers a game-event push listener; returns an unsubscribe function. */
+  onEvent(listener: (message: Record<string, any>) => void): () => void {
+    this.eventListeners.add(listener);
+    return () => this.eventListeners.delete(listener);
   }
 
   get connected(): boolean {
@@ -210,6 +217,11 @@ export class BridgeConnection {
     } catch {
       return;
     }
+    this.dispatchMessage(message, handshakeResolve);
+  }
+
+  /** Routes one decoded message; extracted so push-event dispatch is unit-testable without a socket. */
+  dispatchMessage(message: Record<string, any>, handshakeResolve?: () => void): void {
     switch (message.type) {
       case "helloAck": {
         const isReconnect = this.hasConnectedOnce;
@@ -226,6 +238,16 @@ export class BridgeConnection {
         handshakeResolve?.();
         if (isReconnect) {
           this.notifyReconnect();
+        }
+        return;
+      }
+      case "event": {
+        for (const listener of this.eventListeners) {
+          try {
+            listener(message);
+          } catch (error) {
+            console.error("[mcp-for-minecraft] failed to handle game event", error);
+          }
         }
         return;
       }
