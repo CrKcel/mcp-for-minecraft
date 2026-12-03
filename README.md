@@ -109,4 +109,5 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 ## 文档
 
 - [技术文档](docs/TECHNICAL.md)：MCP 工具详解、渐进式披露、脚本 DSL、装饰、地形、预览与诊断、放置策略、投影导出、沙箱、CI/CD、TODO
+- [路线图](docs/ROADMAP.md)：能力缺口分析、Todo List（P0–P3）与版本规划
 - [AGENTS.md](AGENTS.md)：开发命令与代码结构约定
