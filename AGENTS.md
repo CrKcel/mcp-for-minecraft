@@ -22,7 +22,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 **两端必须同步改、同步重建**：WebSocket 协议版本 10 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/bridge/protocol.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
-README「MCP 工具」一节的 protocol 说明也要更新。
+docs/TECHNICAL.md 的 protocol 说明也要更新。
 
 - **mod**（`src/client/java/crkcel/mcpForMinecraft/client/`，loom 分离 source set，逻辑全在 client 端；
   编译任务为 `compileClientJava`，不是 `compileJava`）
