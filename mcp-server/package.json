@@ -15,7 +15,7 @@
     "check": "tsc --noEmit",
     "pretest": "npm run build:vendor",
     "test": "tsx --test test/*.test.ts",
-    "build:dsl": "node scripts/build-dsl.mjs"
+    "build:dsl": "esbuild src/capabilities/build/dsl/index.js --bundle --format=iife --outfile=vendor/dsl.iife.js --log-level=warning"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
