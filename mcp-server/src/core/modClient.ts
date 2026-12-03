@@ -1,17 +1,19 @@
 import type {
   Bounds,
-  JobHistoryResult,
   JobPayload,
+  Palette,
+} from "./domain.js";
+import type {
+  JobHistoryResult,
   JobResult,
   LitematicExportResult,
-  Palette,
   PlayerState,
   RunCommandResult,
   ScreenshotOptions,
   ScreenshotResult,
   UndoResult,
   WorldQueryResult,
-} from "./types.js";
+} from "./protocol.js";
 import { BridgeConnection } from "./bridge/connection.js";
 import { JobTracker } from "./bridge/jobs.js";
 

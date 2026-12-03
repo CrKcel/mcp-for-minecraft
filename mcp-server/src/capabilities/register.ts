@@ -1,16 +1,16 @@
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ModClient } from "../../core/modClient.js";
-import { sessionToolDefinitions } from "../session/sessionTools.js";
-import { survivalToolDefinitions } from "../survival/survivalTools.js";
-import type { ToolDefinition, ToolSummary } from "../../shared/toolkit.js";
-import { buildToolDefinitions } from "./buildTool.js";
-import { captureToolDefinitions } from "../perception/captureTool.js";
-import { guideToolDefinitions } from "./guide.js";
-import { jobControlToolDefinitions, jobHistoryToolDefinitions } from "./jobTools.js";
-import { paletteToolDefinitions } from "../perception/paletteTool.js";
-import { playerToolDefinitions } from "../perception/playerTool.js";
-import { queryToolDefinitions } from "../perception/queryTools.js";
-import { terrainToolDefinitions } from "./terrainTool.js";
+import type { ModClient } from "../core/modClient.js";
+import { sessionToolDefinitions } from "./session/sessionTools.js";
+import { survivalToolDefinitions } from "./survival/survivalTools.js";
+import type { ToolDefinition, ToolSummary } from "../shared/toolkit.js";
+import { buildToolDefinitions } from "./build/buildTool.js";
+import { captureToolDefinitions } from "./perception/captureTool.js";
+import { guideToolDefinitions } from "./build/guide.js";
+import { jobControlToolDefinitions, jobHistoryToolDefinitions } from "./build/jobTools.js";
+import { paletteToolDefinitions } from "./perception/paletteTool.js";
+import { playerToolDefinitions } from "./perception/playerTool.js";
+import { queryToolDefinitions } from "./perception/queryTools.js";
+import { terrainToolDefinitions } from "./build/terrainTool.js";
 
 /** All world tools in their original registration order (session → build/query → survival). */
 function worldToolDefinitions(mod: ModClient): ToolDefinition[] {

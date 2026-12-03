@@ -12,7 +12,7 @@ import {
   schemaAllows,
   type ParsedState,
 } from "./blockSpec.js";
-import type { Bounds, Op, Palette, PaletteEntry, WorldSample } from "../../core/types.js";
+import type { Bounds, Op, Palette, PaletteEntry, WorldSample } from "../../core/domain.js";
 
 /**
  * Host-side derived-state pass. It fills properties that depend on the final

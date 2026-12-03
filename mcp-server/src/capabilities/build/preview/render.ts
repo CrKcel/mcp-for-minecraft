@@ -1,6 +1,6 @@
 import { parseHex } from "../color.js";
 import { baseBlockId, isAirBlock } from "../blockSpec.js";
-import type { Bounds, Op, Palette } from "../../../core/types.js";
+import type { Bounds, Op, Palette } from "../../../core/domain.js";
 import { boundsOf, previewBlockAlpha, previewBlockBoxes } from "./geometry.js";
 import { encodePng } from "./png.js";
 

@@ -1,5 +1,5 @@
-import { terrainIndex } from "./terrain.js";
-import type { TerrainSample } from "../../core/types.js";
+import { sortedMedian, terrainIndex } from "./terrain.js";
+import type { TerrainSample } from "../../core/domain.js";
 
 /**
  * Terraform planning: sample-region math and the guest-script snippet generator
@@ -105,9 +105,5 @@ export function pickTerraformGround(
   if (mode === "max") {
     return values[values.length - 1];
   }
-  const middle = Math.floor(values.length / 2);
-  const median = values.length % 2 === 1
-    ? values[middle]
-    : (values[middle - 1] + values[middle]) / 2;
-  return Math.round(median);
+  return Math.round(sortedMedian(values) as number);
 }

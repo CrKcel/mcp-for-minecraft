@@ -1,4 +1,4 @@
-import type { PaletteEntry } from "../../core/types.js";
+import type { PaletteEntry } from "../../core/domain.js";
 
 /**
  * Shared block-spec parsing and block-kind heuristics. One canonical copy of the

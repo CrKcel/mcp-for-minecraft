@@ -11,7 +11,8 @@ import {
 import type { ModClient } from "../../core/modClient.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult } from "../../shared/toolResults.js";
-import type { Bounds, ScreenshotResult } from "../../core/types.js";
+import type { Bounds } from "../../core/domain.js";
+import type { ScreenshotResult } from "../../core/protocol.js";
 import { boundsFromCorners, fitMultiViewSize } from "../build/helpers.js";
 
 interface InsideRetryOptions {

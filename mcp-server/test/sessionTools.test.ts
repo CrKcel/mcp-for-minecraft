@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { ModClient } from "../src/core/modClient.js";
-import type { PlayerState } from "../src/core/types.js";
+import type { PlayerState } from "../src/core/protocol.js";
 import { sessionToolDefinitions, sessionWaitConfig } from "../src/capabilities/session/sessionTools.js";
 
 interface Recorded {

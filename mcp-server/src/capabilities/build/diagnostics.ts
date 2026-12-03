@@ -1,5 +1,6 @@
 import { baseBlockId, isAirBlock } from "./blockSpec.js";
-import type { Bounds, Op, OpSummary, PlayerOverlap, PlayerState } from "../../core/types.js";
+import type { Bounds, Op, OpSummary, PlayerOverlap } from "../../core/domain.js";
+import type { PlayerState } from "../../core/protocol.js";
 
 export function summarizeOps(
   ops: Op[],

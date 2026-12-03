@@ -2,8 +2,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "../../core/modClient.js";
 import { survivalToolkitActive } from "../survival/survivalTools.js";
 import { textResult } from "../../shared/toolResults.js";
-import type { PlayerState } from "../../core/types.js";
-import { describeWorldTools } from "../build/register.js";
+import type { PlayerState } from "../../core/protocol.js";
+import { describeWorldTools } from "../register.js";
 
 const OFFLINE_HINT =
   "Minecraft is not reachable. Start the game with the mcp-for-minecraft mod, enter a world, " +

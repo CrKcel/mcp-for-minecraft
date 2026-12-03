@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { ModClient } from "../../core/modClient.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult, textResult } from "../../shared/toolResults.js";
-import type { ListSavesResult, PlayerState, SessionActionResult } from "../../core/types.js";
+import type { ListSavesResult, PlayerState, SessionActionResult } from "../../core/protocol.js";
 
 /**
  * World-session tools. They act while NO world is loaded (title screen): listing

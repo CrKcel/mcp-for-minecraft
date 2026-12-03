@@ -1,4 +1,4 @@
-import type { DataOp, EntityOp, Op } from "./types.js";
+import type { DataOp, EntityOp, Op } from "./domain.js";
 
 export interface PackedOps {
   blockTable: string[];

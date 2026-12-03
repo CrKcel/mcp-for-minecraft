@@ -1,5 +1,6 @@
 import { baseBlockId } from "./blockSpec.js";
-import type { TerrainQueryResult, TerrainSample } from "../../core/types.js";
+import type { TerrainSample } from "../../core/domain.js";
+import type { TerrainQueryResult } from "../../core/protocol.js";
 
 export interface TerrainWarning {
   code: string;
@@ -132,15 +133,17 @@ export function validateTerrainSample(value: unknown): asserts value is TerrainS
       || !Array.isArray(sample.to) || sample.to.length !== 2) {
     throw new Error("terrain sample must have from/to [x,z]");
   }
-  if (!Number.isInteger(sample.step) || (sample.step ?? 0) < 1) {
+  const step = sample.step;
+  if (typeof step !== "number" || !Number.isInteger(step) || step < 1) {
     throw new Error("terrain sample step must be a positive integer");
   }
   const width = sample.width;
   const depth = sample.depth;
-  if (!Number.isInteger(width) || (width ?? 0) < 1 || !Number.isInteger(depth) || (depth ?? 0) < 1) {
+  if (typeof width !== "number" || !Number.isInteger(width) || width < 1
+      || typeof depth !== "number" || !Number.isInteger(depth) || depth < 1) {
     throw new Error("terrain sample width/depth must be positive integers");
   }
-  const size = (width as number) * (depth as number);
+  const size = width * depth;
   for (const key of ["groundY", "topY", "waterDepth", "surface"] as const) {
     const array = sample[key];
     if (!Array.isArray(array) || array.length !== size) {
@@ -188,8 +191,18 @@ export function terrainSampleFromResult(result: TerrainQueryResult): TerrainSamp
   return sample;
 }
 
-export function terrainIndex(sample: TerrainSample, x: number, z: number): number {
-  const dx = x - sample.from[0];
+/** Median of an ascending-sorted array; null when empty. Shared by terrain analysis and terraform target selection. */
+export function sortedMedian(values: number[]): number | null {
+  if (values.length === 0) {
+    return null;
+  }
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 === 1
+    ? values[middle]
+    : (values[middle - 1] + values[middle]) / 2;
+}
+
+export function terrainIndex(sample: TerrainSample, x: number, z: number): number {  const dx = x - sample.from[0];
   const dz = z - sample.from[1];
   if (dx < 0 || dz < 0 || dx % sample.step !== 0 || dz % sample.step !== 0) {
     return -1;
@@ -296,15 +309,7 @@ export function analyzeTerrain(
   const histogramEntries = [...histogram.entries()]
     .map(([y, count]) => ({ y, count }))
     .sort((a, b) => a.y - b.y);
-  const medianValue = (() => {
-    if (heights.length === 0) {
-      return null;
-    }
-    const mid = Math.floor(heights.length / 2);
-    return heights.length % 2 === 1
-      ? heights[mid]
-      : (heights[mid - 1] + heights[mid]) / 2;
-  })();
+  const medianValue = sortedMedian(heights);
   const heightMin = heights.length ? heights[0] : null;
   const heightMax = heights.length ? heights[heights.length - 1] : null;
   const heightMean = heights.length

@@ -1,15 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { packJobChunks } from "../opCodec.js";
+import type { Bounds, JobPayload } from "../domain.js";
 import type {
-  Bounds,
-  JobPayload,
   JobResult,
   JobSafety,
   LitematicExportResult,
   UndoResult,
-} from "../types.js";
+} from "../protocol.js";
 import type { BridgeEventHandler, BridgeConnection } from "./connection.js";
-import { CHUNK_SIZE } from "./protocol.js";
+import { CHUNK_SIZE } from "./constants.js";
 
 /**
  * Job/undo lifecycle: the tracked job states, the streamed build/export

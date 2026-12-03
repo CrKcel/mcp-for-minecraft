@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ModClient } from "../core/modClient.js";
-import type { PlayerState } from "../core/types.js";
+import type { PlayerState } from "../core/protocol.js";
 
 /**
  * Shared tool-result and guard helpers used by every tool module (world build /

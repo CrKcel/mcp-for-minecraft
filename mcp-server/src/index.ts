@@ -2,8 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ModClient } from "./core/modClient.js";
-import { DisclosureController } from "./core/disclosure.js";
-import { registerStatusTool } from "./capabilities/build/index.js";
+import { DisclosureController, registerStatusTool } from "./capabilities/index.js";
 
 const eagerTools = /^(1|true|yes|on)$/i.test((process.env.MCP_MC_EAGER ?? "").trim());
 

@@ -1,5 +1,5 @@
 import WebSocket from "ws";
-import { PROTOCOL } from "./protocol.js";
+import { PROTOCOL } from "./constants.js";
 
 /**
  * WebSocket transport: connect/handshake/heartbeat/reconnect, the pending-RPC

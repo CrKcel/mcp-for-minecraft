@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { solveStates, type AutoStateStats } from "./stateSolver.js";
 import { validateTerrainSample } from "./terrain.js";
-import type { Bounds, DataOp, EntityOp, Op, Palette, PlayerState, WorldSample } from "../../core/types.js";
+import type { Bounds, DataOp, EntityOp, Op, Palette, WorldSample } from "../../core/domain.js";
+import type { PlayerState } from "../../core/protocol.js";
 
 let threeSource: string | null | undefined;
 

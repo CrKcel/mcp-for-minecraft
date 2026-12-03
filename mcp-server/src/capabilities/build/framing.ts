@@ -1,4 +1,4 @@
-import type { Bounds } from "../../core/types.js";
+import type { Bounds } from "../../core/domain.js";
 
 export type ExteriorViewDirection = "south" | "north" | "east" | "west" | "top" | "iso";
 export type ViewDirection = ExteriorViewDirection | "inside";

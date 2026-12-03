@@ -410,12 +410,7 @@ public final class JobExecutor implements JobStatus {
                         var previous = mc.level.getBlockState(op.pos());
                         activeJournal.record(op.pos(), previous);
                         if (previous.getBlock() instanceof EntityBlock) {
-                            BlockEntity blockEntity = mc.level.getBlockEntity(op.pos());
-                            if (blockEntity != null) {
-                                activeJournal.recordBe(
-                                        op.pos(),
-                                        blockEntity.saveWithFullMetadata(mc.level.registryAccess()));
-                            }
+                            journalBlockEntity(op.pos());
                         }
                     } catch (RuntimeException ignored) {
                         // command mode has no server-side API; undo stays best-effort on the client
@@ -463,16 +458,7 @@ public final class JobExecutor implements JobStatus {
                         journalIncomplete = true;
                         continue;
                     }
-                    try {
-                        BlockEntity blockEntity = mc.level.getBlockEntity(op.pos());
-                        if (blockEntity != null) {
-                            activeJournal.recordBe(
-                                    op.pos(),
-                                    blockEntity.saveWithFullMetadata(mc.level.registryAccess()));
-                        }
-                    } catch (RuntimeException ignored) {
-                        // command mode has no server-side API; best-effort on the client
-                    }
+                    journalBlockEntity(op.pos());
                 }
             }
         }, (job, batch, size) -> strategy.applyData(batch, result -> {
@@ -1022,8 +1008,20 @@ public final class JobExecutor implements JobStatus {
         return mc.level == null || !mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
+    /** Records the current block entity NBT into the undo journal; best-effort in command mode. */
+    private void journalBlockEntity(BlockPos pos) {
+        try {
+            BlockEntity blockEntity = mc.level.getBlockEntity(pos);
+            if (blockEntity != null) {
+                activeJournal.recordBe(pos, blockEntity.saveWithFullMetadata(mc.level.registryAccess()));
+            }
+        } catch (RuntimeException ignored) {
+            // command mode has no server-side API; undo stays best-effort on the client
+        }
+    }
+
     private String dimension() {
-        return mc.level == null ? "unknown" : mc.level.dimension().identifier().toString();
+        return ClientState.dimensionId(mc);
     }
 
     private boolean pausedOrUnfocused() {

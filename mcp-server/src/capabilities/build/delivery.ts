@@ -5,7 +5,8 @@ import type { ModClient } from "../../core/modClient.js";
 import { renderIsometric } from "./preview/render.js";
 import type { SandboxResult } from "./sandbox.js";
 import { errorResult, textResult } from "../../shared/toolResults.js";
-import type { BlockQueryResult, Op, Palette, PlayerState } from "../../core/types.js";
+import type { Op, Palette } from "../../core/domain.js";
+import type { BlockQueryResult, PlayerState } from "../../core/protocol.js";
 import { autoStateHint, boundsFromCorners, compactToOps, decorSummary, expandBounds } from "./helpers.js";
 
 const SKIP_HINTS: Record<string, string> = {
@@ -67,6 +68,50 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     ...(result.autoState?.warnings ?? []),
   ];
   const decor = decorSummary(result.dataOps, result.entityOps);
+  const autoHint = autoStateHint(result.autoState);
+
+  /** Op-count fields every build response shares. */
+  const summaryFields = {
+    blocks: summary.blocks,
+    nonAir: summary.nonAir,
+    air: summary.air,
+    counts: summary.counts,
+    distinct: summary.distinct,
+    duplicateWrites: summary.duplicateWrites,
+    internalOverwrites: summary.internalOverwrites,
+  };
+  /** Sandbox provenance every build response shares. */
+  const provenance = {
+    worldSample: worldMeta,
+    origin: result.origin,
+    anchorApplied: result.anchorApplied,
+    bbox: result.bbox,
+    playerBlock: result.playerBlock,
+    playerOverlap: overlap,
+    decor,
+    autoState: result.autoState,
+    logs: result.logs,
+  };
+
+  const attachHints = (response: Record<string, unknown>, hints: string[]): Record<string, unknown> => {
+    if (hints.length > 0) {
+      response.hint = hints.join(" ");
+    }
+    return response;
+  };
+
+  const pushAnchorHint = (hints: string[], noun: "builds" | "exports"): void => {
+    if (result.anchorApplied) {
+      return;
+    }
+    hints.push(
+      noun === "builds"
+        ? "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
+          "Pass anchor for reproducible builds."
+        : "No anchor was provided; b.origin() was the player position snapshot at script start. " +
+          "Pass anchor for reproducible exports.",
+    );
+  };
 
   if (result.error) {
     return textResult({
@@ -75,28 +120,14 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       error: result.error,
       errorLocation: result.errorLocation,
       errorStack: result.errorStack,
-      blocks: summary.blocks,
-      nonAir: summary.nonAir,
-      air: summary.air,
-      counts: summary.counts,
-      distinct: summary.distinct,
-      duplicateWrites: summary.duplicateWrites,
-      internalOverwrites: summary.internalOverwrites,
-      worldSample: worldMeta,
-      origin: result.origin,
-      anchorApplied: result.anchorApplied,
-      bbox: result.bbox,
-      playerBlock: result.playerBlock,
-      playerOverlap: overlap,
-      decor,
-      autoState: result.autoState,
+      ...summaryFields,
+      ...provenance,
       warnings: [...warnings, "The script threw; no blocks or decorations were placed.", ...extraHints],
-      logs: result.logs,
       hint: "Fix the script error and retry.",
     });
   }
   if (result.ops.length === 0 && result.dataOps.length === 0 && result.entityOps.length === 0) {
-    return textResult({
+    const response: Record<string, unknown> = {
       ...extraResponse,
       message: "The script produced no blocks or decorations.",
       origin: result.origin,
@@ -107,8 +138,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       stats: result.stats,
       autoState: result.autoState,
       logs: result.logs,
-      ...(extraHints.length > 0 ? { hint: extraHints.join(" ") } : {}),
-    });
+    };
+    return textResult(attachHints(response, [...extraHints]));
   }
   if (preview) {
     const previewView = preview.view ?? "iso";
@@ -186,13 +217,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     const response: Record<string, unknown> = {
       preview: true,
       ...extraResponse,
-      blocks: summary.blocks,
-      nonAir: summary.nonAir,
-      air: summary.air,
-      counts: summary.counts,
-      distinct: summary.distinct,
-      duplicateWrites: summary.duplicateWrites,
-      internalOverwrites: summary.internalOverwrites,
+      ...summaryFields,
       worldSample: worldMeta,
       strategy: player.strategy,
       origin: result.origin,
@@ -219,11 +244,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     };
     const hints: string[] = [
       "This is a preview; no blocks were placed. Re-run with mode:\"place\" to build.",
+      ...previewHints,
     ];
-    if (previewHints.length > 0) {
-      hints.push(...previewHints);
-    }
-    const autoHint = autoStateHint(result.autoState);
     if (autoHint) {
       hints.push(autoHint);
     }
@@ -240,15 +262,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
           : "HTML preview requested but vendor/three.iife.js is unavailable; run npm run build:vendor.",
       );
     }
-    if (!result.anchorApplied) {
-      hints.push(
-        "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
-          "Pass anchor for reproducible builds.",
-      );
-    }
-    if (hints.length > 0) {
-      response.hint = hints.join(" ");
-    }
+    pushAnchorHint(hints, "builds");
+    attachHints(response, hints);
     return {
       content: [
         { type: "image" as const, data: rendered.png.toString("base64"), mimeType: "image/png" },
@@ -260,13 +275,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     const response: Record<string, unknown> = {
       dryRun: true,
       ...extraResponse,
-      blocks: summary.blocks,
-      nonAir: summary.nonAir,
-      air: summary.air,
-      counts: summary.counts,
-      distinct: summary.distinct,
-      duplicateWrites: summary.duplicateWrites,
-      internalOverwrites: summary.internalOverwrites,
+      ...summaryFields,
       worldSample: worldMeta,
       maxOps: result.stats.maxOps,
       opsUsed: result.stats.ops,
@@ -284,24 +293,15 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       logs: result.logs,
     };
     const hints: string[] = [...extraHints];
-    if (!result.anchorApplied) {
-      hints.push(
-        "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
-          "Pass anchor for reproducible builds.",
-      );
-    }
+    pushAnchorHint(hints, "builds");
     hints.push(
       "Dry-run checks block ids only. Property validity and decoration NBT/entity ids are confirmed by the game " +
         "on submission; use query_blocks first to inspect existing blocks.",
     );
-    const autoHint = autoStateHint(result.autoState);
     if (autoHint) {
       hints.push(autoHint);
     }
-    if (hints.length > 0) {
-      response.hint = hints.join(" ");
-    }
-    return textResult(response);
+    return textResult(attachHints(response, hints));
   }
 
   const canPlace = player.strategy === "direct" || player.strategy === "command";
@@ -387,19 +387,9 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     if (decor.entityOps > 0) {
       hints.push(`${decor.entityOps} decoration entities are included in the projection file.`);
     }
-    if (!result.anchorApplied) {
-      hints.push(
-        "No anchor was provided; b.origin() was the player position snapshot at script start. " +
-          "Pass anchor for reproducible exports.",
-      );
-    }
-    if (exportWarnings.length > 0) {
-      hints.push(...exportWarnings);
-    }
-    if (hints.length > 0) {
-      response.hint = hints.join(" ");
-    }
-    return textResult(response);
+    pushAnchorHint(hints, "exports");
+    hints.push(...exportWarnings);
+    return textResult(attachHints(response, hints));
   }
 
   if (player.strategy === "command" && result.entityOps.length > 0) {
@@ -430,7 +420,6 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     logs: result.logs,
   };
   const hints: string[] = [...extraHints];
-  const autoHint = autoStateHint(result.autoState);
   if (autoHint) {
     hints.push(autoHint);
   }
@@ -468,17 +457,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
         "Verify with query_blocks or focus the game window before capture_view.",
     );
   }
-  if (!result.anchorApplied) {
-    hints.push(
-      "No anchor was provided; b.origin() was the player position snapshot at script start. " +
-        "Pass anchor for reproducible builds.",
-    );
-  }
-  if (mergedWarnings.length > 0) {
-    hints.push(...mergedWarnings);
-  }
-  if (hints.length > 0) {
-    response.hint = hints.join(" ");
-  }
-  return textResult(response);
+  pushAnchorHint(hints, "builds");
+  hints.push(...mergedWarnings);
+  return textResult(attachHints(response, hints));
 }

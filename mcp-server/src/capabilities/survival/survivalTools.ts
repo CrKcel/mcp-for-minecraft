@@ -9,7 +9,7 @@ import type {
   SurvivalEntity,
   SurvivalInventory,
   SurvivalState,
-} from "../../core/types.js";
+} from "../../core/protocol.js";
 
 /**
  * Survival-mode tools. They drive the actual player client — synthetic key input,

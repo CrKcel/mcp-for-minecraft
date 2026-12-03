@@ -1,5 +1,4 @@
 import type {
-  BlockQueryResult,
   Bounds,
   CompactBlockSample,
   DataOp,
@@ -7,7 +6,8 @@ import type {
   Op,
   Palette,
   PaletteEntry,
-} from "../../core/types.js";
+} from "../../core/domain.js";
+import type { BlockQueryResult } from "../../core/protocol.js";
 
 /** Shared helper functions for the world tool modules. */
 

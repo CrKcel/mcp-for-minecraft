@@ -1,8 +1,8 @@
 import type { McpServer, RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { ModClient } from "./modClient.js";
-import type { PlayerState } from "./types.js";
-import { registerWorldTools, type RegisteredWorldTools } from "../capabilities/build/index.js";
-import { survivalToolkitActive } from "../capabilities/survival/survivalTools.js";
+import type { ModClient } from "../core/modClient.js";
+import type { PlayerState } from "../core/protocol.js";
+import { registerWorldTools, type RegisteredWorldTools } from "./register.js";
+import { survivalToolkitActive } from "./survival/survivalTools.js";
 
 /**
  * Progressive-disclosure controller for the world tools. Tools are registered once on

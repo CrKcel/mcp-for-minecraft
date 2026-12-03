@@ -1,6 +1,7 @@
 import { terrainSampleFromResult } from "./terrain.js";
 import type { ModClient } from "../../core/modClient.js";
-import type { BlockQueryResult, HeightmapQueryResult, TerrainSample, WorldSample } from "../../core/types.js";
+import type { TerrainSample, WorldSample } from "../../core/domain.js";
+import type { BlockQueryResult, HeightmapQueryResult } from "../../core/protocol.js";
 import { compactToSample } from "./helpers.js";
 
 /**

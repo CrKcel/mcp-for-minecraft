@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runBuildScriptInline } from "../src/capabilities/build/sandbox.js";
-import type { Palette, PaletteEntry, TerrainSample } from "../src/core/types.js";
+import type { Palette, PaletteEntry, TerrainSample } from "../src/core/domain.js";
 
 const ids = [
   "minecraft:stone",

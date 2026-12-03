@@ -173,7 +173,7 @@ public final class JobIngestion {
             JobProtocol.addWarnings(queued, safety.warnings());
             queued.add("safety", safety.toJson());
             server.send(connection, queued);
-            String dimension = mc.level == null ? "unknown" : mc.level.dimension().identifier().toString();
+            String dimension = ClientState.dimensionId(mc);
             executor.submit(new BuildJob(
                     jobId,
                     dimension,
@@ -276,7 +276,7 @@ public final class JobIngestion {
     }
 
     private void recordExport(String jobId, LitematicExporter.ExportResult result, long startedAt) {
-        String dimension = mc.level == null ? "unknown" : mc.level.dimension().identifier().toString();
+        String dimension = ClientState.dimensionId(mc);
         executor.recentJobs().add(RecentJobs.Entry.builder()
                 .jobId(jobId)
                 .kind("export")

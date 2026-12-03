@@ -1,12 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { registerWorldTools } from "../src/capabilities/build/index.js";
-import type {
-  Palette,
-  PaletteEntry,
-  PlayerState,
-  TerrainQueryResult,
-} from "../src/core/types.js";
+import { registerWorldTools } from "../src/capabilities/index.js";
+import type { Palette, PaletteEntry } from "../src/core/domain.js";
+import type { PlayerState, TerrainQueryResult } from "../src/core/protocol.js";
 
 process.env.MCP_MC_SANDBOX_INLINE = "1";
 

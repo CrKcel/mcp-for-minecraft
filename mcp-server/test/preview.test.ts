@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { previewBlockAlpha, previewBlockBoxes } from "../src/capabilities/build/preview/geometry.js";
 import { renderIsometric } from "../src/capabilities/build/preview/render.js";
-import type { Op, Palette } from "../src/core/types.js";
+import type { Op, Palette } from "../src/core/domain.js";
 
 const palette: Palette = {
   mc: "test",

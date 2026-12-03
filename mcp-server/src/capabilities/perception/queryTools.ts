@@ -8,7 +8,7 @@ import type {
   EntityQueryResult,
   HeightmapQueryResult,
   TerrainQueryResult,
-} from "../../core/types.js";
+} from "../../core/protocol.js";
 import { MAX_TERRAFORM_SAMPLES } from "../build/terraform.js";
 import { fetchTerrainSample } from "../build/worldSample.js";
 

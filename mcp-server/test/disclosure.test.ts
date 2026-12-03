@@ -2,9 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "../src/core/modClient.js";
-import type { PlayerState } from "../src/core/types.js";
-import { DisclosureController } from "../src/core/disclosure.js";
-import { describeWorldTools, registerStatusTool } from "../src/capabilities/build/index.js";
+import type { PlayerState } from "../src/core/protocol.js";
+import { DisclosureController } from "../src/capabilities/disclosure.js";
+import { describeWorldTools, registerStatusTool } from "../src/capabilities/index.js";
 
 process.env.MCP_MC_SANDBOX_INLINE = "1";
 

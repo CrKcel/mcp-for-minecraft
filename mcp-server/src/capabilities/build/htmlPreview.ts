@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseHex } from "./color.js";
 import { baseBlockId, isAirBlock } from "./blockSpec.js";
 import { previewBlockBoxes } from "./preview/geometry.js";
-import type { Bounds, Op, Palette } from "../../core/types.js";
+import type { Bounds, Op, Palette } from "../../core/domain.js";
 
 let threeSource: string | null | undefined;
 const previewDirs: string[] = [];

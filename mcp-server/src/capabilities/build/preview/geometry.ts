@@ -1,5 +1,5 @@
 import { baseBlockId } from "../blockSpec.js";
-import type { Bounds, Op } from "../../../core/types.js";
+import type { Bounds, Op } from "../../../core/domain.js";
 
 /**
  * Block geometry models: per-family sub-block boxes (stairs, trapdoors, doors,
