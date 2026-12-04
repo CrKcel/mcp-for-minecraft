@@ -113,7 +113,6 @@ public final class SurvivalService implements TaskContext {
                 case "look" -> actions.look(connection, requestId, message);
                 case "place" -> actions.place(connection, requestId, message);
                 case "interactBlock" -> actions.interactBlock(connection, requestId, message);
-                case "interactEntity" -> actions.interactEntity(connection, requestId, message);
                 case "stop" -> {
                     String cancelled = cancelTask("stopped");
                     boolean closedScreen = menu.closeIfOwned(mc);

@@ -16,7 +16,6 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.java_websocket.WebSocket;
 
@@ -140,30 +139,6 @@ public final class SurvivalActions {
         JsonObject json = actionResult(requestId, "interactBlock");
         json.addProperty("position", pos.toString());
         json.addProperty("face", face.getName());
-        json.addProperty("interaction", resultString(interaction));
-        ws.send(connection, json);
-    }
-
-    public void interactEntity(WebSocket connection, String requestId, JsonObject message) {
-        Entity entity = resolveEntity(mc, message);
-        boolean sneak = JsonArgs.flag(message, "sneak", false);
-        lookAt(mc.player, entity.getX(), entity.getEyeY(), entity.getZ());
-        InteractionResult interaction;
-        if (sneak) {
-            mc.options.keyShift.setDown(true);
-        }
-        try {
-            interaction = mc.gameMode.interact(
-                    mc.player, entity, new EntityHitResult(entity), InteractionHand.MAIN_HAND);
-            mc.player.swing(InteractionHand.MAIN_HAND);
-        } finally {
-            if (sneak) {
-                mc.options.keyShift.setDown(false);
-            }
-        }
-        JsonObject json = actionResult(requestId, "interactEntity");
-        json.addProperty("target", entity.getName().getString());
-        json.addProperty("uuid", entity.getUUID().toString());
         json.addProperty("interaction", resultString(interaction));
         ws.send(connection, json);
     }

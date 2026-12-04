@@ -1,12 +1,10 @@
 # mcp-for-minecraft
 
-[![Build](https://github.com/CrKcel/mcp-for-minecraft/actions/workflows/build.yml/badge.svg)](https://github.com/CrKcel/mcp-for-minecraft/actions/workflows/build.yml)
-
-通用 LLM–Minecraft 工具集：Fabric mod + 本地 MCP server，让 AI 通过 MCP 全面**感知**与**操作** Minecraft——查询世界、建造结构、生存行动、管理会话、执行指令、截图验证。建造只是能力域之一。
+ LLM–Minecraft 工具集：Fabric mod + 本地 MCP server，让 AI 通过 MCP **感知**与**操作** Minecraft——查询世界、建造结构、生存行动、管理会话、执行指令、截图验证
 
 两端经 `ws://127.0.0.1:25585` 通信：mod 作为游戏内代理接收操作并回报世界状态，MCP server 把能力以工具形式暴露给任何 MCP 客户端，并按当前游戏状态渐进式披露可用工具集。
 
-## 核心特性（按能力域）
+## 特性
 
 ### 感知
 
@@ -56,13 +54,13 @@
 ### 1. 构建
 
 ```bash
-# mod（jar 输出到 build/libs/）
+# mod
 ./gradlew build
 
 # MCP server
 cd mcp-server
 npm install
-npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-viewer.iife.js（HTML 预览，MIT）
+npm run build
 ```
 
 ### 2. 安装 mod
@@ -71,7 +69,7 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 
 ### 3. 在 MCP 客户端中注册 server
 
-`args` 必须是绝对路径（stdio 启动不会展开 `~`）：
+
 
 ```json
 {
@@ -88,13 +86,13 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 
 ### 4. 进入世界
 
-单人任意模式即可；联机服务器需要 OP 权限等级 ≥ 2。也可以交给 AI：在主界面调用 `get_status` 会解锁会话工具集，AI 可自行 `list_worlds` / `create_world` / `open_world` / `connect_server`，进入世界后再调一次 `get_status` 切换为建造/生存工具。
+单人任意模式即可；联机服务器需要 OP 权限等级 ≥ 2。在主界面调用 `get_status` 会解锁会话工具集，AI 可自行 `list_worlds` / `create_world` / `open_world` / `connect_server`，进入世界后再调一次 `get_status` 切换为建造/生存工具。
 
 ### 5. 让 AI 开始工作
 
 直接用自然语言描述需求，例如：
 
-> 在坐标 (100, 70, 100) 建一座 12×8 的石头小屋，坡屋顶，带窗和一扇门。
+>建一座 12×8 的石头小屋，坡屋顶，带窗和一扇门。
 
 > 走到 (200, 64, 200)，路上攻击靠近的僵尸。
 
@@ -110,22 +108,8 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 
 建造推荐流程：`inspect_terrain` / `get_heightmap` 了解地形 → `run_build_script` 传 `mode:"dryRun"` 检查统计 → `mode:"preview"` 查看预览 → 正式放置 → 不满意时 `undo_last_job` 回滚。
 
-## 工具一览
-
-| 能力域 | 工具 |
-|---|---|
-| 状态 | `get_status`、`get_player_state`、`get_job_history` |
-| 感知 | `query_blocks`、`query_entities`、`get_heightmap`、`inspect_terrain`、`get_palette`、`capture_view` |
-| 建造 | `run_build_script`、`get_scripting_guide`、`edit_terrain`、`undo_last_job`、`cancel_job` |
-| 生存 | `get_survival_state`、`scan_entities`、`manage_inventory`、`manage_equipment`、`query_recipe`、`craft_item`、`manage_container`、`transfer_items`、`use_anvil`、`enchant_item`、`use_grindstone`、`trade_villager`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`、`stop_actions` |
-| 会话 | `list_worlds`、`create_world`、`open_world`、`connect_server`、`leave_world` |
-| 反应式 | `subscribe_events`、`read_events`、`read_chat`、`send_chat`、`watch_for` |
-| 直通 | `run_command` |
-
-默认采用渐进式披露：启动时只暴露 `get_status`，调用后按当前状态动态解锁其余工具。完整参数说明、脚本 DSL、放置策略、投影导出与协议细节见[技术文档](docs/TECHNICAL.md)。
-
 ## 文档
 
-- [技术文档](docs/TECHNICAL.md)：MCP 工具详解、渐进式披露、脚本 DSL、装饰、地形、预览与诊断、放置策略、投影导出、沙箱、CI/CD、TODO
-- [路线图](docs/ROADMAP.md)：能力缺口分析、Todo List（P0–P3）与版本规划
-- [AGENTS.md](AGENTS.md)：开发命令与代码结构约定
+- [技术文档](docs/TECHNICAL.md)：通信协议、MCP 工具参考、渐进式披露、事件流、放置策略、投影导出、地形、预览与诊断、沙箱、CI/CD
+- [路线图](docs/ROADMAP.md)：能力边界、能力缺口与工程债（P1–P3）、版本规划
+- [AGENTS.md](AGENTS.md)：开发命令、线上协议要点与代码结构约定
