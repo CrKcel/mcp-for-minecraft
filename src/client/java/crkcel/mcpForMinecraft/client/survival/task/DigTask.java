@@ -1,11 +1,14 @@
 package crkcel.mcpForMinecraft.client.survival.task;
 
 import com.google.gson.JsonObject;
+import crkcel.mcpForMinecraft.client.survival.InventoryAdapter;
 import crkcel.mcpForMinecraft.client.survival.JsonArgs;
 import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
+import crkcel.mcpForMinecraft.client.survival.equipment.EquipmentService;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.phys.Vec3;
 import org.java_websocket.WebSocket;
 
@@ -18,6 +21,11 @@ public final class DigTask extends Task {
     final Direction face;
     final String blockId;
     private final String describe;
+    private boolean autoTool;
+    private boolean toolChecked;
+    private boolean autoToolSwitched;
+    private int pendingSwapSource = -1;
+    private String toolUsed;
 
     public DigTask(TaskContext ctx, WebSocket connection, String requestId, JsonObject message) {
         super(ctx, connection, requestId, "dig",
@@ -28,6 +36,7 @@ public final class DigTask extends Task {
         }
         this.face = ctx.parseDirection(JsonArgs.string(message, "face"), pos, false);
         this.blockId = ctx.mc().level.getBlockState(pos).getBlock().getName().getString();
+        this.autoTool = JsonArgs.flag(message, "autoTool", false);
         this.describe = "digging " + blockId + " at " + pos.toShortString();
     }
 
@@ -38,6 +47,11 @@ public final class DigTask extends Task {
 
     @Override
     public boolean tick() {
+        if (autoTool && !toolChecked) {
+            if (!selectBestTool()) {
+                return false;
+            }
+        }
         if (ctx.mc().level.getBlockState(pos).isAir()) {
             sendResult("done", true, doneData());
             return true;
@@ -66,7 +80,48 @@ public final class DigTask extends Task {
         JsonObject data = new JsonObject();
         data.addProperty("block", blockId);
         data.addProperty("position", pos.toString());
+        if (toolUsed != null) {
+            data.addProperty("toolUsed", toolUsed);
+            data.addProperty("autoToolSwitched", autoToolSwitched);
+        }
         return data;
+    }
+
+    /**
+     * Picks the best correct tool for the target block. Returns false while a
+     * hotbar swap is in flight so the dig starts on the next tick.
+     */
+    private boolean selectBestTool() {
+        var minecraft = ctx.mc();
+        if (pendingSwapSource >= 0) {
+            int selected = minecraft.player.getInventory().getSelectedSlot();
+            InventoryAdapter.click(minecraft, minecraft.player.inventoryMenu,
+                    pendingSwapSource, selected, ContainerInput.SWAP);
+            pendingSwapSource = -1;
+            toolChecked = true;
+            return false;
+        }
+        var best = EquipmentService.bestTool(minecraft, minecraft.level.getBlockState(pos));
+        if (best != null && best.score() >= 10000.0) {
+            int hotbar = InventoryAdapter.hotbarIndex(best.menuSlot());
+            if (hotbar >= 0) {
+                if (hotbar != minecraft.player.getInventory().getSelectedSlot()) {
+                    SurvivalActions.selectHotbarSlot(minecraft, hotbar);
+                    autoToolSwitched = true;
+                }
+                toolUsed = InventoryAdapter.itemId(minecraft.player.getInventory().getSelectedItem());
+                toolChecked = true;
+                return true;
+            }
+            // Move the tool into the selected hotbar slot; the swap lands next tick.
+            pendingSwapSource = best.menuSlot();
+            autoToolSwitched = true;
+            toolUsed = InventoryAdapter.itemId(best.stack());
+            return false;
+        }
+        toolUsed = InventoryAdapter.itemId(minecraft.player.getInventory().getSelectedItem());
+        toolChecked = true;
+        return true;
     }
 
     @Override

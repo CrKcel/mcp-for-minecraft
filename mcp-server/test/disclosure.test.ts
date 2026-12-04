@@ -115,13 +115,15 @@ test("survival play enables both toolkits; creative hides the survival toolkit",
   assert.ok(survivalList.includes("run_build_script"));
   assert.ok(survivalList.includes("get_survival_state"));
   assert.ok(survivalList.includes("attack_entity"));
+  assert.ok(survivalList.includes("craft_item"), "closed-loop crafting tools are disclosed in survival");
+  assert.ok(survivalList.includes("trade_villager"));
   assert.ok(survivalList.includes("stop_actions"));
 
   controller.onStatusUnlocked({ ...basePlayer, gameMode: "creative" });
   const creativeList = stateEnabled(registered);
   assert.ok(creativeList.includes("run_build_script"), "build toolkit stays enabled in creative");
   assert.ok(creativeList.includes("stop_actions"), "emergency stop stays reachable after a mode switch");
-  for (const name of ["get_survival_state", "scan_entities", "walk_to", "attack_entity", "dig_block"]) {
+  for (const name of ["get_survival_state", "scan_entities", "walk_to", "attack_entity", "dig_block", "craft_item", "trade_villager"]) {
     assert.ok(!creativeList.includes(name), `${name} must be hidden in creative`);
   }
 

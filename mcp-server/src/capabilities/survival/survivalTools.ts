@@ -10,13 +10,19 @@ import type {
   SurvivalInventory,
   SurvivalState,
 } from "../../core/protocol.js";
+import { containerToolDefinitions } from "./containerTools.js";
+import { craftToolDefinitions } from "./craftTools.js";
+import { equipmentToolDefinitions } from "./equipmentTools.js";
+import { entityRef, slotRef, TICK_MS } from "./survivalShared.js";
+import { tradeToolDefinitions } from "./tradeTools.js";
+import { workstationToolDefinitions } from "./workstationTools.js";
 
 /**
  * Survival-mode tools. They drive the actual player client — synthetic key input,
  * vanilla container clicks, real attack/dig timing — so everything obeys survival
  * rules: no free blocks, fall damage, hunger and hostile mobs are all real. One
- * sustained action (walk/follow/attack/dig/use_item) runs at a time; submitting a
- * new one cancels the previous, and stop_actions cancels immediately.
+ * sustained action runs at a time; submitting a new one cancels the previous,
+ * and stop_actions cancels immediately.
  *
  * Disclosure: the toolkit is aimed at survival-family game modes (survival,
  * adventure); get_status hides it while the player is in creative or spectator,
@@ -40,41 +46,17 @@ export function survivalToolkitActive(
   return !player.creative && !player.spectator;
 }
 
-/** Slot reference: raw index into the active container menu, or semantic player-inventory slot. */
-const slotRef = z
-  .union([
-    z.number().int().min(0).describe("raw slot index in the active menu (see manage_inventory output)"),
-    z.object({
-      container: z
-        .enum(["hotbar", "main", "armor", "offhand", "craft"])
-        .describe("player inventory section (not usable while a container screen is open)"),
-      index: z.number().int().min(0).max(26).optional().describe("index within the section"),
-    }),
-  ])
-  .describe("slot reference: raw number or {container, index}");
-
-const entityRef = z
-  .object({
-    entity: z.string().optional().describe("target entity uuid from scan_entities"),
-    type: z
-      .string()
-      .optional()
-      .describe("substring matched against entity type id or name; nearest match is used"),
-  })
-  .describe("target: entity uuid or type filter (one of them)");
-
-const TICK_MS = 50;
-
 export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
-  const definitions: ToolDefinition[] = [
+  const core: ToolDefinition[] = [
     defineTool({
       name: "get_survival_state",
       title: "Get survival state",
       summary: "Health, hunger, air, XP, effects, armor, held item and the current action.",
       description:
         "Reads the player's survival vitals: health/max health, hunger and saturation, air supply, XP level/progress, " +
-        "game mode, armor points, active potion effects, held item, velocity, and the currently running survival action " +
-        "(if any) plus whether Baritone pathing is available. Check this before/after combat, eating, or long walks.",
+        "game mode, armor points, active potion effects, held item, velocity, the currently running survival action " +
+        "(if any), whether Baritone pathing is available and the open menu (kind/title/containerId/slots/" +
+        "openedByTool) so a GUI can be reused or closed. Check this before/after combat, eating, or long walks.",
       inputSchema: {},
       async handler() {
         try {
@@ -131,10 +113,11 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
       description:
         "Without 'action' the tool lists the inventory: 9 hotbar slots (index 0-8), 27 main slots, armor by " +
         "equipment slot name, offhand, per-item counts, and the open container's slot list if a chest/furnace screen " +
-        "is open. With 'action': select a hotbar slot as held, swap a slot with a hotbar slot, shift-move a slot " +
-        "between sections, drop one item or a whole stack, or drop every stack of one item id. Slot references are " +
-        "raw numbers (active menu) or {container, index} for the player inventory; while a container screen is open " +
-        "only raw indices address the container.",
+        "is open (including kind, slot roles and furnace burn/cook progress). With 'action': select a hotbar slot " +
+        "as held, swap a slot with a hotbar slot, shift-move a slot between sections, drop one item or a whole " +
+        "stack, or drop every stack of one item id. Slot references are raw numbers (active menu) or " +
+        "{container, index} for the player inventory; while a container screen is open only raw indices address " +
+        "the container. For richer container read/write use manage_container and transfer_items.",
       inputSchema: {
         action: z
           .enum(["select", "swap", "move", "drop", "dropAll"])
@@ -409,13 +392,15 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
       summary: "Survival-dig one block with hold-attack timing and tool rules.",
       description:
         "Breaks one block with real survival timing: hold-attack progress, tool tier and hardness rules apply " +
-        "(unlike creative setblock). Times out when the block needs a better tool or is out of reach — pick the " +
-        "right tool with manage_inventory 'select' first. The dropped item still needs to be picked up: walk_to the " +
-        "block position afterwards. For digging many blocks, use repeated calls or run_build_script when you have " +
-        "permission.",
+        "(unlike creative setblock). autoTool:true first selects the best correct tool for the target block " +
+        "(swapping it into the held hotbar slot when needed) and reports toolUsed/autoToolSwitched. Times out " +
+        "when the block needs a better tool or is out of reach — pick the right tool with manage_equipment or " +
+        "autoTool. The dropped item still needs to be picked up: walk_to the block position afterwards. For " +
+        "digging many blocks, use repeated calls or run_build_script when you have permission.",
       inputSchema: {
         pos: z.array(z.number()).length(3).describe("[x, y, z] block position"),
         face: z.enum(["north", "east", "south", "west", "up", "down"]).optional().describe("face to dig"),
+        autoTool: z.boolean().optional().describe("select the best tool for the block first (default false)"),
         timeoutTicks: z.number().int().min(1).max(1200).optional().describe("tick budget (default 400 = 20s)"),
       },
       async handler(args) {
@@ -439,8 +424,9 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
       summary: "Cancel the running walk/attack/dig/use/follow and release all keys.",
       description:
         "Emergency stop for the survival toolkit: cancels the current sustained action (walk, follow, attack, dig, " +
-        "use_item), releases all synthetic keys (including sneak/sprint), stops Baritone pathing and aborts block " +
-        "digging. Instant; returns which action was cancelled, if any.",
+        "use_item, craft, transfer, workstation, trade, equipment), releases all synthetic keys (including " +
+        "sneak/sprint), stops Baritone pathing, aborts block digging and closes container/workstation screens " +
+        "this toolkit opened (closedScreen). Instant; returns which action was cancelled, if any.",
       audience: "always",
       inputSchema: {},
       async handler() {
@@ -457,6 +443,26 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
       },
     }),
   ];
+
+  // Domain tool modules are inserted before look_at so the public order matches
+  // the docs: equipment → recipes → containers → workstations → trading.
+  const equipment = equipmentToolDefinitions(mod);
+  const craft = craftToolDefinitions(mod);
+  const containers = containerToolDefinitions(mod);
+  const workstations = workstationToolDefinitions(mod);
+  const trade = tradeToolDefinitions(mod);
+  const lookIndex = core.findIndex((tool) => tool.name === "look_at");
+  const definitions = lookIndex < 0
+    ? [...core, ...equipment, ...craft, ...containers, ...workstations, ...trade]
+    : [
+        ...core.slice(0, lookIndex),
+        ...equipment,
+        ...craft,
+        ...containers,
+        ...workstations,
+        ...trade,
+        ...core.slice(lookIndex),
+      ];
 
   // Everything except stop_actions is only disclosed in survival-family modes;
   // stop_actions keeps audience "always" (see the module comment).

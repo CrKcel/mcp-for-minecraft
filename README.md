@@ -24,8 +24,9 @@
 ### 生存
 
 - **真实玩家控制**：移动（内置转向引擎，可选 Baritone A* 寻路）、跟随、近战战斗（接近/冷却/跳劈）、急停。
-- **物品与交互**：背包读取与槽位操作、使用物品、右键方块、按生存规则放置与挖掘方块。
-- **状态雷达**：生命/饥饿/药水效果/护甲/手持物品/动作状态，附近生物扫描（类型/距离/生命值/敌对性）。
+- **物品与交互**：背包读取与槽位操作、使用物品、右键方块、按生存规则放置与挖掘方块（`autoTool` 自动切最佳工具）。
+- **生存闭环**：配方查询与 2×2/工作台 3×3 合成、箱子/熔炉等容器存取与熔炼进度、铁砧/附魔台/砂轮、村民交易、自动装备与最佳装甲/工具/武器切换。
+- **状态雷达**：生命/饥饿/药水效果/护甲/手持物品/动作状态/打开的界面，附近生物扫描（类型/距离/生命值/敌对性）。
 
 ### 会话
 
@@ -101,6 +102,10 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 
 > 盯着聊天，有人提到我的名字就回复「在」。
 
+> 空手开局：撸树 → 合成木板/木棍/工作台/木镐，然后用箱子存矿、熔炉烧铁、和村民换食物。
+
+生存闭环推荐流程：`query_recipe` 找配方 → `craft_item` 合成 → `manage_equipment best tool/armor` 换装 → `dig_block autoTool:true` 采集 → `manage_container open` + `transfer_items` 存取 → `manage_container read` 看熔炉进度 → `trade_villager` 交易；任何时刻 `stop_actions` 急停并关闭工具打开的界面。
+
 反应式用法：`watch_for` 默认只等待未来事件（传 `since` 可回放缓冲），适合「等待 → 反应 → 再等待」的循环；`read_events`/`read_chat` 用 `nextCursor` 增量读取。事件历史保存在 MCP server 内存（最近 1000 条），断线期间的事件会丢失并以 `gaps` 标注。
 
 建造推荐流程：`inspect_terrain` / `get_heightmap` 了解地形 → `run_build_script` 传 `mode:"dryRun"` 检查统计 → `mode:"preview"` 查看预览 → 正式放置 → 不满意时 `undo_last_job` 回滚。
@@ -112,7 +117,7 @@ npm run build   # 同时生成 vendor/three.iife.js（沙箱核心）和 three-v
 | 状态 | `get_status`、`get_player_state`、`get_job_history` |
 | 感知 | `query_blocks`、`query_entities`、`get_heightmap`、`inspect_terrain`、`get_palette`、`capture_view` |
 | 建造 | `run_build_script`、`get_scripting_guide`、`edit_terrain`、`undo_last_job`、`cancel_job` |
-| 生存 | `get_survival_state`、`scan_entities`、`manage_inventory`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`、`stop_actions` |
+| 生存 | `get_survival_state`、`scan_entities`、`manage_inventory`、`manage_equipment`、`query_recipe`、`craft_item`、`manage_container`、`transfer_items`、`use_anvil`、`enchant_item`、`use_grindstone`、`trade_villager`、`look_at`、`walk_to`、`follow_entity`、`attack_entity`、`use_item`、`interact_block`、`place_block`、`dig_block`、`stop_actions` |
 | 会话 | `list_worlds`、`create_world`、`open_world`、`connect_server`、`leave_world` |
 | 反应式 | `subscribe_events`、`read_events`、`read_chat`、`send_chat`、`watch_for` |
 | 直通 | `run_command` |

@@ -39,7 +39,7 @@ public final class SurvivalStatus {
         this.mc = mc;
     }
 
-    public JsonObject stateResult(String requestId, ActiveAction action, long ticks) {
+    public JsonObject stateResult(String requestId, ActiveAction action, long ticks, JsonObject openMenu) {
         LocalPlayer player = mc.player;
         JsonObject json = new JsonObject();
         json.addProperty("type", "survivalStateResult");
@@ -95,6 +95,11 @@ public final class SurvivalStatus {
             baritone.addProperty("pathing", BaritoneCompat.pathing());
         }
         json.add("baritone", baritone);
+        if (openMenu != null) {
+            json.add("openMenu", openMenu);
+        } else {
+            json.add("openMenu", JsonNull.INSTANCE);
+        }
         return json;
     }
 

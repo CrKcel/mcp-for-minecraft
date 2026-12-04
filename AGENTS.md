@@ -20,7 +20,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 ## 架构
 
-**两端必须同步改、同步重建**：WebSocket 协议版本 11 同时钉在
+**两端必须同步改、同步重建**：WebSocket 协议版本 12 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/core/bridge/constants.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 docs/TECHNICAL.md 的 protocol 说明也要更新。
@@ -37,7 +37,10 @@ docs/TECHNICAL.md 的 protocol 说明也要更新。
     无 OP 时 server 端回退导出 litematic
   - `litematic/`、`survival/`、`session/`、`palette/`、`camera/`、`world/`：投影导出；生存工具拆为
     `SurvivalActions`（即时操作+瞄准/实体解析）、`SurvivalStatus`（状态/扫描）、`survival/task/`
-    （Task 基类 + 六个持续动作，经 `TaskContext` 访问服务）、`JsonArgs`；主界面世界会话
+    （Task 基类 + 六个持续动作，经 `TaskContext` 访问服务）、`survival/menu/`（`MenuSession` 单菜单
+    状态机、`MenuReport` 槽位/roles/进度、`SlotPlan` 点击计划）、`survival/craft/`（配方查询与合成）、
+    `survival/container/`（容器开关与搬运）、`survival/workstation/`（铁砧/附魔/砂轮）、
+    `survival/trade/`（村民报价与交易）、`survival/equipment/`（装备评分与切换）、`JsonArgs`；主界面世界会话
     （列存档/建世界/连服务器/退世界）、调色板、freecam 截图（FreecamController 唯一写入者是
     ScreenshotService）、地形采样与查询（`world/QueryRequests` 独立承载请求解析）
   - `events/`：反应式事件流——`EventService`（按 WS 连接隔离的订阅配置/streamId/seq，事件用定向

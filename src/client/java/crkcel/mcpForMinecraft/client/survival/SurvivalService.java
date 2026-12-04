@@ -4,6 +4,15 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.Responses;
+import crkcel.mcpForMinecraft.client.survival.container.ContainerOpenTask;
+import crkcel.mcpForMinecraft.client.survival.container.ContainerService;
+import crkcel.mcpForMinecraft.client.survival.container.TransferTask;
+import crkcel.mcpForMinecraft.client.survival.craft.CraftTask;
+import crkcel.mcpForMinecraft.client.survival.craft.RecipeCatalog;
+import crkcel.mcpForMinecraft.client.survival.equipment.EquipmentService;
+import crkcel.mcpForMinecraft.client.survival.equipment.EquipmentTask;
+import crkcel.mcpForMinecraft.client.survival.menu.MenuReport;
+import crkcel.mcpForMinecraft.client.survival.menu.MenuSession;
 import crkcel.mcpForMinecraft.client.survival.task.AttackTask;
 import crkcel.mcpForMinecraft.client.survival.task.BaritoneTask;
 import crkcel.mcpForMinecraft.client.survival.task.DigTask;
@@ -13,6 +22,8 @@ import crkcel.mcpForMinecraft.client.survival.task.Task;
 import crkcel.mcpForMinecraft.client.survival.task.TaskContext;
 import crkcel.mcpForMinecraft.client.survival.task.UseItemTask;
 import crkcel.mcpForMinecraft.client.survival.task.WalkTask;
+import crkcel.mcpForMinecraft.client.survival.trade.TradeTask;
+import crkcel.mcpForMinecraft.client.survival.workstation.WorkstationTask;
 import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -35,6 +46,8 @@ public final class SurvivalService implements TaskContext {
     private final GamePauseGuard pauseGuard;
     private final SurvivalActions actions;
     private final SurvivalStatus status;
+    private final MenuSession menu = new MenuSession();
+    private final ContainerService containers;
     private final MovementKeys keys = new MovementKeys();
     private Task task;
     private long ticks;
@@ -45,6 +58,7 @@ public final class SurvivalService implements TaskContext {
         this.pauseGuard = pauseGuard;
         this.actions = new SurvivalActions(mc, ws);
         this.status = new SurvivalStatus(mc);
+        this.containers = new ContainerService(mc, menu);
     }
 
     public void handle(WebSocket connection, JsonObject message) {
@@ -66,7 +80,7 @@ public final class SurvivalService implements TaskContext {
         }
         try {
             switch (op) {
-                case "state" -> ws.send(connection, status.stateResult(requestId, activeAction(), ticks));
+                case "state" -> ws.send(connection, status.stateResult(requestId, activeAction(), ticks, openMenuJson()));
                 case "scan" -> ws.send(connection, status.scanResult(requestId, message));
                 case "inventory" -> {
                     JsonObject result = new JsonObject();
@@ -85,14 +99,27 @@ public final class SurvivalService implements TaskContext {
                     }
                     ws.send(connection, payload);
                 }
+                case "recipeQuery" -> ws.send(connection, survivalRecipeResult(requestId,
+                        RecipeCatalog.query(mc, message)));
+                case "craft" -> startTask(new CraftTask(this, connection, requestId, message));
+                case "containerOpen" -> startTask(new ContainerOpenTask(this, connection, requestId, message));
+                case "containerRead" -> ws.send(connection, containers.read(requestId));
+                case "containerClose" -> ws.send(connection, containers.close(requestId));
+                case "containerTransfer" -> startTask(new TransferTask(this, connection, requestId, message));
+                case "workstation" -> startTask(new WorkstationTask(this, connection, requestId, message));
+                case "villager" -> startTask(new TradeTask(this, connection, requestId, message));
+                case "equipmentState" -> ws.send(connection, EquipmentService.state(mc, requestId));
+                case "equipmentAction" -> startTask(new EquipmentTask(this, connection, requestId, message));
                 case "look" -> actions.look(connection, requestId, message);
                 case "place" -> actions.place(connection, requestId, message);
                 case "interactBlock" -> actions.interactBlock(connection, requestId, message);
                 case "interactEntity" -> actions.interactEntity(connection, requestId, message);
                 case "stop" -> {
                     String cancelled = cancelTask("stopped");
+                    boolean closedScreen = menu.closeIfOwned(mc);
                     JsonObject result = SurvivalActions.actionResult(requestId, "stop");
                     result.addProperty("cancelledAction", cancelled == null ? "" : cancelled);
+                    result.addProperty("closedScreen", closedScreen);
                     ws.send(connection, result);
                 }
                 case "walk" -> startWalk(connection, requestId, message);
@@ -103,6 +130,8 @@ public final class SurvivalService implements TaskContext {
                 default -> ws.send(connection, Responses.error(
                         requestId, "unknown_survival_op", "unknown op '" + op + "'"));
             }
+        } catch (SurvivalError e) {
+            ws.send(connection, Responses.error(requestId, e.code(), e.getMessage()));
         } catch (IllegalArgumentException e) {
             ws.send(connection, Responses.error(requestId, "invalid_survival_args", e.getMessage()));
         } catch (RuntimeException e) {
@@ -142,11 +171,13 @@ public final class SurvivalService implements TaskContext {
 
     public void tick() {
         ticks++;
+        menu.tick(mc, ticks);
         if (task == null) {
             return;
         }
         if (mc.player == null || mc.level == null) {
             finishTask("left_world", false, null);
+            clearTask();
             return;
         }
         if (task.tick()) {
@@ -206,7 +237,38 @@ public final class SurvivalService implements TaskContext {
         } else {
             keys.release(mc);
         }
+        menu.closeIfOwned(mc);
+        menu.reset();
         BaritoneCompat.stop();
+    }
+
+    private JsonObject openMenuJson() {
+        if (!menu.isOpen()) {
+            return null;
+        }
+        var current = menu.current(mc);
+        if (current == null) {
+            return null;
+        }
+        JsonObject json = new JsonObject();
+        json.addProperty("kind", menu.kind().id());
+        json.addProperty("title", menu.title());
+        json.addProperty("containerId", current.containerId);
+        json.addProperty("slots", current.slots.size());
+        json.addProperty("openedByTool", menu.openedByTool());
+        return json;
+    }
+
+    private static JsonObject survivalRecipeResult(String requestId, JsonObject body) {
+        JsonObject result = new JsonObject();
+        result.addProperty("type", "survivalRecipeResult");
+        if (requestId != null) {
+            result.addProperty("requestId", requestId);
+        }
+        for (var entry : body.entrySet()) {
+            result.add(entry.getKey(), entry.getValue());
+        }
+        return result;
     }
 
     /** The current task as the status read-model sees it, or null when idle. */
@@ -248,6 +310,11 @@ public final class SurvivalService implements TaskContext {
     @Override
     public MovementKeys keys() {
         return keys;
+    }
+
+    @Override
+    public MenuSession menu() {
+        return menu;
     }
 
     @Override

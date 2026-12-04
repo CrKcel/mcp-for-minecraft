@@ -19,7 +19,7 @@ public abstract class Task {
     long startedTick;
     boolean pauseHeld;
 
-    Task(TaskContext ctx, WebSocket connection, String requestId, String op, long deadline) {
+    protected Task(TaskContext ctx, WebSocket connection, String requestId, String op, long deadline) {
         this.ctx = ctx;
         this.connection = connection;
         this.requestId = requestId;
@@ -75,7 +75,7 @@ public abstract class Task {
         ctx.ws().send(connection, json);
     }
 
-    boolean expired() {
+    protected boolean expired() {
         return ctx.ticks() >= deadline;
     }
 }

@@ -3,17 +3,21 @@ package crkcel.mcpForMinecraft.client.survival;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import crkcel.mcpForMinecraft.client.survival.menu.MenuKind;
+import crkcel.mcpForMinecraft.client.survival.menu.MenuReport;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -68,25 +72,19 @@ public final class InventoryAdapter {
         json.add("counts", countJson);
 
         if (containerScreenOpen(mc)) {
+            AbstractContainerMenu menu = player.containerMenu;
+            MenuKind kind = MenuKind.of(menu);
+            JsonObject report = MenuReport.container(menu, kind, false, kind.title());
             JsonObject open = new JsonObject();
-            open.addProperty("containerId", player.containerMenu.containerId);
-            open.addProperty("slots", player.containerMenu.slots.size());
-            JsonArray list = new JsonArray();
-            for (int i = 0; i < player.containerMenu.slots.size(); i++) {
-                Slot slot = player.containerMenu.getSlot(i);
-                ItemStack stack = slot.getItem();
-                if (stack.isEmpty()) {
-                    continue;
-                }
-                com.google.gson.JsonElement element = itemJson(stack);
-                if (!element.isJsonObject()) {
-                    continue;
-                }
-                JsonObject entry = element.getAsJsonObject();
-                entry.addProperty("slot", i);
-                list.add(entry);
+            open.addProperty("containerId", report.get("containerId").getAsInt());
+            open.addProperty("slots", report.get("size").getAsInt());
+            open.addProperty("kind", kind.id());
+            open.add("roles", report.get("roles"));
+            open.add("items", report.get("items"));
+            JsonObject progress = MenuReport.progress(menu);
+            if (progress != null) {
+                open.add("progress", progress);
             }
-            open.add("items", list);
             json.add("openContainer", open);
             json.addProperty("note",
                     "A container screen is open; address its slots with raw {slot:n} references. "
@@ -175,13 +173,75 @@ public final class InventoryAdapter {
         return containerScreenOpen(mc) ? mc.player.containerMenu : mc.player.inventoryMenu;
     }
 
-    private static void click(
-            Minecraft mc,
-            net.minecraft.world.inventory.AbstractContainerMenu menu,
-            int slot,
-            int button,
-            ContainerInput input) {
+    // ------------------------------------------------------- shared click helpers
+
+    /** Sends one vanilla container click for an arbitrary menu. */
+    public static void click(Minecraft mc, AbstractContainerMenu menu, int slot, int button, ContainerInput input) {
         mc.gameMode.handleContainerInput(menu.containerId, slot, button, input, mc.player);
+    }
+
+    public static String itemId(ItemStack stack) {
+        return stack.isEmpty() ? null : BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+    }
+
+    /** Item ids may omit the "minecraft:" namespace. */
+    public static String normalizeId(String id) {
+        return id == null || id.indexOf(':') >= 0 ? id : "minecraft:" + id;
+    }
+
+    public static boolean matchesItem(ItemStack stack, String itemId) {
+        if (stack.isEmpty() || itemId == null) {
+            return false;
+        }
+        String id = normalizeId(itemId);
+        String actual = itemId(stack);
+        return id != null && id.equals(actual);
+    }
+
+    /** First player storage slot (main inventory + hotbar, not armor/offhand) holding the item. */
+    public static int findPlayerItem(Minecraft mc, String itemId) {
+        return findPlayerItem(mc.player.inventoryMenu, itemId);
+    }
+
+    public static int findPlayerItem(AbstractContainerMenu menu, String itemId) {
+        for (int slot = InventoryMenu.INV_SLOT_START; slot < InventoryMenu.USE_ROW_SLOT_END; slot++) {
+            if (slot >= menu.slots.size()) {
+                break;
+            }
+            if (matchesItem(menu.getSlot(slot).getItem(), itemId)) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    /** First empty player storage slot, or -1 when the inventory is full. */
+    public static int findEmptyPlayerSlot(AbstractContainerMenu menu) {
+        for (int slot = InventoryMenu.INV_SLOT_START; slot < InventoryMenu.USE_ROW_SLOT_END; slot++) {
+            if (slot >= menu.slots.size()) {
+                break;
+            }
+            if (menu.getSlot(slot).getItem().isEmpty()) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    public static boolean isPlayerStorageSlot(int slot) {
+        return slot >= InventoryMenu.INV_SLOT_START && slot < InventoryMenu.USE_ROW_SLOT_END;
+    }
+
+    /** Hotbar index 0-8 for a player storage slot, or -1 for main-inventory slots. */
+    public static int hotbarIndex(int menuSlot) {
+        return menuSlot >= InventoryMenu.USE_ROW_SLOT_START && menuSlot < InventoryMenu.USE_ROW_SLOT_END
+                ? menuSlot - InventoryMenu.USE_ROW_SLOT_START
+                : -1;
+    }
+
+    public static List<Integer> playerStorageSlots() {
+        return java.util.stream.IntStream.range(InventoryMenu.INV_SLOT_START, InventoryMenu.USE_ROW_SLOT_END)
+                .boxed().toList();
     }
 
     private static JsonObject confirm(String action, Minecraft mc, int slot) {

@@ -145,7 +145,7 @@ export interface RunCommandResult {
 }
 
 // ---------------------------------------------------------------------------
-// Survival toolkit (protocol 9)
+// Survival toolkit (protocol 9, extended through 12)
 // ---------------------------------------------------------------------------
 
 export interface SurvivalItem {
@@ -176,6 +176,17 @@ export interface SurvivalState {
   effects: Array<{ id: string; amplifier: number; duration: number; ambient: boolean }>;
   action: { op: string; ticksActive: number; detail?: string } | null;
   baritone: { available: boolean; pathing?: boolean };
+  /** Open container/workstation screen, or null when none is open. */
+  openMenu: SurvivalOpenMenu | null;
+}
+
+/** The single menu a survival tool may be driving. */
+export interface SurvivalOpenMenu {
+  kind: string;
+  title: string;
+  containerId: number;
+  slots: number;
+  openedByTool: boolean;
 }
 
 export interface SurvivalEntity {
@@ -202,9 +213,193 @@ export interface SurvivalInventory {
   openContainer: {
     containerId: number;
     slots: number;
+    kind?: string;
+    roles?: Record<string, number | string>;
+    progress?: ContainerProgress | null;
     items: Array<SurvivalItem & { slot: number }>;
   } | null;
   note?: string;
+}
+
+/** Furnace burn/cook progress as 0-1 floats. */
+export interface ContainerProgress {
+  lit: boolean;
+  burn: number;
+  cook: number;
+}
+
+/** Slot roles for known containers (ingredient/fuel/result, input/additional, …). */
+export type ContainerRoles = Record<string, number | string>;
+
+/** Unified open-menu report shared by manage_container and manage_inventory. */
+export interface ContainerReport {
+  kind: string;
+  title: string;
+  containerId: number;
+  size: number;
+  playerSlots: number;
+  emptySlots: number;
+  openedByTool: boolean;
+  roles: ContainerRoles;
+  items: Array<SurvivalItem & { slot: number; section: string; index: number }>;
+}
+
+/** manage_container open/read/close result. */
+export interface ContainerResult extends SurvivalActionResult {
+  status: string;
+  container?: ContainerReport;
+  progress?: ContainerProgress;
+  closed?: boolean;
+  hint?: string;
+}
+
+/** One selectable ingredient, optionally a tag with resolved item examples. */
+export interface RecipeIngredientOption {
+  item: string;
+  tag: string | null;
+}
+
+export interface RecipeIngredient {
+  count: number;
+  options: RecipeIngredientOption[];
+  truncatedOptions?: boolean;
+}
+
+/** One recipe row from query_recipe. */
+export interface RecipeSummary {
+  displayId: number;
+  id: string | null;
+  type: string;
+  station: string;
+  width?: number;
+  height?: number;
+  ingredients: RecipeIngredient[];
+  output: { item: string; count: number; name: string };
+  outputs: Array<{ item: string; count: number; name: string }>;
+  craftable: boolean;
+  unlocked: boolean;
+  duration: number | null;
+  experience: number | null;
+}
+
+export interface RecipeQueryResult {
+  source: "server" | "recipe_book";
+  count: number;
+  total: number;
+  truncated: boolean;
+  note: string | null;
+  recipes: RecipeSummary[];
+}
+
+/** craft_item result (done / partial / missing_materials / dry_run / …). */
+export interface CraftResult extends SurvivalActionResult {
+  status: string;
+  recipe?: {
+    displayId: number;
+    id: string | null;
+    output: { item: string; count: number };
+    station: string;
+  };
+  requested?: number;
+  crafted?: number;
+  batches?: number;
+  outputPerBatch?: number;
+  consumed?: Array<{ item: string; count: number }>;
+  missing?: Array<{ count: number; options?: string[] }>;
+  stationUsed?: string;
+  openedStation?: boolean;
+  closedStation?: boolean;
+  leftovers?: Array<{ slot: number; item: string; count: number }>;
+  alternatives?: Array<{ displayId: number; output: { item: string; count: number } }>;
+  hint?: string | null;
+}
+
+/** transfer_items result. */
+export interface TransferResult extends SurvivalActionResult {
+  status: string;
+  requested?: number;
+  moved?: Array<{ item: string; count: number; from: number[]; to: number[] }>;
+  skipped?: Array<{ slot: number; reason: string }>;
+  remaining?: number;
+  cursorEmpty?: boolean;
+  plan?: Record<string, unknown>;
+  hint?: string;
+}
+
+/** Anvil / enchanting table / grindstone result. */
+export interface WorkstationResult extends SurvivalActionResult {
+  status: string;
+  levelCost?: number;
+  playerLevels?: number;
+  result?: SurvivalItem | null;
+  taken?: boolean;
+  slots?: ContainerRoles;
+  openedByTool?: boolean;
+  offers?: Array<{
+    option: number;
+    levelCost: number;
+    lapisCost: number;
+    clue: string | null;
+    available: boolean;
+  }>;
+  lapisAvailable?: number;
+  enchanted?: Array<{ id: string; level: number }>;
+  hint?: string;
+}
+
+/** One merchant offer. */
+export interface MerchantOffer {
+  index: number;
+  costA: { item: string; count: number } | null;
+  costB: { item: string; count: number } | null;
+  result: { item: string; count: number } | null;
+  uses: number;
+  maxUses: number;
+  xp: number;
+  outOfStock: boolean;
+  demand: number;
+  specialPriceDiff: number;
+}
+
+/** trade_villager result (offers / done / missing_payment / out_of_stock / …). */
+export interface TradeResult extends SurvivalActionResult {
+  status: string;
+  merchant?: { name: string; profession?: string; level?: number; uuid?: string };
+  offers?: MerchantOffer[];
+  trades?: number;
+  consumed?: Array<{ item: string; count: number }>;
+  received?: Array<{ item: string; count: number }>;
+  outOfStock?: boolean;
+  remainingUses?: number;
+  openedByTool?: boolean;
+  availableTrades?: number;
+  hint?: string;
+}
+
+/** manage_equipment state payload. */
+export interface EquipmentStateResult extends SurvivalActionResult {
+  status: "state";
+  state: {
+    armor: Record<string, SurvivalItem | null>;
+    offhand: SurvivalItem | null;
+    held: SurvivalItem | null;
+    selectedSlot: number;
+    armorPoints: number;
+  };
+}
+
+/** manage_equipment equip/unequip/best result. */
+export interface EquipmentResult extends SurvivalActionResult {
+  status: string;
+  state?: EquipmentStateResult["state"];
+  changes?: Array<{
+    slot: string;
+    before: SurvivalItem | null;
+    after: SurvivalItem | null;
+  }>;
+  selectedSlot?: number;
+  candidates?: Array<{ slot: number; item: string; name: string; forSlot?: string; score: number }>;
+  hint?: string | null;
 }
 
 /** Generic result for sustained/instant survival actions (walk, attack, dig, …). */

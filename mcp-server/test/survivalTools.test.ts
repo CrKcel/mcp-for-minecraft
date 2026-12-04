@@ -27,7 +27,7 @@ function toolNamed(mod: ModClient, name: string) {
   return tool;
 }
 
-test("survival toolkit registers all twelve tools with summaries", () => {
+test("survival toolkit registers the full closed-loop toolset with summaries", () => {
   const { mod } = stubMod();
   const definitions = survivalToolDefinitions(mod);
   const names = definitions.map((tool) => tool.name);
@@ -35,6 +35,15 @@ test("survival toolkit registers all twelve tools with summaries", () => {
     "get_survival_state",
     "scan_entities",
     "manage_inventory",
+    "manage_equipment",
+    "query_recipe",
+    "craft_item",
+    "manage_container",
+    "transfer_items",
+    "use_anvil",
+    "enchant_item",
+    "use_grindstone",
+    "trade_villager",
     "look_at",
     "walk_to",
     "follow_entity",
@@ -146,6 +155,22 @@ test("entity tools forward uuid or type filters verbatim", async () => {
     crit: false,
   });
   assert.deepEqual(calls[1].payload, { op: "follow", type: "cow", durationTicks: 100 });
+});
+
+test("dig_block forwards autoTool and the tick budget", async () => {
+  const { mod, calls } = stubMod();
+  await toolNamed(mod, "dig_block").handler({
+    pos: [1, 62, 3],
+    autoTool: true,
+    timeoutTicks: 200,
+  });
+  assert.equal(calls[0].timeoutMs, 200 * 50 + 10000);
+  assert.deepEqual(calls[0].payload, {
+    op: "dig",
+    pos: [1, 62, 3],
+    autoTool: true,
+    timeoutTicks: 200,
+  });
 });
 
 test("protocol errors surface as tool errors, not crashes", async () => {

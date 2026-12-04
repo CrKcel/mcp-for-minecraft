@@ -2,6 +2,7 @@ package crkcel.mcpForMinecraft.client.survival.task;
 
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
+import crkcel.mcpForMinecraft.client.survival.menu.MenuSession;
 import crkcel.mcpForMinecraft.client.survival.task.MovementKeys;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -10,8 +11,8 @@ import net.minecraft.world.entity.Entity;
 
 /**
  * What a sustained survival task needs from its owning service: the game, the
- * bridge, the synthetic movement keys and the shared argument/entity helpers.
- * Implemented by SurvivalService.
+ * bridge, the synthetic movement keys, the shared tool menu and the shared
+ * argument/entity helpers. Implemented by SurvivalService.
  */
 public interface TaskContext {
     Minecraft mc();
@@ -19,6 +20,8 @@ public interface TaskContext {
     McpWebSocketServer ws();
 
     MovementKeys keys();
+
+    MenuSession menu();
 
     long ticks();
 

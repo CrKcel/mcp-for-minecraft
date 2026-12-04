@@ -21,7 +21,7 @@
 
 ## 通信与协议
 
-两头通信使用 **protocol 11**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。两端职责与代码结构见 [AGENTS.md](../AGENTS.md)。
+两头通信使用 **protocol 12**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。两端职责与代码结构见 [AGENTS.md](../AGENTS.md)。
 
 protocol 迭代记录：
 
@@ -33,6 +33,7 @@ protocol 迭代记录：
 - protocol 9：新增 `survival` 消息族（行走/战斗/背包/挖掘/物品使用的生存工具集）
 - protocol 10：新增 `session` 消息族（主界面世界会话：列出/创建/打开世界、连接服务器、退出世界）
 - protocol 11：新增 `event` 事件流（每连接独立 streamId/seq）、`events` 订阅消息族与 `chat` 发送消息族（read_chat/send_chat/subscribe_events/read_events/watch_for）
+- protocol 12：`survival` 消息族扩展生存闭环 op（recipeQuery/craft/containerOpen/Read/Close/Transfer/workstation/villager/equipmentState/equipmentAction），`state` 增加 `openMenu`、`stop` 增加 `closedScreen`、`dig` 增加 `autoTool`
 
 `exportJob`（litematic 投影导出）是 protocol 8 的向后兼容扩展：新 server 对旧 mod 调用导出会得到明确的 unknown message type 错误。
 
@@ -75,7 +76,16 @@ protocol 迭代记录：
 |---|---|
 | `get_survival_state` | 生存状态：生命/饥饿/饱和/氧气/经验/游戏模式/护甲值/药水效果/手持物品/速度/当前动作/Baritone 可用性 |
 | `scan_entities` | 附近生物雷达（按距离排序）：UUID、类型、名称、坐标、距离、生命值、是否敌对；供 attack/follow/look_at 引用 |
-| `manage_inventory` | 读取背包（快捷栏/主背包/盔甲/副手/物品计数/打开的容器）并执行 select/swap/move/drop/dropAll 槽位操作 |
+| `manage_inventory` | 读取背包（快捷栏/主背包/盔甲/副手/物品计数/打开的容器，含 kind/roles/progress）并执行 select/swap/move/drop/dropAll 槽位操作 |
+| `manage_equipment` | 读取当前装备；穿/脱护甲与副手；`best` 自动穿最佳护甲、按目标方块选最佳工具、选最佳武器（dryRun 只报告候选） |
+| `query_recipe` | 查询配方：产物/材料/工作站/是否已解锁与可合成；单人查服务端全量，多人只含配方书已解锁条目 |
+| `craft_item` | 按配方书合成：2×2 背包或 3×3 工作台，支持数量、dryRun、tablePos、keepOpen；缺材料返回 `missing_materials` |
+| `manage_container` | 打开/读取/关闭箱子、木桶、潜影盒、熔炉类等容器；返回槽位 roles 与熔炉 burn/cook 进度 |
+| `transfer_items` | 在打开的容器与背包间精确存取（direction 或显式槽位、item/count/dryRun）；自动跳过结果槽并清理光标 |
+| `use_anvil` | 铁砧合并/修复/重命名，返回等级消耗并取回产物；等级不足不误取 |
+| `enchant_item` | 附魔台读取 3 个报价（等级/青金石/线索/可用）并执行指定 option；缺等级/青金石返回业务状态 |
+| `use_grindstone` | 砂轮去魔/修复并取回产物；不可处理返回 `no_result` |
+| `trade_villager` | 读取村民/流浪商人的完整报价（含第二页）并按 index 交易；缺货/缺钱/报价变化返回明确状态 |
 | `look_at` | 视角对准坐标、实体或绝对 yaw/pitch |
 | `walk_to` | 控制真实玩家走到目标坐标；原生转向引擎（自动跳步/卡住检测）或 Baritone A*（超过 48 格自动选用）；返回 arrived/timeout/stuck |
 | `follow_entity` | 跟随实体一段时间（保持指定距离），目标消失自动结束 |
@@ -83,8 +93,8 @@ protocol 迭代记录：
 | `use_item` | 按住右键使用手中物品（吃食物/喝药水/举盾/拉弓/桶/珍珠） |
 | `interact_block` | 右键方块（门/箱子/拉杆/工作台/床等）；可选 sneak |
 | `place_block` | 以生存规则从手持物品放置方块到指定面（搭路/搭塔核心原语） |
-| `dig_block` | 生存挖掘单个方块（真实挖掘进度与工具规则），掉落物需走近拾取 |
-| `stop_actions` | 急停：取消当前动作、释放所有合成按键、停止 Baritone |
+| `dig_block` | 生存挖掘单个方块（真实挖掘进度与工具规则），`autoTool:true` 自动切最佳工具，掉落物需走近拾取 |
+| `stop_actions` | 急停：取消当前持续动作、释放所有合成按键、停止 Baritone、关闭工具自己打开的容器/工作台界面 |
 
 ### 会话
 
@@ -153,17 +163,19 @@ eager 模式下 mod 端对在世界内调用创建/打开/连接返回明确的 
 
 ## 生存模式工具
 
-生存工具集驱动**真实玩家客户端**：合成按键输入、原版容器点击、真实的攻击冷却与挖掘进度——一切遵循生存规则（没有免费方块，摔落伤害、饥饿和敌对生物都是真的）。与建造工具互不干扰；同一时间只允许一个持续动作（walk/follow/attack/dig/use_item），提交新动作会取消旧动作，`stop_actions` 立即全部停止。
+生存工具集驱动**真实玩家客户端**：合成按键输入、原版容器点击、真实的攻击冷却与挖掘进度——一切遵循生存规则（没有免费方块，摔落伤害、饥饿和敌对生物都是真的）。与建造工具互不干扰；同一时间只允许一个持续动作（walk/follow/attack/dig/useItem/craft/containerOpen/containerTransfer/workstation/villager/equipmentAction），提交新动作会取消旧动作，`stop_actions` 立即全部停止并关闭工具打开的界面。
 
 工具按游戏模式披露（规则见「渐进式披露」）：仅在生存/冒险模式注册，`stop_actions` 除外。模式取自 playerState 的 `gameMode` 字段；旧版 mod 未上报时退回 `creative`/`spectator` 标志判断（生存与冒险不可区分，均保留工具集）。
 
 - **移动**：`walk_to` 的 `engine:"native"` 朝目标转身前进、自动跳单格台阶，约 4 秒无进展报告 `stuck`；`engine:"baritone"`（或 `auto` 且距离 > 48 格）在安装 Baritone 后使用 A* 寻路（可爬梯、挖掘、搭桥）。`follow_entity` 的目标消失后自动结束。
 - **战斗**：`attack_entity` 自动接近、等攻击冷却、可选跳跃暴击；敌对生物会反击，先看 `get_survival_state` 并备好装备与食物。
-- **物品与容器**：`manage_inventory` 的槽位操作用 raw 槽位号，打开的容器槽位会列在查询结果里；`use_item` 按住右键使用（吃/喝/举盾/拉弓）。
+- **物品与容器**：`manage_inventory` 的槽位操作用 raw 槽位号，打开的容器槽位会列在查询结果里；`manage_container` 打开/读取/关闭容器并给出 roles 与熔炉进度，`transfer_items` 按方向或显式槽位搬运（结果槽自动跳过、光标结束前清空）；`use_item` 按住右键使用（吃/喝/举盾/拉弓）。
+- **合成与工作台**：`query_recipe` 查配方与材料，`craft_item` 通过原版配方书 `handlePlaceRecipe` 填入 2×2/3×3 网格并逐 tick 取回产物，结束后清理网格；`use_anvil`/`enchant_item`/`use_grindstone` 复用同一菜单会话，失败保留界面避免丢物品。
+- **交易与装备**：`trade_villager` 读取完整报价（含分页）并按 index 交易，每次交易前重读成本与库存；`manage_equipment` 支持穿脱、最佳护甲、按目标方块选最佳工具与最佳武器，`dig_block autoTool` 复用工具评分。
 - **方块交互**：`place_block` 以生存规则从手持物品放置（`face` 指定贴合面），`dig_block` 受工具等级与挖掘时间影响，掉落物需走近拾取。
 - **Baritone 是可选前置**：未安装时全部功能可用（`walk_to` 退回原生引擎，远距离会提示），安装后（fabric mod id `baritone`）自动启用 A*；集成为反射式，不挑小版本。
 
-典型生存循环：`scan_entities` 发现僵尸 → `manage_inventory` 选好剑 → `attack_entity` 击杀 → `get_survival_state` 检查血量 → 饥饿低时 `manage_inventory` 选食物 + `use_item` → 需要补给时 `dig_block` 挖矿、`walk_to` 拾取 → 危险时 `stop_actions` 急停。
+典型生存闭环：`query_recipe` 找木板/工作台 → `craft_item` 合成工具 → `manage_equipment best tool` 换装 → `dig_block autoTool:true` 采集 → `manage_container open` + `transfer_items` 存矿 → `manage_container read` 看熔炉进度并取回产物 → `trade_villager` 换食物 → `scan_entities` + `attack_entity` 清理威胁 → 危险时 `stop_actions` 急停。
 
 ## 反应式事件与聊天
 
