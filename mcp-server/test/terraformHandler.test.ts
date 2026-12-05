@@ -222,9 +222,9 @@ test("run_build_script rejects preview options outside preview mode", async () =
   assert.match(result.content[0].text, /previewFocus requires mode:"preview"/);
 });
 
-test("get_palette with hex returns nearest-colour results", async () => {
+test("palette with hex returns nearest-colour results", async () => {
   const { handlers } = setup({});
-  const result = await handlers.get("get_palette")!({ hex: "#898989" });
+  const result = await handlers.get("palette")!({ hex: "#898989" });
   const payload = textPayload(result);
   assert.equal(payload.target, "#898989");
   assert.ok(payload.results.length > 0);
@@ -235,25 +235,25 @@ test("get_palette with hex returns nearest-colour results", async () => {
   }
 });
 
-test("get_palette filters by id prefix, contains and regex", async () => {
+test("palette filters by id prefix, contains and regex", async () => {
   const { handlers } = setup({});
-  const prefix = textPayload(await handlers.get("get_palette")!({ idPrefix: "minecraft:st" }));
+  const prefix = textPayload(await handlers.get("palette")!({ idPrefix: "minecraft:st" }));
   assert.deepEqual(prefix.blocks.map((entry: { id: string }) => entry.id), ["minecraft:stone"]);
 
-  const contains = textPayload(await handlers.get("get_palette")!({ idContains: "grass" }));
+  const contains = textPayload(await handlers.get("palette")!({ idContains: "grass" }));
   assert.deepEqual(contains.blocks.map((entry: { id: string }) => entry.id), ["minecraft:grass_block"]);
 
-  const regex = textPayload(await handlers.get("get_palette")!({ idRegex: "^minecraft:(dirt|stone)$" }));
+  const regex = textPayload(await handlers.get("palette")!({ idRegex: "^minecraft:(dirt|stone)$" }));
   assert.deepEqual(
     regex.blocks.map((entry: { id: string }) => entry.id).sort(),
     ["minecraft:dirt", "minecraft:stone"],
   );
 });
 
-test("validate_blocks flags unknown ids and invalid properties", async () => {
+test("palette validate flags unknown ids and invalid properties", async () => {
   const { handlers } = setup({});
   const payload = textPayload(
-    await handlers.get("validate_blocks")!({
+    await handlers.get("palette")!({
       blocks: ["minecraft:stone", "stone", "minecraft:stoen", "minecraft:stone[facing=north]"],
     }),
   );

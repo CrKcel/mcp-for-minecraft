@@ -4,45 +4,15 @@ import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult, textResult } from "../../shared/toolResults.js";
 
 /**
- * Chat tools: cursor-based chat reads over the event buffer and sending public
- * or private chat. Sending reports local acceptance only — delivery and server
- * signatures are beyond the client's control.
+ * Chat tool: send public or private chat (reading chat is handled by `events`
+ * with `types: ["chat"]`). Sending reports local acceptance only — delivery
+ * and server signatures are beyond the client's control.
  */
 
 const TARGET_PATTERN = /^[A-Za-z0-9_]{1,16}$/;
 
 export function chatToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
-    defineTool({
-      name: "read_chat",
-      title: "Read chat",
-      summary: "Recent player chat (and optional system messages) with cursor-based incremental reads.",
-      description:
-        "Read recent chat messages (newest last). Pass nextCursor as `since` for incremental reads.",
-      inputSchema: {
-        since: z.string().optional().describe("Cursor from previous call"),
-        limit: z.number().int().min(1).max(200).optional().describe("Max messages (default 50)"),
-        includeSystem: z.boolean().optional().describe("Include system messages (default false)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
-          }
-          const types = args.includeSystem ? (["chat", "system"] as const) : (["chat"] as const);
-          const result = await mod.readEvents({
-            since: args.since,
-            types: [...types],
-            limit: args.limit,
-          });
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
     defineTool({
       name: "send_chat",
       title: "Send chat",

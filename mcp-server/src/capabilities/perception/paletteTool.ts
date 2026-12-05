@@ -95,22 +95,30 @@ function validateBlock(spec: string, palette: PaletteEntry[]): ValidatedBlock {
 export function paletteToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
   defineTool({
-    name: "get_palette",
-    title: "Get block palette",
+    name: "palette",
+    title: "Block palette & validation",
     audience: "creative",
-    summary: "Block palette with colours; filter by category/tag/id prefix/regex or nearest hex colour.",
+    summary: "Search blocks by category/tag/id/hex colour, or batch-validate block specs against the live palette.",
     description:
-      "Search available blocks by category, tag, id filter, or nearest hex colour.",
+      "Search the live block palette by category, tag, id filter, or nearest hex colour (action:'search', default), " +
+      "or batch-validate block ids and state properties (action:'validate', or whenever `blocks` is provided).",
     inputSchema: {
-      hex: z.string().optional().describe("Target hex colour (e.g. #ff8800) for nearest-colour search"),
-      k: z.number().int().min(1).max(50).optional().describe("Nearest results count (default 8, hex only)"),
-      category: z.string().optional().describe("Category (e.g. wool, concrete, planks, stone)"),
-      tag: z.string().optional().describe("Block tag (e.g. minecraft:wool)"),
-      id: z.string().optional().describe("Exact block id"),
-      idPrefix: z.string().optional().describe("Block id prefix"),
-      idContains: z.string().optional().describe("Block id substring"),
-      idRegex: z.string().optional().describe("Regex matched against full block id"),
-      limit: z.number().int().min(1).max(1000).optional().describe("Max results (default 100, list mode)"),
+      action: z.enum(["search", "validate"]).optional().describe("Action (default search; auto-validate if blocks is set)"),
+      blocks: z
+        .array(z.string())
+        .min(1)
+        .max(500)
+        .optional()
+        .describe('validate: block specs, e.g. ["stone", "oak_stairs[facing=north]"]'),
+      hex: z.string().optional().describe("search: target hex colour (e.g. #ff8800) for nearest-colour search"),
+      k: z.number().int().min(1).max(50).optional().describe("search: nearest results count (default 8, hex only)"),
+      category: z.string().optional().describe("search: category (e.g. wool, concrete, planks, stone)"),
+      tag: z.string().optional().describe("search: block tag (e.g. minecraft:wool)"),
+      id: z.string().optional().describe("search: exact block id"),
+      idPrefix: z.string().optional().describe("search: block id prefix"),
+      idContains: z.string().optional().describe("search: block id substring"),
+      idRegex: z.string().optional().describe("search: regex matched against full block id"),
+      limit: z.number().int().min(1).max(1000).optional().describe("search: max results (default 100, list mode)"),
     },
     async handler(args) {
       try {
@@ -118,7 +126,21 @@ export function paletteToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (notReady) {
           return errorResult(notReady);
         }
+        const action = args.action ?? (args.blocks !== undefined ? "validate" : "search");
         const palette = await mod.getPalette();
+        if (action === "validate") {
+          if (!args.blocks || args.blocks.length === 0) {
+            return errorResult("'blocks' is required for palette action 'validate'");
+          }
+          const results = args.blocks.map((spec) => validateBlock(spec, palette.blocks));
+          const invalid = results.filter((entry) => !entry.valid);
+          return textResult({
+            total: results.length,
+            valid: results.length - invalid.length,
+            invalid: invalid.length,
+            blocks: results,
+          });
+        }
         const filtered = filterPalette(palette, {
           category: args.category,
           tag: args.tag,
@@ -147,37 +169,6 @@ export function paletteToolDefinitions(mod: ModClient): ToolDefinition[] {
           matched: filtered.length,
           categories: categorySummary(palette),
           blocks: filtered.sort((a, b) => a.id.localeCompare(b.id)).slice(0, args.limit ?? 100),
-        });
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  }),
-
-  defineTool({
-    name: "validate_blocks",
-    title: "Validate block ids",
-    audience: "creative",
-    summary: "Batch-check block ids and state properties against the live palette, with suggestions.",
-    description:
-      "Validate block ids and state properties against the game palette, returning suggestions or allowed values for invalid entries.",
-    inputSchema: {
-      blocks: z.array(z.string()).min(1).max(500).describe('Block specs, e.g. ["stone", "oak_stairs[facing=north]"]'),
-    },
-    async handler(args) {
-      try {
-        const notReady = await ensureUsable(mod);
-        if (notReady) {
-          return errorResult(notReady);
-        }
-        const palette = await mod.getPalette();
-        const results = args.blocks.map((spec) => validateBlock(spec, palette.blocks));
-        const invalid = results.filter((entry) => !entry.valid);
-        return textResult({
-          total: results.length,
-          valid: results.length - invalid.length,
-          invalid: invalid.length,
-          blocks: results,
         });
       } catch (error) {
         return errorResult((error as Error).message);

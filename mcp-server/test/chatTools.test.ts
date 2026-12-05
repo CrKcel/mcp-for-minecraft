@@ -35,27 +35,14 @@ function toolNamed(mod: ModClient, name: string) {
   return tool;
 }
 
-test("chat toolkit registers read_chat and send_chat", () => {
+test("chat toolkit registers send_chat", () => {
   const { mod } = stubMod();
   const definitions = chatToolDefinitions(mod);
-  assert.deepEqual(definitions.map((tool) => tool.name), ["read_chat", "send_chat"]);
+  assert.deepEqual(definitions.map((tool) => tool.name), ["send_chat"]);
   for (const tool of definitions) {
     assert.ok(tool.title && tool.summary && tool.description.length > 40, `${tool.name} needs docs`);
     assert.equal(tool.audience, undefined, `${tool.name} joins the shared build toolkit`);
   }
-});
-
-test("read_chat reads chat only by default", async () => {
-  const { mod, calls } = stubMod();
-  const result = await toolNamed(mod, "read_chat").handler({ limit: 10 });
-  assert.equal(result.isError, undefined);
-  assert.deepEqual(calls[0].payload, { since: undefined, types: ["chat"], limit: 10 });
-});
-
-test("read_chat includes system messages on request", async () => {
-  const { mod, calls } = stubMod();
-  await toolNamed(mod, "read_chat").handler({ includeSystem: true, since: "s1:3" });
-  assert.deepEqual(calls[0].payload, { since: "s1:3", types: ["chat", "system"], limit: undefined });
 });
 
 test("send_chat sends a public message", async () => {

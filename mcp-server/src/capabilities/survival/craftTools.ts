@@ -6,27 +6,37 @@ import type { CraftResult, RecipeQueryResult } from "../../core/protocol.js";
 import { timeoutForTicks } from "./survivalShared.js";
 
 /**
- * Recipe book tools: query recipes (server recipe manager in singleplayer, the
- * unlocked client recipe book in multiplayer) and craft through the vanilla
- * recipe-placement packet.
+ * Unified recipe & crafting tool: query recipes (server recipe manager in
+ * singleplayer, unlocked client recipe book in multiplayer) or craft through
+ * the vanilla recipe-placement packet.
  */
 export function craftToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
     defineTool({
-      name: "query_recipe",
-      title: "Query recipes",
-      summary: "Find recipes, ingredients and what is currently craftable.",
+      name: "craft",
+      title: "Query recipes or craft item",
+      summary: "Search crafting/smelting/stonecutting/smithing recipes or craft an item.",
       description:
-        "Search crafting/smelting/stonecutting/smithing recipes, showing ingredients, outputs, displayId, and craftability.",
+        "Search recipes and craftability (action:'query') or craft an item in the 2x2 grid or a nearby crafting table (action:'craft').",
       inputSchema: {
-        query: z.string().optional().describe("Output name/id or recipe id substring"),
-        output: z.string().optional().describe("Exact output item id"),
+        action: z.enum(["query", "craft"]).describe("Search recipes or craft an item"),
+        query: z.string().optional().describe("query: output name/id or recipe id substring"),
+        output: z.string().optional().describe("query: exact output item id"),
         type: z
           .enum(["all", "crafting", "smelting", "blasting", "smoking", "campfire", "stonecutting", "smithing"])
           .optional()
-          .describe("Recipe type (default all)"),
-        craftableOnly: z.boolean().optional().describe("Only currently craftable recipes"),
-        limit: z.number().int().min(1).max(50).optional().describe("Max results (default 20)"),
+          .describe("query: recipe type (default all)"),
+        craftableOnly: z.boolean().optional().describe("query: only currently craftable recipes"),
+        limit: z.number().int().min(1).max(50).optional().describe("query: max results (default 20)"),
+        recipe: z.string().optional().describe("craft: recipe id (singleplayer)"),
+        displayId: z.number().int().min(0).optional().describe("craft: displayId from query"),
+        item: z.string().optional().describe("craft: output item id"),
+        count: z.number().int().min(1).max(1024).optional().describe("craft: output count (default 1)"),
+        station: z.enum(["auto", "inventory", "table"]).optional().describe("craft: station (default auto)"),
+        tablePos: z.array(z.number()).length(3).optional().describe("craft: crafting table [x,y,z]"),
+        dryRun: z.boolean().optional().describe("craft: preview without crafting"),
+        keepOpen: z.boolean().optional().describe("craft: keep crafting table open"),
+        timeoutTicks: z.number().int().min(20).max(1200).optional().describe("craft: timeout in ticks (default 400)"),
       },
       async handler(args) {
         try {
@@ -34,52 +44,35 @@ export function craftToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          const result = await mod.survival<RecipeQueryResult>(
-            {
-              op: "recipeQuery",
-              ...(args.query !== undefined ? { query: args.query } : {}),
-              ...(args.output !== undefined ? { output: args.output } : {}),
-              ...(args.type !== undefined ? { type: args.type } : {}),
-              ...(args.craftableOnly !== undefined ? { craftableOnly: args.craftableOnly } : {}),
-              ...(args.limit !== undefined ? { limit: args.limit } : {}),
-            },
-            15000,
-          );
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "craft_item",
-      title: "Craft item",
-      summary: "Craft a recipe in the 2×2 grid or at a nearby crafting table.",
-      description:
-        "Craft an item in the 2×2 inventory grid or a nearby crafting table by displayId, recipe id, or output item id.",
-      inputSchema: {
-        recipe: z.string().optional().describe("Recipe id (singleplayer)"),
-        displayId: z.number().int().min(0).optional().describe("displayId from query_recipe"),
-        item: z.string().optional().describe("Output item id"),
-        count: z.number().int().min(1).max(1024).optional().describe("Output count (default 1)"),
-        station: z.enum(["auto", "inventory", "table"]).optional().describe("Station (default auto)"),
-        tablePos: z.array(z.number()).length(3).optional().describe("Crafting table [x,y,z]"),
-        dryRun: z.boolean().optional().describe("Preview without crafting"),
-        keepOpen: z.boolean().optional().describe("Keep crafting table open"),
-        timeoutTicks: z.number().int().min(20).max(1200).optional().describe("Timeout in ticks (default 400)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "query") {
+            const result = await mod.survival<RecipeQueryResult>(
+              {
+                op: "recipeQuery",
+                ...(args.query !== undefined ? { query: args.query } : {}),
+                ...(args.output !== undefined ? { output: args.output } : {}),
+                ...(args.type !== undefined ? { type: args.type } : {}),
+                ...(args.craftableOnly !== undefined ? { craftableOnly: args.craftableOnly } : {}),
+                ...(args.limit !== undefined ? { limit: args.limit } : {}),
+              },
+              15000,
+            );
+            return textResult(result);
           }
           if (args.recipe === undefined && args.displayId === undefined && args.item === undefined) {
             return errorResult("provide one of 'recipe', 'displayId' or 'item'");
           }
           const payload: Record<string, unknown> = { op: "craft" };
-          for (const key of ["recipe", "displayId", "item", "count", "station", "tablePos", "dryRun", "keepOpen", "timeoutTicks"] as const) {
+          for (const key of [
+            "recipe",
+            "displayId",
+            "item",
+            "count",
+            "station",
+            "tablePos",
+            "dryRun",
+            "keepOpen",
+            "timeoutTicks",
+          ] as const) {
             if (args[key] !== undefined) {
               payload[key] = args[key];
             }

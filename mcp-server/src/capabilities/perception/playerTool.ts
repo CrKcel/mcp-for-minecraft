@@ -1,24 +1,43 @@
 import { z } from "zod";
 import type { ModClient } from "../../core/modClient.js";
+import type { SurvivalState } from "../../core/protocol.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult, requireInWorld, textResult } from "../../shared/toolResults.js";
+import { survivalToolkitActive } from "../survival/survivalTools.js";
 
 export function playerToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
   defineTool({
     name: "get_player_state",
     title: "Get player state",
-    summary: "Player position, dimension, permission, job progress and undo depth.",
+    summary: "Player position, dimension, mode, job progress, undo depth, and survival vitals.",
     description:
-      "Return player position, view angles, dimension, game mode, permission level, job progress, and undo depth.",
-    inputSchema: {},
-    async handler() {
+      "Return player position, view angles, dimension, game mode, permissions, job progress, undo depth, and (in survival or with includeVitals) vitals, active action, and open menu.",
+    inputSchema: {
+      includeVitals: z
+        .boolean()
+        .optional()
+        .describe("Include survival vitals, active action, and open menu (default: true in survival/adventure)"),
+    },
+    async handler(args) {
       try {
         const notReady = await ensureUsable(mod);
         if (notReady) {
           return errorResult(notReady);
         }
-        return textResult(await mod.getPlayerState());
+        const player = await mod.getPlayerState();
+        const wantVitals = player.inWorld && (args.includeVitals ?? survivalToolkitActive(player));
+        if (wantVitals) {
+          try {
+            const survival = await mod.survival<SurvivalState>({ op: "state" }, 15000);
+            return textResult({ ...player, survival });
+          } catch (error) {
+            if (args.includeVitals === true) {
+              throw error;
+            }
+          }
+        }
+        return textResult(player);
       } catch (error) {
         return errorResult((error as Error).message);
       }

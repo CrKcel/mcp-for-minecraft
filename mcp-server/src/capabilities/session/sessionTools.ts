@@ -104,44 +104,33 @@ const DIFFICULTIES = ["peaceful", "easy", "normal", "hard"] as const;
 export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
     defineTool({
-      name: "list_worlds",
-      title: "List save games",
-      summary: "Singleplayer saves with mode, version, last-played and health flags.",
+      name: "manage_session",
+      title: "Manage world session",
+      summary: "Title-screen session control: list saves, create/open a world, or connect to a server.",
       description:
-        "List singleplayer saves (newest first) with levelId, name, mode, version, and compatibility flags.",
-      audience: "menu",
-      inputSchema: {},
-      async handler() {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
-          }
-          const result = await mod.session<ListSavesResult>({ op: "listSaves" }, 30000);
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "create_world",
-      title: "Create and enter a new world",
-      summary: "Creates a fresh singleplayer world from a vanilla preset and waits for it to load.",
-      description:
-        "Create a new singleplayer world and wait until it loads. Title screen only (call leave_world first if in-world).",
+        "Title-screen session control (call leave_world first if in-world): list singleplayer saves, create or open a world, or connect to a server.",
       audience: "menu",
       inputSchema: {
-        name: z.string().min(1).max(32).describe("World display name"),
-        worldType: z.enum(WORLD_TYPES).optional().describe("World preset (default normal)"),
-        gameType: z.enum(GAME_TYPES).optional().describe("Game mode (default creative; overridden by hardcore)"),
-        hardcore: z.boolean().optional().describe("Hardcore mode (default false)"),
-        difficulty: z.enum(DIFFICULTIES).optional().describe("Difficulty (default normal)"),
-        allowCommands: z.boolean().optional().describe("Allow commands (default true)"),
-        seed: z.string().optional().describe("Number or text seed (omit for random)"),
-        generateStructures: z.boolean().optional().describe("Generate structures (default true)"),
-        bonusChest: z.boolean().optional().describe("Spawn bonus chest (default false)"),
+        action: z.enum(["list", "create", "open", "connect"]).describe("Session action"),
+        name: z
+          .string()
+          .min(1)
+          .max(32)
+          .optional()
+          .describe("create: world name; open: display name fallback; connect: display name"),
+        levelId: z.string().min(1).optional().describe("open: save folder id from list"),
+        address: z.string().min(1).optional().describe('connect: server address, e.g. "127.0.0.1:25565"'),
+        worldType: z.enum(WORLD_TYPES).optional().describe("create: world preset (default normal)"),
+        gameType: z
+          .enum(GAME_TYPES)
+          .optional()
+          .describe("create: game mode (default creative; overridden by hardcore)"),
+        hardcore: z.boolean().optional().describe("create: hardcore mode (default false)"),
+        difficulty: z.enum(DIFFICULTIES).optional().describe("create: difficulty (default normal)"),
+        allowCommands: z.boolean().optional().describe("create: allow commands (default true)"),
+        seed: z.string().optional().describe("create: number or text seed (omit for random)"),
+        generateStructures: z.boolean().optional().describe("create: generate structures (default true)"),
+        bonusChest: z.boolean().optional().describe("create: spawn bonus chest (default false)"),
       },
       async handler(args) {
         try {
@@ -149,72 +138,64 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          const started = await mod.session<SessionActionResult>({ op: "createWorld", ...args });
-          return await joinResult(mod, started, sessionWaitConfig.joinWaitMs, {
-            worldType: args.worldType ?? "normal",
-          });
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "open_world",
-      title: "Open an existing save",
-      summary: "Enters an existing singleplayer save by folder id (or display name).",
-      description:
-        "Open an existing singleplayer save by levelId or display name and wait until it loads. Title screen only.",
-      audience: "menu",
-      inputSchema: {
-        levelId: z.string().min(1).optional().describe("Save folder id from list_worlds"),
-        name: z.string().min(1).optional().describe("Display name (used if levelId is omitted)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "list") {
+            const result = await mod.session<ListSavesResult>({ op: "listSaves" }, 30000);
+            return textResult(result);
           }
-          let levelId = args.levelId;
-          if (!levelId) {
-            const listing = await mod.session<ListSavesResult>({ op: "listSaves" }, 30000);
-            const wanted = (args.name ?? "").trim().toLowerCase();
-            const match = listing.saves.find((save) => save.name.toLowerCase() === wanted && !save.disabled)
-              ?? listing.saves.find((save) => save.name.toLowerCase().includes(wanted) && !save.disabled);
-            if (!match) {
-              return errorResult(
-                `no save named '${args.name}' (available: ${listing.saves.map((s) => s.levelId).join(", ") || "none"})`,
-              );
+          if (args.action === "create") {
+            if (!args.name) {
+              return errorResult("'name' is required for manage_session action 'create'");
             }
-            levelId = match.levelId;
+            const payload: Record<string, unknown> = { op: "createWorld", name: args.name };
+            for (const key of [
+              "worldType",
+              "gameType",
+              "hardcore",
+              "difficulty",
+              "allowCommands",
+              "seed",
+              "generateStructures",
+              "bonusChest",
+            ] as const) {
+              if (args[key] !== undefined) {
+                payload[key] = args[key];
+              }
+            }
+            const started = await mod.session<SessionActionResult>(payload);
+            return await joinResult(mod, started, sessionWaitConfig.joinWaitMs, {
+              worldType: args.worldType ?? "normal",
+            });
           }
-          const started = await mod.session<SessionActionResult>({ op: "openSave", levelId });
-          return await joinResult(mod, started, sessionWaitConfig.joinWaitMs, {});
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "connect_server",
-      title: "Connect to a multiplayer server",
-      summary: "Joins a multiplayer server by address.",
-      description:
-        "Connect to a multiplayer server (host or host:port) and wait until joined. Title screen only.",
-      audience: "menu",
-      inputSchema: {
-        address: z.string().min(1).describe('Server address, e.g. "127.0.0.1:25565"'),
-        name: z.string().optional().describe("Display name (default: address)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "open") {
+            let levelId = args.levelId;
+            if (!levelId) {
+              if (!args.name) {
+                return errorResult("provide 'levelId' or 'name' for manage_session action 'open'");
+              }
+              const listing = await mod.session<ListSavesResult>({ op: "listSaves" }, 30000);
+              const wanted = args.name.trim().toLowerCase();
+              const match =
+                listing.saves.find((save) => save.name.toLowerCase() === wanted && !save.disabled) ??
+                listing.saves.find((save) => save.name.toLowerCase().includes(wanted) && !save.disabled);
+              if (!match) {
+                return errorResult(
+                  `no save named '${args.name}' (available: ${listing.saves.map((s) => s.levelId).join(", ") || "none"})`,
+                );
+              }
+              levelId = match.levelId;
+            }
+            const started = await mod.session<SessionActionResult>({ op: "openSave", levelId });
+            return await joinResult(mod, started, sessionWaitConfig.joinWaitMs, {});
           }
-          const started = await mod.session<SessionActionResult>({ op: "connectServer", ...args });
+          // connect
+          if (!args.address) {
+            return errorResult("'address' is required for manage_session action 'connect'");
+          }
+          const payload: Record<string, unknown> = { op: "connectServer", address: args.address };
+          if (args.name !== undefined) {
+            payload.name = args.name;
+          }
+          const started = await mod.session<SessionActionResult>(payload);
           return await joinResult(mod, started, sessionWaitConfig.connectWaitMs, {});
         } catch (error) {
           return errorResult((error as Error).message);
@@ -241,8 +222,7 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
           const response: Record<string, unknown> = { ...result, left: outcome.left };
           if (outcome.left) {
             response.hint =
-              "Back at the title screen. Call get_status to re-enable the world-session tools " +
-              "(list_worlds/create_world/open_world/connect_server).";
+              "Back at the title screen. Call get_status to re-enable manage_session.";
           } else {
             response.hint = "The world exit did not complete within the wait window; call get_status to re-check.";
           }

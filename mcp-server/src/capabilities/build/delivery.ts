@@ -472,7 +472,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     hints.push(autoHint);
   }
   if (job.status === "running") {
-    hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
+    hints.push("Placement continues in-game. Call get_status to follow progress; call manage_jobs(action:'cancel') to stop.");
   }
   for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
     const explanation = SKIP_HINTS[reason];

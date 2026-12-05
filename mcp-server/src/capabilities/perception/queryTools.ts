@@ -224,15 +224,39 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "query_entities",
     title: "Query entities",
-    summary: "Read decoration entities (item frames, armor stands, paintings) in a cuboid region.",
+    summary: "Scan nearby living entities by radius or query entities (incl. decor) in a cuboid region.",
     description:
-      "Read decoration entities (item frames, armor stands, paintings, etc.) in an inclusive cuboid region.",
+      "Query entities either around the player by radius (default: living mobs/animals/players with health and hostility) " +
+      "or in an inclusive cuboid region with from/to (including decoration entities like item frames, armor stands, paintings).",
     inputSchema: {
-      from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
-      to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
-      type: z.string().optional().describe('Entity type filter, e.g. "minecraft:item_frame"'),
-      includeNbt: z.boolean().optional().describe("Include entity SNBT"),
-      limit: z.number().int().min(1).max(500).optional().describe("Max entities (default 100)"),
+      radius: z
+        .number()
+        .int()
+        .min(4)
+        .max(96)
+        .optional()
+        .describe("Radius mode: search radius around player (default 32 when from/to omitted)"),
+      from: z
+        .tuple([z.number().int(), z.number().int(), z.number().int()])
+        .optional()
+        .describe("Region mode: start [x,y,z]"),
+      to: z
+        .tuple([z.number().int(), z.number().int(), z.number().int()])
+        .optional()
+        .describe("Region mode: end [x,y,z]"),
+      type: z
+        .string()
+        .optional()
+        .describe('Entity type or name filter, e.g. "zombie" or "minecraft:item_frame"'),
+      includePlayers: z.boolean().optional().describe("Radius mode: include players (default true)"),
+      includeNbt: z.boolean().optional().describe("Region mode: include entity SNBT"),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Max entities (default 30 radius, 100 region)"),
     },
     async handler(args) {
       try {
@@ -240,36 +264,56 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (notReady) {
           return errorResult(notReady);
         }
-        const player = await mod.getPlayerState();
-        const worldError = requireInWorld(player);
-        if (worldError) {
-          return errorResult(worldError);
+        if ((args.from !== undefined) !== (args.to !== undefined)) {
+          return errorResult("provide both 'from' and 'to' for region mode, or omit both for radius scan");
         }
-        const result = (await mod.worldQuery({
-          kind: "entities",
-          from: args.from,
-          to: args.to,
-          entityType: args.type,
-          includeNbt: args.includeNbt,
-          limit: args.limit,
-        })) as EntityQueryResult;
-        const hints: string[] = [];
-        if (result.truncated) {
-          hints.push(
-            `Only ${result.returned} of ${result.matched} matching entities were returned; raise limit or narrow the region.`,
-          );
+        if (args.from !== undefined && args.to !== undefined) {
+          const player = await mod.getPlayerState();
+          const worldError = requireInWorld(player);
+          if (worldError) {
+            return errorResult(worldError);
+          }
+          const result = (await mod.worldQuery({
+            kind: "entities",
+            from: args.from,
+            to: args.to,
+            entityType: args.type,
+            includeNbt: args.includeNbt,
+            limit: args.limit,
+          })) as EntityQueryResult;
+          const hints: string[] = [];
+          if (result.truncated) {
+            hints.push(
+              `Only ${result.returned} of ${result.matched} matching entities were returned; raise limit or narrow the region.`,
+            );
+          }
+          if (result.unloadedChunks > 0) {
+            hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped.`);
+          }
+          if (result.jobActive) {
+            hints.push("A build job is running; the result may include a partial build.");
+          }
+          if (result.source === "client") {
+            hints.push("Read from the client world because the integrated server was unavailable.");
+          }
+          const response = hints.length > 0 ? { ...result, hint: hints.join(" ") } : result;
+          return textResult(response);
         }
-        if (result.unloadedChunks > 0) {
-          hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped.`);
+        const scanPayload: Record<string, unknown> = { op: "scan" };
+        if (args.radius !== undefined) {
+          scanPayload.radius = args.radius;
         }
-        if (result.jobActive) {
-          hints.push("A build job is running; the result may include a partial build.");
+        if (args.type !== undefined) {
+          scanPayload.type = args.type;
         }
-        if (result.source === "client") {
-          hints.push("Read from the client world because the integrated server was unavailable.");
+        if (args.limit !== undefined) {
+          scanPayload.limit = Math.min(args.limit, 100);
         }
-        const response = hints.length > 0 ? { ...result, hint: hints.join(" ") } : result;
-        return textResult(response);
+        if (args.includePlayers !== undefined) {
+          scanPayload.includePlayers = args.includePlayers;
+        }
+        const result = await mod.survival(scanPayload, 20000);
+        return textResult(result);
       } catch (error) {
         return errorResult((error as Error).message);
       }

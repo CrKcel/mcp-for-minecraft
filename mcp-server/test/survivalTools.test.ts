@@ -27,31 +27,20 @@ function toolNamed(mod: ModClient, name: string) {
   return tool;
 }
 
-test("survival toolkit registers the full closed-loop toolset with summaries", () => {
+test("survival toolkit registers the consolidated closed-loop toolset with summaries", () => {
   const { mod } = stubMod();
   const definitions = survivalToolDefinitions(mod);
   const names = definitions.map((tool) => tool.name);
   assert.deepEqual(names, [
-    "get_survival_state",
-    "scan_entities",
     "manage_inventory",
-    "manage_equipment",
-    "query_recipe",
-    "craft_item",
+    "craft",
     "manage_container",
-    "transfer_items",
-    "use_anvil",
-    "enchant_item",
-    "use_grindstone",
+    "use_workstation",
     "trade_villager",
-    "look_at",
-    "walk_to",
-    "follow_entity",
+    "move",
     "attack_entity",
     "use_item",
-    "interact_block",
-    "place_block",
-    "dig_block",
+    "block_action",
     "stop_actions",
   ]);
   for (const tool of definitions) {
@@ -125,9 +114,10 @@ test("manage_inventory dropAll needs no slot but requires the item", async () =>
   });
 });
 
-test("walk_to passes engine options and scales the request timeout with the tick budget", async () => {
+test("move walk passes engine options and scales the request timeout with the tick budget", async () => {
   const { mod, calls } = stubMod();
-  const result = await toolNamed(mod, "walk_to").handler({
+  const result = await toolNamed(mod, "move").handler({
+    action: "walk",
     target: [100, 64, -20],
     engine: "baritone",
     timeoutTicks: 1200,
@@ -147,7 +137,7 @@ test("use_item maps hand and ticks onto the mod payload", async () => {
 test("entity tools forward uuid or type filters verbatim", async () => {
   const { mod, calls } = stubMod();
   await toolNamed(mod, "attack_entity").handler({ entity: "abc-123", swings: 12, crit: false });
-  await toolNamed(mod, "follow_entity").handler({ type: "cow", durationTicks: 100 });
+  await toolNamed(mod, "move").handler({ action: "follow", type: "cow", durationTicks: 100 });
   assert.deepEqual(calls[0].payload, {
     op: "attack",
     entity: "abc-123",
@@ -157,9 +147,10 @@ test("entity tools forward uuid or type filters verbatim", async () => {
   assert.deepEqual(calls[1].payload, { op: "follow", type: "cow", durationTicks: 100 });
 });
 
-test("dig_block forwards autoTool and the tick budget", async () => {
+test("block_action dig forwards autoTool and the tick budget", async () => {
   const { mod, calls } = stubMod();
-  await toolNamed(mod, "dig_block").handler({
+  await toolNamed(mod, "block_action").handler({
+    action: "dig",
     pos: [1, 62, 3],
     autoTool: true,
     timeoutTicks: 200,
@@ -181,7 +172,7 @@ test("protocol errors surface as tool errors, not crashes", async () => {
       throw new Error("request 'survival' timed out");
     },
   };
-  const result = await toolNamed(failing as unknown as ModClient, "get_survival_state").handler({});
+  const result = await toolNamed(failing as unknown as ModClient, "manage_inventory").handler({});
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /timed out/);
 });

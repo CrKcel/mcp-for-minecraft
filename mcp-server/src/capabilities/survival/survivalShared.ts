@@ -14,10 +14,10 @@ export const slotRef = z
   ])
   .describe("Raw slot index or {container, index}");
 
-/** Entity uuid from scan_entities, or the nearest entity matching a type/name substring. */
+/** Entity uuid from query_entities, or the nearest entity matching a type/name substring. */
 export const entityRef = z
   .object({
-    entity: z.string().optional().describe("target entity uuid from scan_entities"),
+    entity: z.string().optional().describe("target entity uuid from query_entities"),
     type: z
       .string()
       .optional()

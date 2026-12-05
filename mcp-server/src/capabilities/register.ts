@@ -8,26 +8,25 @@ import { captureToolDefinitions } from "./perception/captureTool.js";
 import { chatToolDefinitions } from "./chat/chatTools.js";
 import { eventToolDefinitions } from "./events/eventTools.js";
 import { guideToolDefinitions } from "./build/guide.js";
-import { jobControlToolDefinitions, jobHistoryToolDefinitions } from "./build/jobTools.js";
+import { jobToolDefinitions } from "./build/jobTools.js";
 import { paletteToolDefinitions } from "./perception/paletteTool.js";
 import { playerToolDefinitions } from "./perception/playerTool.js";
 import { queryToolDefinitions } from "./perception/queryTools.js";
 import { terrainToolDefinitions } from "./build/terrainTool.js";
 
-/** All world tools in their original registration order (session → build/query → survival). */
+/** All world tools in their registration order (session → build/query → reactive → survival). */
 function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
-    // World-session toolkit (title screen: save list, create/open/connect; leave_world is in-world)
+    // World-session toolkit (title screen: manage_session; leave_world is in-world)
     ...sessionToolDefinitions(mod),
     ...buildToolDefinitions(mod),
     ...terrainToolDefinitions(mod),
     ...guideToolDefinitions(mod),
-    ...jobHistoryToolDefinitions(mod),
+    ...jobToolDefinitions(mod),
     ...queryToolDefinitions(mod),
     ...paletteToolDefinitions(mod),
     ...playerToolDefinitions(mod),
     ...captureToolDefinitions(mod),
-    ...jobControlToolDefinitions(mod),
     // Reactive toolkit (chat and game events; in-world, every game mode)
     ...chatToolDefinitions(mod),
     ...eventToolDefinitions(mod),

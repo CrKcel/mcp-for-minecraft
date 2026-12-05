@@ -312,14 +312,14 @@ export class EventHub {
     }
     if (this.streamId === null || parsed.streamId !== this.streamId) {
       throw new Error(
-        `stale cursor '${cursor}': the event stream was reset (reconnect); call read_events without ` +
+        `stale cursor '${cursor}': the event stream was reset (reconnect); call events(action:'read') without ` +
           "since or use the cursor from its result",
       );
     }
     const oldest = this.buffer.length > 0 ? this.seqOf(this.buffer[0]) : this.latestSeq + 1;
     if (parsed.seq + 1 < oldest) {
       throw new Error(
-        `stale cursor '${cursor}': older events were dropped from the buffer; call read_events without ` +
+        `stale cursor '${cursor}': older events were dropped from the buffer; call events(action:'read') without ` +
           "since to resynchronise",
       );
     }
@@ -466,7 +466,7 @@ export class EventHub {
     return result;
   }
 
-  /** Full replacement of the subscription (subscribe_events tool / read auto-subscribe). */
+  /** Full replacement of the subscription (events action:'subscribe' / read auto-subscribe). */
   async subscribeEvents(config: EventSubscriptionConfig): Promise<EventsResult> {
     return this.enqueue(async () => {
       this.desired = this.normalizeConfig(config);
@@ -600,7 +600,7 @@ export class EventHub {
         matched: false,
         nextCursor: this.latestCursor(),
         hint:
-          "No matching event arrived before the timeout. Pass a cursor from read_events as `since` to " +
+          "No matching event arrived before the timeout. Pass a cursor from events(action:'read') as `since` to " +
           "replay buffered history, or raise timeoutSeconds.",
       });
     }, options.timeoutMs);

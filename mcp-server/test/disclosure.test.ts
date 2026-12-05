@@ -81,20 +81,16 @@ test("title screen unlocks the session toolkit; joining a world swaps the groups
 
   controller.onStatusUnlocked({ ...basePlayer, inWorld: false });
   const menuList = stateEnabled(registered);
-  for (const name of ["list_worlds", "create_world", "open_world", "connect_server"]) {
-    assert.ok(menuList.includes(name), `${name} must be enabled at the title screen`);
-  }
+  assert.ok(menuList.includes("manage_session"), "manage_session must be enabled at the title screen");
   assert.ok(!menuList.includes("run_build_script"), "build toolkit stays hidden at the title screen");
   assert.ok(!menuList.includes("leave_world"), "leave_world is an in-world tool");
-  assert.ok(!menuList.includes("get_survival_state"));
+  assert.ok(!menuList.includes("move"));
 
   controller.onStatusUnlocked({ ...basePlayer, gameMode: "creative" });
   const worldList = stateEnabled(registered);
   assert.ok(worldList.includes("run_build_script"));
   assert.ok(worldList.includes("leave_world"), "leave_world stays reachable in-world");
-  for (const name of ["list_worlds", "create_world", "open_world", "connect_server"]) {
-    assert.ok(!worldList.includes(name), `${name} must be hidden in-world`);
-  }
+  assert.ok(!worldList.includes("manage_session"), "manage_session must be hidden in-world");
 });
 
 test("reconnect at the title screen restores the session toolkit", async () => {
@@ -114,7 +110,7 @@ test("reconnect at the title screen restores the session toolkit", async () => {
   controller.onReconnect();
   await new Promise((resolve) => setTimeout(resolve, 10));
   const reconnected = stateEnabled(registered);
-  assert.ok(reconnected.includes("list_worlds"), "reconnect at the title screen restores the session toolkit");
+  assert.ok(reconnected.includes("manage_session"), "reconnect at the title screen restores the session toolkit");
   assert.ok(!reconnected.includes("run_build_script"), "world tools stay hidden without a world");
 });
 
@@ -125,20 +121,17 @@ test("survival hides creative build tools; creative enables build tools and hide
   controller.onStatusUnlocked({ ...basePlayer, gameMode: "survival" });
   const survivalList = stateEnabled(registered);
   assert.ok(survivalList.includes("query_blocks"), "shared world tools stay enabled in survival");
-  assert.ok(survivalList.includes("get_survival_state"));
+  assert.ok(survivalList.includes("move"));
   assert.ok(survivalList.includes("attack_entity"));
-  assert.ok(survivalList.includes("craft_item"), "closed-loop crafting tools are disclosed in survival");
+  assert.ok(survivalList.includes("craft"), "closed-loop crafting tools are disclosed in survival");
   assert.ok(survivalList.includes("trade_villager"));
   assert.ok(survivalList.includes("stop_actions"));
   for (const name of [
     "run_build_script",
     "edit_terrain",
     "get_scripting_guide",
-    "get_job_history",
-    "undo_last_job",
-    "cancel_job",
-    "get_palette",
-    "validate_blocks",
+    "manage_jobs",
+    "palette",
   ]) {
     assert.ok(!survivalList.includes(name), `${name} must be hidden in survival`);
   }
@@ -147,9 +140,10 @@ test("survival hides creative build tools; creative enables build tools and hide
   const creativeList = stateEnabled(registered);
   assert.ok(creativeList.includes("run_build_script"), "creative build tools are enabled in creative");
   assert.ok(creativeList.includes("edit_terrain"));
-  assert.ok(creativeList.includes("get_palette"));
+  assert.ok(creativeList.includes("palette"));
+  assert.ok(creativeList.includes("manage_jobs"));
   assert.ok(creativeList.includes("stop_actions"), "emergency stop stays reachable after a mode switch");
-  for (const name of ["get_survival_state", "scan_entities", "walk_to", "attack_entity", "dig_block", "craft_item", "trade_villager"]) {
+  for (const name of ["manage_inventory", "move", "attack_entity", "block_action", "craft", "trade_villager"]) {
     assert.ok(!creativeList.includes(name), `${name} must be hidden in creative`);
   }
 
@@ -163,9 +157,9 @@ test("flag-only fallback (older mod) still gates the toolkit", () => {
   const { server, registered } = fakeServer();
   const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
   controller.onStatusUnlocked({ ...basePlayer, creative: true, spectator: false });
-  assert.ok(!stateEnabled(registered).includes("walk_to"));
+  assert.ok(!stateEnabled(registered).includes("move"));
   controller.onStatusUnlocked({ ...basePlayer, creative: false, spectator: false });
-  assert.ok(stateEnabled(registered).includes("walk_to"));
+  assert.ok(stateEnabled(registered).includes("move"));
 });
 
 test("disconnect hides survival; reconnect re-checks the game mode", async () => {
@@ -179,14 +173,14 @@ test("disconnect hides survival; reconnect re-checks the game mode", async () =>
   const disconnected = stateEnabled(registered);
   assert.ok(disconnected.includes("query_blocks"), "shared world tools stay registered after a bridge drop");
   assert.ok(!disconnected.includes("run_build_script"), "creative build tools remain hidden in survival");
-  assert.ok(!disconnected.includes("get_survival_state"), "survival tools hide while the bridge is down");
+  assert.ok(!disconnected.includes("move"), "survival tools hide while the bridge is down");
 
   player = { ...basePlayer, gameMode: "creative" };
   controller.onReconnect();
   await new Promise((resolve) => setTimeout(resolve, 10));
   const reconnected = stateEnabled(registered);
   assert.ok(reconnected.includes("run_build_script"), "reconnect in creative enables creative build tools");
-  assert.ok(!reconnected.includes("get_survival_state"), "reconnect re-checks the game mode");
+  assert.ok(!reconnected.includes("move"), "reconnect re-checks the game mode");
 
   controller.onDisconnect();
   assert.ok(stateEnabled(registered).includes("run_build_script"), "creative build tools stay registered across transient bridge drops");
@@ -200,7 +194,7 @@ test("eager mode registers the full fixed list and ignores disconnects", () => {
   controller.startEager();
   const all = stateEnabled(registered);
   assert.ok(all.includes("run_build_script"));
-  assert.ok(all.includes("get_survival_state"), "eager clients cannot handle list changes, so everything stays on");
+  assert.ok(all.includes("move"), "eager clients cannot handle list changes, so everything stays on");
   controller.onDisconnect();
   assert.equal(stateEnabled(registered).length, all.length);
 });
@@ -327,7 +321,7 @@ test("get_status at the title screen unlocks the session toolkit", async () => {
   assert.equal(status.inWorld, false);
   assert.equal(status.menuToolkit, "enabled");
   assert.equal(status.tools, undefined);
-  assert.match(status.hint, /create_world/);
+  assert.match(status.hint, /manage_session/);
   assert.equal(unlockedWith.length, 1);
   assert.equal(unlockedWith[0], null, "the unlock callback receives null for the title-screen state");
 });
@@ -338,16 +332,16 @@ test("describeWorldTools filters creative and survival toolkits and keeps stop_a
   assert.ok(creativeOnly.includes("run_build_script"));
   assert.ok(creativeOnly.includes("stop_actions"));
   assert.ok(creativeOnly.includes("leave_world"));
-  assert.ok(!creativeOnly.includes("walk_to"));
+  assert.ok(!creativeOnly.includes("move"));
   const survivalOnly = describeWorldTools(mod, { creative: false }).map((tool) => tool.name);
-  assert.ok(survivalOnly.includes("walk_to"));
+  assert.ok(survivalOnly.includes("move"));
   assert.ok(survivalOnly.includes("query_blocks"));
   assert.ok(survivalOnly.includes("stop_actions"));
   assert.ok(!survivalOnly.includes("run_build_script"));
   assert.ok(!survivalOnly.includes("edit_terrain"));
   const full = describeWorldTools(mod).map((tool) => tool.name);
-  assert.ok(full.includes("walk_to"));
+  assert.ok(full.includes("move"));
   assert.ok(full.includes("run_build_script"));
   const menu = describeWorldTools(mod, { menuOnly: true }).map((tool) => tool.name);
-  assert.deepEqual(menu.sort(), ["connect_server", "create_world", "list_worlds", "open_world"]);
+  assert.deepEqual(menu.sort(), ["manage_session"]);
 });

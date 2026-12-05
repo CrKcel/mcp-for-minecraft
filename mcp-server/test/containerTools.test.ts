@@ -39,9 +39,10 @@ test("manage_container read and close do not need a position", async () => {
   assert.deepEqual(calls[1].payload, { op: "containerClose" });
 });
 
-test("transfer_items rejects direction together with fromSlots", async () => {
+test("manage_container transfer rejects direction together with fromSlots", async () => {
   const { mod, calls } = stubMod();
-  const result = await toolNamed(definitions(mod), "transfer_items").handler({
+  const result = await toolNamed(definitions(mod), "manage_container").handler({
+    action: "transfer",
     direction: "deposit",
     fromSlots: [9],
   });
@@ -50,9 +51,10 @@ test("transfer_items rejects direction together with fromSlots", async () => {
   assert.equal(calls.length, 0);
 });
 
-test("transfer_items forwards the deposit request and timeout", async () => {
+test("manage_container transfer forwards the deposit request and timeout", async () => {
   const { mod, calls } = stubMod();
-  await toolNamed(definitions(mod), "transfer_items").handler({
+  await toolNamed(definitions(mod), "manage_container").handler({
+    action: "transfer",
     direction: "deposit",
     item: "minecraft:cobblestone",
     count: 32,

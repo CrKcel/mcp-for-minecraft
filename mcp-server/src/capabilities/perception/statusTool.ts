@@ -56,7 +56,7 @@ async (args) => {
       status.toolsEnabled = true;
       status.menuToolkit = "enabled";
       status.hint =
-        "At title screen. World-session tools (list_worlds, create_world, open_world, connect_server) are enabled; " +
+        "At title screen. World-session tool (manage_session) is enabled; " +
         "call get_status again after joining a world.";
       if (args.resync) {
         status.toolListResynced = resyncTools();

@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { craftToolDefinitions } from "../src/capabilities/survival/craftTools.js";
 import { stubMod, toolNamed } from "./survivalStub.js";
 
-test("query_recipe forwards filters and returns the recipe result", async () => {
+test("craft query forwards filters and returns the recipe result", async () => {
   const { mod, calls } = stubMod(() => ({ source: "server", count: 0, total: 0, recipes: [] }));
-  const result = await toolNamed(craftToolDefinitions(mod), "query_recipe").handler({
+  const result = await toolNamed(craftToolDefinitions(mod), "craft").handler({
+    action: "query",
     query: "pickaxe",
     type: "crafting",
     craftableOnly: true,
@@ -22,17 +23,18 @@ test("query_recipe forwards filters and returns the recipe result", async () => 
   });
 });
 
-test("craft_item requires a recipe identifier", async () => {
+test("craft requires a recipe identifier when crafting", async () => {
   const { mod, calls } = stubMod();
-  const result = await toolNamed(craftToolDefinitions(mod), "craft_item").handler({ count: 2 });
+  const result = await toolNamed(craftToolDefinitions(mod), "craft").handler({ action: "craft", count: 2 });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /recipe.*displayId.*item/);
   assert.equal(calls.length, 0);
 });
 
-test("craft_item forwards the plan and scales the timeout with timeoutTicks", async () => {
+test("craft forwards the plan and scales the timeout with timeoutTicks", async () => {
   const { mod, calls } = stubMod();
-  const result = await toolNamed(craftToolDefinitions(mod), "craft_item").handler({
+  const result = await toolNamed(craftToolDefinitions(mod), "craft").handler({
+    action: "craft",
     item: "minecraft:oak_planks",
     count: 8,
     station: "auto",
@@ -49,9 +51,10 @@ test("craft_item forwards the plan and scales the timeout with timeoutTicks", as
   });
 });
 
-test("craft_item can target a display id and a table position", async () => {
+test("craft can target a display id and a table position", async () => {
   const { mod, calls } = stubMod();
-  await toolNamed(craftToolDefinitions(mod), "craft_item").handler({
+  await toolNamed(craftToolDefinitions(mod), "craft").handler({
+    action: "craft",
     displayId: 42,
     tablePos: [10, 64, -3],
     keepOpen: true,

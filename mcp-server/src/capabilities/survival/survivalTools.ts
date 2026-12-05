@@ -1,19 +1,17 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { ModClient } from "../../core/modClient.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult, textResult } from "../../shared/toolResults.js";
 import type {
+  EquipmentResult,
+  EquipmentStateResult,
   PlayerState,
   SurvivalActionResult,
-  SurvivalEntity,
   SurvivalInventory,
-  SurvivalState,
 } from "../../core/protocol.js";
 import { containerToolDefinitions } from "./containerTools.js";
 import { craftToolDefinitions } from "./craftTools.js";
-import { equipmentToolDefinitions } from "./equipmentTools.js";
-import { entityRef, slotRef, TICK_MS } from "./survivalShared.js";
+import { slotRef, TICK_MS, timeoutForTicks } from "./survivalShared.js";
 import { tradeToolDefinitions } from "./tradeTools.js";
 import { workstationToolDefinitions } from "./workstationTools.js";
 
@@ -30,6 +28,9 @@ import { workstationToolDefinitions } from "./workstationTools.js";
  * every mode so a running action can always be cancelled after a mid-action
  * /gamemode switch.
  */
+
+const face = z.enum(["north", "east", "south", "west", "up", "down"]);
+const equipSlot = z.enum(["head", "chest", "legs", "feet", "offhand", "main"]);
 
 /**
  * Whether the survival toolkit fits the player's current game mode. Uses the
@@ -49,67 +50,36 @@ export function survivalToolkitActive(
 export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
   const core: ToolDefinition[] = [
     defineTool({
-      name: "get_survival_state",
-      title: "Get survival state",
-      summary: "Health, hunger, air, XP, effects, armor, held item and the current action.",
-      description:
-        "Return player survival vitals (health, hunger, air, XP, effects, armor, held item), active action, and open menu.",
-      inputSchema: {},
-      async handler() {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
-          }
-          const state = await mod.survival<SurvivalState>({ op: "state" }, 15000);
-          return textResult(state);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "scan_entities",
-      title: "Scan nearby entities",
-      summary: "Nearby living entities with health, distance and hostility.",
-      description:
-        "Scan nearby living entities (mobs, animals, players) sorted nearest first, with uuid, position, health, and hostility.",
-      inputSchema: {
-        radius: z.number().int().min(4).max(96).optional().describe("Search radius (default 32)"),
-        type: z.string().optional().describe('Type or name substring, e.g. "zombie"'),
-        limit: z.number().int().min(1).max(100).optional().describe("Max results (default 30)"),
-        includePlayers: z.boolean().optional().describe("Include players (default true)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
-          }
-          const result = await mod.survival<{ count: number; entities: SurvivalEntity[] }>(
-            { op: "scan", ...args },
-            20000,
-          );
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
       name: "manage_inventory",
-      title: "Manage inventory",
-      summary: "Read the inventory and run select/swap/move/drop actions on slots.",
+      title: "Manage inventory & equipment",
+      summary: "List inventory/equipment, manipulate slots (select/swap/move/drop), equip/unequip gear, or auto-pick best armor/tool/weapon.",
       description:
-        "List player inventory (omit action) or perform select, swap, move, drop, or dropAll on slots.",
+        "List inventory (action:'list', default) or run slot actions (select/swap/move/drop/dropAll), " +
+        "or manage equipment (equipment/equip/unequip/best for armor, tool, or weapon).",
       inputSchema: {
-        action: z.enum(["select", "swap", "move", "drop", "dropAll"]).optional().describe("Omit to list inventory"),
-        slot: slotRef.optional().describe("select: hotbar 0-8; swap/move/drop: source slot"),
+        action: z
+          .enum(["list", "select", "swap", "move", "drop", "dropAll", "equipment", "equip", "unequip", "best"])
+          .optional()
+          .describe("Action (default list)"),
+        slot: z
+          .union([slotRef, equipSlot])
+          .optional()
+          .describe("select: hotbar 0-8; swap/move/drop: source slot; equip/unequip: head/chest/legs/feet/offhand/main"),
         to: z.number().int().min(0).max(8).optional().describe("swap: target hotbar 0-8"),
         count: z.number().int().min(1).max(64).optional().describe("drop: 1 for single item, omit for full stack"),
-        item: z.string().optional().describe("dropAll: item id to drop"),
+        item: z.string().optional().describe("dropAll/equip: item id"),
+        mode: z.enum(["armor", "tool", "weapon"]).optional().describe("best: category to optimize"),
+        targetBlock: z.string().optional().describe("best tool: block id"),
+        targetPos: z.array(z.number()).length(3).optional().describe("best tool: block [x,y,z]"),
+        targetEntity: z.string().optional().describe("Reserved"),
+        dryRun: z.boolean().optional().describe("equip/unequip/best: preview without clicking"),
+        timeoutTicks: z
+          .number()
+          .int()
+          .min(20)
+          .max(300)
+          .optional()
+          .describe("equip/unequip/best: timeout in ticks (default 200)"),
       },
       async handler(args) {
         try {
@@ -117,14 +87,49 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          if (!args.action) {
+          const action = args.action ?? "list";
+          if (action === "list") {
             const result = await mod.survival<{ inventory: SurvivalInventory }>({ op: "inventory" }, 20000);
             return textResult(result.inventory);
           }
-          if (args.action !== "select" && args.action !== "dropAll" && args.slot === undefined) {
+          if (action === "equipment") {
+            const state = await mod.survival<EquipmentStateResult>({ op: "equipmentState" }, 15000);
+            return textResult(state);
+          }
+          if (action === "equip" || action === "unequip" || action === "best") {
+            if (action === "best" && args.mode === undefined) {
+              return errorResult("'mode' is required for manage_inventory action 'best'");
+            }
+            if (
+              action === "best" &&
+              args.mode === "tool" &&
+              args.targetBlock === undefined &&
+              args.targetPos === undefined
+            ) {
+              return errorResult("best tool needs 'targetBlock' or 'targetPos'");
+            }
+            const payload: Record<string, unknown> = { op: "equipmentAction", action };
+            for (const key of [
+              "item",
+              "slot",
+              "mode",
+              "targetBlock",
+              "targetPos",
+              "targetEntity",
+              "dryRun",
+              "timeoutTicks",
+            ] as const) {
+              if (args[key] !== undefined) {
+                payload[key] = args[key];
+              }
+            }
+            const result = await mod.survival<EquipmentResult>(payload, timeoutForTicks(args.timeoutTicks, 200));
+            return textResult(result);
+          }
+          if (action !== "select" && action !== "dropAll" && args.slot === undefined) {
             return errorResult("'slot' is required for swap/move/drop");
           }
-          const payload: Record<string, unknown> = { op: "inventoryAction", action: args.action };
+          const payload: Record<string, unknown> = { op: "inventoryAction", action };
           if (args.slot !== undefined) {
             payload.slot = args.slot;
           }
@@ -146,17 +151,31 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
     }),
 
     defineTool({
-      name: "look_at",
-      title: "Look at position",
-      summary: "Aim the view at a position, entity or absolute yaw/pitch.",
+      name: "move",
+      title: "Aim, walk, or follow",
+      summary: "Aim at a target/angles, walk to coordinates (native or Baritone), or follow an entity.",
       description:
-        "Aim the player's view at a position [x,y,z], an entity (uuid or type), or absolute yaw/pitch.",
+        "Control player movement and aim: aim view (action:'look'), walk to [x,y,z] (action:'walk', native or Baritone), or follow an entity (action:'follow').",
       inputSchema: {
-        pos: z.array(z.number()).length(3).optional().describe("Target [x,y,z]"),
-        entity: z.string().optional().describe("Entity uuid"),
-        type: z.string().optional().describe("Entity type/name substring (nearest)"),
-        yaw: z.number().optional().describe("Yaw in degrees (0=+Z, 90=-X)"),
-        pitch: z.number().min(-90).max(90).optional().describe("Pitch in degrees (-90=up)"),
+        action: z.enum(["look", "walk", "follow"]).describe("Movement or aim action"),
+        pos: z.array(z.number()).length(3).optional().describe("look: target [x,y,z]"),
+        yaw: z.number().optional().describe("look: yaw in degrees (0=+Z, 90=-X)"),
+        pitch: z.number().min(-90).max(90).optional().describe("look: pitch in degrees (-90=up)"),
+        target: z.array(z.number()).length(3).optional().describe("walk: destination [x,y,z]"),
+        engine: z.enum(["auto", "native", "baritone"]).optional().describe("walk: pathing engine (default auto)"),
+        sneak: z.boolean().optional().describe("walk: sneak (default false)"),
+        jump: z.boolean().optional().describe("walk: auto-jump 1-block steps (default true)"),
+        timeoutTicks: z.number().int().min(1).max(2400).optional().describe("walk: timeout in ticks (default 600)"),
+        entity: z.string().optional().describe("look/follow: entity uuid"),
+        type: z.string().optional().describe("look/follow: entity type/name substring (nearest)"),
+        durationTicks: z.number().int().min(1).max(2400).optional().describe("follow: duration in ticks (default 200)"),
+        arriveRadius: z
+          .number()
+          .min(0.5)
+          .max(16)
+          .optional()
+          .describe("walk/follow: arrival distance (default 1.2 walk, 2.5 follow)"),
+        sprint: z.boolean().optional().describe("walk/follow: sprint (default false walk, true follow)"),
       },
       async handler(args) {
         try {
@@ -164,68 +183,39 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          const result = await mod.survival<SurvivalActionResult>({ op: "look", ...args }, 15000);
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "walk_to",
-      title: "Walk to position",
-      summary: "Walk the player to coordinates (native steering or Baritone).",
-      description:
-        "Walk the player to [x,y,z] (native steering or Baritone pathing if installed). Blocks until arrived, stuck, or timeout.",
-      inputSchema: {
-        target: z.array(z.number()).length(3).describe("Destination [x,y,z]"),
-        engine: z.enum(["auto", "native", "baritone"]).optional().describe("Pathing engine (default auto)"),
-        sprint: z.boolean().optional().describe("Sprint (default false)"),
-        sneak: z.boolean().optional().describe("Sneak (default false)"),
-        jump: z.boolean().optional().describe("Auto-jump 1-block steps (default true)"),
-        arriveRadius: z.number().min(0.5).max(8).optional().describe("Arrival radius (default 1.2)"),
-        timeoutTicks: z.number().int().min(1).max(2400).optional().describe("Timeout in ticks (default 600)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "look") {
+            const payload: Record<string, unknown> = { op: "look" };
+            for (const key of ["pos", "entity", "type", "yaw", "pitch"] as const) {
+              if (args[key] !== undefined) {
+                payload[key] = args[key];
+              }
+            }
+            const result = await mod.survival<SurvivalActionResult>(payload, 15000);
+            return textResult(result);
           }
-          const timeoutMs = (args.timeoutTicks ?? 600) * TICK_MS + 10000;
-          const result = await mod.survival<SurvivalActionResult>(
-            { op: "walk", ...args },
-            timeoutMs,
-          );
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "follow_entity",
-      title: "Follow entity",
-      summary: "Follow an entity for a duration, keeping close distance.",
-      description:
-        "Follow an entity (by uuid or type) for durationTicks, staying within arriveRadius.",
-      inputSchema: {
-        entity: z.string().optional().describe("Entity uuid"),
-        type: z.string().optional().describe("Entity type/name substring (nearest)"),
-        durationTicks: z.number().int().min(1).max(2400).optional().describe("Duration in ticks (default 200)"),
-        arriveRadius: z.number().min(1).max(16).optional().describe("Follow distance (default 2.5)"),
-        sprint: z.boolean().optional().describe("Sprint when behind (default true)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "walk") {
+            if (args.target === undefined) {
+              return errorResult("'target' is required for move action 'walk'");
+            }
+            const payload: Record<string, unknown> = { op: "walk", target: args.target };
+            for (const key of ["engine", "sprint", "sneak", "jump", "arriveRadius", "timeoutTicks"] as const) {
+              if (args[key] !== undefined) {
+                payload[key] = args[key];
+              }
+            }
+            const timeoutMs = (args.timeoutTicks ?? 600) * TICK_MS + 10000;
+            const result = await mod.survival<SurvivalActionResult>(payload, timeoutMs);
+            return textResult(result);
+          }
+          // follow
+          const payload: Record<string, unknown> = { op: "follow" };
+          for (const key of ["entity", "type", "durationTicks", "arriveRadius", "sprint"] as const) {
+            if (args[key] !== undefined) {
+              payload[key] = args[key];
+            }
           }
           const timeoutMs = (args.durationTicks ?? 200) * TICK_MS + 10000;
-          const result = await mod.survival<SurvivalActionResult>({ op: "follow", ...args }, timeoutMs);
+          const result = await mod.survival<SurvivalActionResult>(payload, timeoutMs);
           return textResult(result);
         } catch (error) {
           return errorResult((error as Error).message);
@@ -292,15 +282,19 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
     }),
 
     defineTool({
-      name: "interact_block",
-      title: "Interact with block",
-      summary: "Right-click a block: doors, chests, levers, beds, villagers' job sites.",
+      name: "block_action",
+      title: "Interact, place, or dig block",
+      summary: "Right-click a block, place the held block, or survival-dig a block.",
       description:
-        "Right-click a block (doors, levers, buttons, beds, chests, till soil). Pass sneak:true to shift-click.",
+        "Perform a block action at [x,y,z]: right-click (action:'interact'), place held block (action:'place'), or mine with survival timing (action:'dig').",
       inputSchema: {
-        pos: z.array(z.number()).length(3).describe("Block [x,y,z]"),
-        face: z.enum(["north", "east", "south", "west", "up", "down"]).optional().describe("Face to click"),
-        sneak: z.boolean().optional().describe("Hold sneak (default false)"),
+        action: z.enum(["interact", "place", "dig"]).describe("Block action"),
+        pos: z.array(z.number()).length(3).describe("Block [x,y,z] (empty target for place)"),
+        face: face.optional().describe("Face to click, dig, or support against"),
+        sneak: z.boolean().optional().describe("interact/place: hold sneak (default false)"),
+        fromSlot: z.number().int().min(0).max(8).optional().describe("place: hotbar slot to select first"),
+        autoTool: z.boolean().optional().describe("dig: auto-select best tool (default false)"),
+        timeoutTicks: z.number().int().min(1).max(1200).optional().describe("dig: timeout in ticks (default 400)"),
       },
       async handler(args) {
         try {
@@ -308,63 +302,36 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          const result = await mod.survival<SurvivalActionResult>({ op: "interactBlock", ...args }, 15000);
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "place_block",
-      title: "Place block",
-      summary: "Place the held block against a support face (bridging, towers, doors).",
-      description:
-        "Place the held block at an empty [x,y,z] attached to a neighbouring solid block (consumes the item).",
-      inputSchema: {
-        pos: z.array(z.number()).length(3).describe("Target empty [x,y,z]"),
-        face: z
-          .enum(["north", "east", "south", "west", "up", "down"])
-          .optional()
-          .describe("Support face (default: auto)"),
-        fromSlot: z.number().int().min(0).max(8).optional().describe("Hotbar slot to select first"),
-        sneak: z.boolean().optional().describe("Hold sneak (default false)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "interact") {
+            const payload: Record<string, unknown> = { op: "interactBlock", pos: args.pos };
+            if (args.face !== undefined) {
+              payload.face = args.face;
+            }
+            if (args.sneak !== undefined) {
+              payload.sneak = args.sneak;
+            }
+            const result = await mod.survival<SurvivalActionResult>(payload, 15000);
+            return textResult(result);
           }
-          const result = await mod.survival<SurvivalActionResult>({ op: "place", ...args }, 15000);
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "dig_block",
-      title: "Dig block",
-      summary: "Survival-dig one block with hold-attack timing and tool rules.",
-      description:
-        "Mine one block at [x,y,z] with survival timing and tool rules. Set autoTool:true to auto-select the best tool.",
-      inputSchema: {
-        pos: z.array(z.number()).length(3).describe("Block [x,y,z]"),
-        face: z.enum(["north", "east", "south", "west", "up", "down"]).optional().describe("Face to dig"),
-        autoTool: z.boolean().optional().describe("Auto-select best tool (default false)"),
-        timeoutTicks: z.number().int().min(1).max(1200).optional().describe("Timeout in ticks (default 400)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          if (args.action === "place") {
+            const payload: Record<string, unknown> = { op: "place", pos: args.pos };
+            for (const key of ["face", "fromSlot", "sneak"] as const) {
+              if (args[key] !== undefined) {
+                payload[key] = args[key];
+              }
+            }
+            const result = await mod.survival<SurvivalActionResult>(payload, 15000);
+            return textResult(result);
+          }
+          // dig
+          const payload: Record<string, unknown> = { op: "dig", pos: args.pos };
+          for (const key of ["face", "autoTool", "timeoutTicks"] as const) {
+            if (args[key] !== undefined) {
+              payload[key] = args[key];
+            }
           }
           const timeoutMs = (args.timeoutTicks ?? 400) * TICK_MS + 10000;
-          const result = await mod.survival<SurvivalActionResult>({ op: "dig", ...args }, timeoutMs);
+          const result = await mod.survival<SurvivalActionResult>(payload, timeoutMs);
           return textResult(result);
         } catch (error) {
           return errorResult((error as Error).message);
@@ -395,25 +362,17 @@ export function survivalToolDefinitions(mod: ModClient): ToolDefinition[] {
     }),
   ];
 
-  // Domain tool modules are inserted before look_at so the public order matches
-  // the docs: equipment → recipes → containers → workstations → trading.
-  const equipment = equipmentToolDefinitions(mod);
+  // Domain tool modules are inserted before move so the public order matches
+  // the docs: inventory/equipment → recipes/craft → containers → workstations → trading → movement/combat/blocks.
   const craft = craftToolDefinitions(mod);
   const containers = containerToolDefinitions(mod);
   const workstations = workstationToolDefinitions(mod);
   const trade = tradeToolDefinitions(mod);
-  const lookIndex = core.findIndex((tool) => tool.name === "look_at");
-  const definitions = lookIndex < 0
-    ? [...core, ...equipment, ...craft, ...containers, ...workstations, ...trade]
-    : [
-        ...core.slice(0, lookIndex),
-        ...equipment,
-        ...craft,
-        ...containers,
-        ...workstations,
-        ...trade,
-        ...core.slice(lookIndex),
-      ];
+  const moveIndex = core.findIndex((tool) => tool.name === "move");
+  const definitions =
+    moveIndex < 0
+      ? [...core, ...craft, ...containers, ...workstations, ...trade]
+      : [...core.slice(0, moveIndex), ...craft, ...containers, ...workstations, ...trade, ...core.slice(moveIndex)];
 
   // Everything except stop_actions is only disclosed in survival-family modes;
   // stop_actions keeps audience "always" (see the module comment).

@@ -47,12 +47,12 @@ function toolNamed(mod: ModClient, name: string) {
   return tool;
 }
 
-test("event toolkit registers subscribe_events, read_events and watch_for", () => {
+test("event toolkit registers events and watch_for", () => {
   const { mod } = stubMod();
   const definitions = eventToolDefinitions(mod);
   assert.deepEqual(
     definitions.map((tool) => tool.name),
-    ["subscribe_events", "read_events", "watch_for"],
+    ["events", "watch_for"],
   );
   for (const tool of definitions) {
     assert.ok(tool.title && tool.summary && tool.description.length > 40, `${tool.name} needs docs`);
@@ -60,9 +60,9 @@ test("event toolkit registers subscribe_events, read_events and watch_for", () =
   }
 });
 
-test("subscribe_events with no args forwards an empty config (defaults on the mod)", async () => {
+test("events subscribe with no args forwards an empty config (defaults on the mod)", async () => {
   const { mod, calls } = stubMod();
-  const result = await toolNamed(mod, "subscribe_events").handler({});
+  const result = await toolNamed(mod, "events").handler({ action: "subscribe" });
   assert.equal(result.isError, undefined);
   assert.deepEqual(calls[0].payload, {
     events: undefined,
@@ -71,9 +71,10 @@ test("subscribe_events with no args forwards an empty config (defaults on the mo
   });
 });
 
-test("subscribe_events forwards entity proximity and block regions", async () => {
+test("events subscribe forwards entity proximity and block regions", async () => {
   const { mod, calls } = stubMod();
-  await toolNamed(mod, "subscribe_events").handler({
+  await toolNamed(mod, "events").handler({
+    action: "subscribe",
     events: ["chat", "entity_near"],
     entityNear: { radius: 24, hostile: true },
     blockRegions: [{ from: [0, 0, 0], to: [3, 3, 3] }],
@@ -83,9 +84,9 @@ test("subscribe_events forwards entity proximity and block regions", async () =>
   assert.deepEqual(calls[0].payload.blockRegions, [{ from: [0, 0, 0], to: [3, 3, 3] }]);
 });
 
-test("read_events forwards the cursor query", async () => {
+test("events read forwards the cursor query (default action)", async () => {
   const { mod, calls } = stubMod();
-  await toolNamed(mod, "read_events").handler({ since: "s1:5", types: ["hurt"], limit: 20 });
+  await toolNamed(mod, "events").handler({ since: "s1:5", types: ["hurt"], limit: 20 });
   assert.deepEqual(calls[0].payload, { since: "s1:5", types: ["hurt"], limit: 20 });
 });
 
@@ -167,7 +168,7 @@ test("watch errors (disconnect, cancel, stale cursor) become tool errors", async
 
 test("compatibility errors surface as tool errors", async () => {
   const { mod } = stubMod({ compatibilityError: "protocol mismatch" });
-  const result = await toolNamed(mod, "read_events").handler({});
+  const result = await toolNamed(mod, "events").handler({});
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /protocol mismatch/);
 });

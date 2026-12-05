@@ -34,12 +34,12 @@ function toolNamed(mod: ModClient, name: string) {
   return tool;
 }
 
-test("session toolkit registers five tools: four menu tools plus leave_world", () => {
+test("session toolkit registers two tools: manage_session (menu) plus leave_world", () => {
   const { mod } = stubMod();
   const definitions = sessionToolDefinitions(mod);
   assert.deepEqual(
     definitions.map((tool) => tool.name),
-    ["list_worlds", "create_world", "open_world", "connect_server", "leave_world"],
+    ["manage_session", "leave_world"],
   );
   for (const tool of definitions) {
     assert.ok(tool.title && tool.summary && tool.description.length > 40, `${tool.name} needs docs`);
@@ -50,7 +50,7 @@ test("session toolkit registers five tools: four menu tools plus leave_world", (
   }
 });
 
-test("list_worlds requests the save list and returns it verbatim", async () => {
+test("manage_session list requests the save list and returns it verbatim", async () => {
   const { mod, calls } = stubMod({
     reply: () => ({
       op: "listSaves",
@@ -59,18 +59,19 @@ test("list_worlds requests the save list and returns it verbatim", async () => {
       saves: [{ levelId: "w1", name: "My World", gameMode: "creative", disabled: false }],
     }),
   });
-  const result = await toolNamed(mod, "list_worlds").handler({});
+  const result = await toolNamed(mod, "manage_session").handler({ action: "list" });
   assert.equal(result.isError, undefined);
   assert.deepEqual(calls[0].payload, { op: "listSaves" });
   assert.match(result.content[0].text, /"levelId": "w1"/);
 });
 
-test("create_world forwards the creation options and reports a completed join", async () => {
+test("manage_session create forwards the creation options and reports a completed join", async () => {
   const { mod, calls } = stubMod({
     reply: (payload) => ({ op: payload.op, accepted: true, levelId: "test_world" }),
     player: () => ({ inWorld: true, gameMode: "creative", singleplayer: true } as PlayerState),
   });
-  const result = await toolNamed(mod, "create_world").handler({
+  const result = await toolNamed(mod, "manage_session").handler({
+    action: "create",
     name: "Test World",
     worldType: "flat",
     gameType: "survival",
@@ -92,7 +93,7 @@ test("create_world forwards the creation options and reports a completed join", 
   assert.equal(body.player.gameMode, "creative");
 });
 
-test("create_world reports joined:false with a hint when the world never loads", async () => {
+test("manage_session create reports joined:false with a hint when the world never loads", async () => {
   const { mod } = stubMod({
     player: () => ({ inWorld: false } as PlayerState),
   });
@@ -100,7 +101,7 @@ test("create_world reports joined:false with a hint when the world never loads",
   sessionWaitConfig.joinWaitMs = 20;
   sessionWaitConfig.pollIntervalMs = 5;
   try {
-    const result = await toolNamed(mod, "create_world").handler({ name: "Stuck" });
+    const result = await toolNamed(mod, "manage_session").handler({ action: "create", name: "Stuck" });
     assert.equal(result.isError, undefined, "a timeout is a report, not a tool error");
     const body = JSON.parse(result.content[0].text);
     assert.equal(body.joined, false);
@@ -110,7 +111,7 @@ test("create_world reports joined:false with a hint when the world never loads",
   }
 });
 
-test("open_world resolves a display name through the save list", async () => {
+test("manage_session open resolves a display name through the save list", async () => {
   const { mod, calls } = stubMod({
     reply: (payload) =>
       payload.op === "listSaves"
@@ -125,13 +126,13 @@ test("open_world resolves a display name through the save list", async () => {
           }
         : { op: payload.op, accepted: true, levelId: payload.levelId },
   });
-  const result = await toolNamed(mod, "open_world").handler({ name: "my world" });
+  const result = await toolNamed(mod, "manage_session").handler({ action: "open", name: "my world" });
   assert.equal(result.isError, undefined);
   assert.deepEqual(calls[1].payload, { op: "openSave", levelId: "w1" });
   assert.match(result.content[0].text, /"joined": true/);
 });
 
-test("open_world skips disabled saves and errors when no save matches", async () => {
+test("manage_session open skips disabled saves and errors when no save matches", async () => {
   const { mod } = stubMod({
     reply: () => ({
       op: "listSaves",
@@ -140,17 +141,21 @@ test("open_world skips disabled saves and errors when no save matches", async ()
       saves: [{ levelId: "broken", name: "My World", disabled: true }],
     }),
   });
-  const result = await toolNamed(mod, "open_world").handler({ name: "My World" });
+  const result = await toolNamed(mod, "manage_session").handler({ action: "open", name: "My World" });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /broken/);
 });
 
-test("connect_server forwards address and name and waits for the join", async () => {
+test("manage_session connect forwards address and name and waits for the join", async () => {
   const { mod, calls } = stubMod({
     reply: (payload) => ({ op: payload.op, accepted: true, address: payload.address }),
     player: () => ({ inWorld: true, gameMode: "survival", singleplayer: false } as PlayerState),
   });
-  const result = await toolNamed(mod, "connect_server").handler({ address: "play.example.net", name: "Example" });
+  const result = await toolNamed(mod, "manage_session").handler({
+    action: "connect",
+    address: "play.example.net",
+    name: "Example",
+  });
   assert.equal(result.isError, undefined);
   assert.deepEqual(calls[0].payload, {
     op: "connectServer",
@@ -179,7 +184,7 @@ test("mod errors (in_world and friends) surface as tool errors", async () => {
   (mod as unknown as { session: () => Promise<never> }).session = async () => {
     throw new Error("a world is already loaded; call the session op leaveWorld first (in_world)");
   };
-  const result = await toolNamed(mod, "create_world").handler({ name: "X" });
+  const result = await toolNamed(mod, "manage_session").handler({ action: "create", name: "X" });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /leaveWorld/);
 });

@@ -54,14 +54,18 @@ const conditionSchema = z.discriminatedUnion("kind", [
 export function eventToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
     defineTool({
-      name: "subscribe_events",
-      title: "Subscribe to game events",
-      summary: "Configure which game events the mod collects (full replacement; no args = defaults).",
+      name: "events",
+      title: "Read or subscribe to game events",
+      summary: "Incremental read of chat/vitals/presence/proximity/block events, or configure subscriptions.",
       description:
-        "Configure which game events are collected (full replacement; omit all args to reset to defaults). " +
-        "Pass entityNear or blockRegions to enable proximity or block-change events; pass events:[] to disable.",
+        "Read buffered game events incrementally (action:'read', default; pass nextCursor as since, or types:['chat'] for chat) " +
+        "or replace the event subscription config (action:'subscribe'; omit args to reset defaults, events:[] to disable).",
       inputSchema: {
-        events: z.array(eventKindSchema).optional().describe("Event kinds (omit = defaults; [] = none)"),
+        action: z.enum(["read", "subscribe"]).optional().describe("Action (default read)"),
+        since: z.string().optional().describe("read: cursor from previous call"),
+        types: z.array(eventKindSchema).optional().describe("read: filter event kinds (e.g. ['chat'])"),
+        limit: z.number().int().min(1).max(200).optional().describe("read: max events (default 50)"),
+        events: z.array(eventKindSchema).optional().describe("subscribe: event kinds (omit = defaults; [] = none)"),
         entityNear: z
           .object({
             radius: z.number().min(1).max(96).optional(),
@@ -71,12 +75,12 @@ export function eventToolDefinitions(mod: ModClient): ToolDefinition[] {
           })
           .nullable()
           .optional()
-          .describe("Enable entity_near radar"),
+          .describe("subscribe: enable entity_near radar"),
         blockRegions: z
           .array(regionSchema)
           .max(4)
           .optional()
-          .describe("Enable block_change watching (max 4 regions)"),
+          .describe("subscribe: enable block_change watching (max 4 regions)"),
       },
       async handler(args) {
         try {
@@ -84,34 +88,14 @@ export function eventToolDefinitions(mod: ModClient): ToolDefinition[] {
           if (notReady) {
             return errorResult(notReady);
           }
-          const result = await mod.subscribeEvents({
-            events: args.events,
-            entityNear: args.entityNear,
-            blockRegions: args.blockRegions,
-          });
-          return textResult(result);
-        } catch (error) {
-          return errorResult((error as Error).message);
-        }
-      },
-    }),
-
-    defineTool({
-      name: "read_events",
-      title: "Read buffered game events",
-      summary: "Cursor-based incremental read of chat, vitals, presence, proximity and block events.",
-      description:
-        "Read recent game events incrementally. Pass nextCursor as `since` to fetch only new events.",
-      inputSchema: {
-        since: z.string().optional().describe("Cursor from previous call"),
-        types: z.array(eventKindSchema).optional().describe("Filter event kinds"),
-        limit: z.number().int().min(1).max(200).optional().describe("Max events (default 50)"),
-      },
-      async handler(args) {
-        try {
-          const notReady = await ensureUsable(mod);
-          if (notReady) {
-            return errorResult(notReady);
+          const action = args.action ?? "read";
+          if (action === "subscribe") {
+            const result = await mod.subscribeEvents({
+              events: args.events,
+              entityNear: args.entityNear,
+              blockRegions: args.blockRegions,
+            });
+            return textResult(result);
           }
           const result = await mod.readEvents({ since: args.since, types: args.types, limit: args.limit });
           return textResult(result);

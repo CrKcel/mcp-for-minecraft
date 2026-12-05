@@ -47,74 +47,55 @@
 | 工具 | 说明 |
 |---|---|
 | `get_status` | 首个调用；检查连接与世界状态，按当前状态解锁其余工具并返回摘要，规则见「渐进式披露」 |
-| `get_player_state` | 坐标、维度、朝向、权限、脚下方块/头顶净空/光照/准星目标（`lookingAt`）、FOV/aspect、渲染距离、任务进度、撤销深度 |
-| `get_job_history` | 最近 50 个构建/撤销/导出任务：状态、bbox、跳过原因、警告、撤销深度 |
+| `get_player_state` | 坐标、维度、朝向、权限、脚下方块/头顶净空/光照/准星目标（`lookingAt`）、FOV/aspect、渲染距离、任务进度、撤销深度；生存模式（或 `includeVitals:true`）附带生命/饥饿/氧气/经验/药水/护甲/当前动作/已打开界面 |
 
 ### 感知
 
 | 工具 | 说明 |
 |---|---|
-| `query_blocks` | 查询长方体区域的方块；`view` 支持 `"boxes"`（默认，3D 贪心长方体原语合并）、`"slices"`（带层去重的 2D ASCII 水平/剖面切片）、`"summary"`（纯方块/状态计数）或 `"raw"`（逐格命中，配合 `includeData:true` 附带方块实体 SNBT）；`filter` 支持 id、前缀和状态模式 |
-| `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
+| `query_blocks` | 查询长方体区域的方块；`view` 支持 `"boxes"`（默认，3D 贪心长方体原语合并）、`"slices"`（带层去重的 2D ASCII 水平/剖面切片）、`"structure"`（楼层/立面/开口/材质结构摘要）、`"summary"`（纯方块/状态计数）或 `"raw"`（逐格命中，配合 `includeData:true` 附带方块实体 SNBT）；`filter` 支持 id、前缀和状态模式 |
+| `query_entities` | 实体查询：默认按 `radius` 扫描玩家附近生物（UUID、类型、名称、坐标、距离、生命值、是否敌对）；传 `from`/`to` 时改为查询长方体区域内的实体（含物品展示框、盔甲架、画等装饰实体，可选 `includeNbt`） |
 | `inspect_terrain` | 地形报告 + 2D ASCII 地貌/相对高程图（`mapSize`，默认 16）+ 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点 |
 | `inspect_space` | 真 3D 可通行空间分析：`mode:"radar"`（默认）返回玩家 8 方位墙体/悬崖落差/危险方块射线与附近 POI；`mode:"cavities"` 提取 3D 连通房间/洞厅节点与门/楼梯/梯子连接拓扑 |
-| `get_palette` | 按 category/tag/id/idPrefix/idContains/idRegex 查询方块调色板（id、平均色、分类、tags）；`idPrefix:"minecraft:waxed_oxidized"` 可枚举整个方块族；传 `hex` 时改为 CIELAB 最近色查找（按距离排序，可配 `k`） |
-| `validate_blocks` | 批量校验方块 id 与状态属性（一次最多 500 条）：非法 id 给前缀/词元相近的候选，非法属性列出允许值，避免用 dryRun 逐次试错 |
+| `palette` | 【创造】调色板检索与校验：`action:"search"`（默认）按 category/tag/id/idPrefix/idContains/idRegex 查询或传 `hex` 做 CIELAB 最近色查找；`action:"validate"`（或直接传 `blocks`）批量校验最多 500 条方块 id 与状态属性 |
 | `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch，lookAt 优先级更高）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；取景距离自动限制在渲染距离内，相机区块未加载时直接报错 |
 
 ### 建造
 
 | 工具 | 说明 |
 |---|---|
-| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks/terrain` 预取世界数据并注入 `world.*`；`mode` 选择交付方式：`place`（默认）放置、`dryRun` 输出统计、`preview` 返回等轴测 PNG（`previewView` iso/front/back/east/west/top 或 `previewYaw` 自定义方位角，无需 OP；`previewFocus` 放大细节区域，`previewContext` 默认以暗色画出周围已有方块，`previewHtml` 额外生成 three.js 交互预览，PNG 同时写入临时文件并在 `image.file` 返回路径）、`export` 导出投影文件（无需 OP，可选 `litematicName`）；`autoState` 默认自动补全楼梯 shape 与栏杆连接；默认返回精简摘要（`changed/placed/noop/invalid/warnings/summary`），`verbose:true` 才返回 samples/logs/worldSample 等完整明细 |
-| `get_scripting_guide` | 返回 `run_build_script` 的完整 DSL 参考（全部 helper、材质、装饰、three.js）；工具描述内只带速查表 |
-| `edit_terrain` | 参数化地形整备：`flatten` 平整到 `y`（或按 `target` mean/median/min/max 推导）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、与 `run_build_script` 相同的 `mode`（place/dryRun/preview/export）；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
-| `undo_last_job` | 撤销最近一次构建；可连续调用，或用 `count`（1–10）一次回滚多轮 pass，最多回滚最近 10 个任务，遇到 partial 即停止 |
-| `cancel_job` | 取消当前/排队任务 |
+| `run_build_script` | 【创造】执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks/terrain` 预取世界数据并注入 `world.*`；`mode` 选择交付方式：`place`（默认）放置、`dryRun` 输出统计、`preview` 返回等轴测 PNG、`export` 导出投影文件（无需 OP，可选 `litematicName`）；`autoState` 默认自动补全楼梯 shape 与栏杆连接；默认返回精简摘要，`verbose:true` 返回完整明细 |
+| `get_scripting_guide` | 【创造】返回 `run_build_script` 的完整 DSL 参考（全部 helper、材质、装饰、three.js）；工具描述内只带速查表 |
+| `edit_terrain` | 【创造】参数化地形整备：`flatten` 平整到 `y`（或按 `target` mean/median/min/max 推导）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、与 `run_build_script` 相同的 `mode`（place/dryRun/preview/export）；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
+| `manage_jobs` | 【创造】构建任务管理：`action:"history"` 查看最近 50 个构建/撤销/导出任务与撤销深度；`action:"undo"` 撤销最近构建（支持 `count` 1–10，遇 partial 停止）；`action:"cancel"` 取消当前/排队任务 |
 
 ### 生存
 
 | 工具 | 说明 |
 |---|---|
-| `get_survival_state` | 生存状态：生命/饥饿/饱和/氧气/经验/游戏模式/护甲值/药水效果/手持物品/速度/当前动作/Baritone 可用性/已打开的界面 |
-| `scan_entities` | 附近生物雷达（按距离排序）：UUID、类型、名称、坐标、距离、生命值、是否敌对；供 attack/follow/look_at 引用 |
-| `manage_inventory` | 读取背包（快捷栏/主背包/盔甲/副手/物品计数/打开的容器，含 kind/roles/progress）并执行 select/swap/move/drop/dropAll 槽位操作 |
-| `manage_equipment` | 读取当前装备；穿/脱护甲与副手；`best` 自动穿最佳护甲、按目标方块选最佳工具、选最佳武器（dryRun 只报告候选） |
-| `query_recipe` | 查询配方：产物/材料/工作站/是否已解锁与可合成；单人查服务端全量，多人只含配方书已解锁条目 |
-| `craft_item` | 按配方书合成：2×2 背包或 3×3 工作台，支持数量、dryRun、tablePos、keepOpen；缺材料返回 `missing_materials` |
-| `manage_container` | 打开/读取/关闭箱子、木桶、潜影盒、熔炉类等容器；返回槽位 roles 与熔炉 burn/cook 进度 |
-| `transfer_items` | 在打开的容器与背包间精确存取（direction 或显式槽位、item/count/dryRun）；自动跳过结果槽并清理光标 |
-| `use_anvil` | 铁砧合并/修复/重命名，返回等级消耗并取回产物；等级不足不误取 |
-| `enchant_item` | 附魔台读取 3 个报价（等级/青金石/线索/可用）并执行指定 option；缺等级/青金石返回业务状态 |
-| `use_grindstone` | 砂轮去魔/修复并取回产物；不可处理返回 `no_result` |
+| `manage_inventory` | 背包与装备管理：默认 `action:"list"` 读取背包；`select/swap/move/drop/dropAll` 槽位操作；`equipment/equip/unequip/best` 读取装备、穿脱护甲/副手或自动选最佳护甲/工具/武器 |
+| `craft` | 配方与合成：`action:"query"` 查询配方与可合成性；`action:"craft"` 在 2×2 背包或 3×3 工作台合成（支持 `count`/`dryRun`/`tablePos`/`keepOpen`） |
+| `manage_container` | 容器管理：`action:"open"/"read"/"close"` 操作箱子/木桶/潜影盒/熔炉等并回报槽位与熔炼进度；`action:"transfer"` 在打开的容器与背包间精确存取（`direction` 或显式槽位、`item`/`count`/`dryRun`） |
+| `use_workstation` | 工作台操作：`station:"anvil"`（合并/修复/重命名）、`"enchanting_table"`（读取报价或应用 option 1–3）、`"grindstone"`（去魔/修复） |
 | `trade_villager` | 读取村民/流浪商人的完整报价（含第二页）并按 index 交易；缺货/缺钱/报价变化返回明确状态 |
-| `look_at` | 视角对准坐标、实体或绝对 yaw/pitch |
-| `walk_to` | 控制真实玩家走到目标坐标；原生转向引擎（自动跳步/卡住检测）或 Baritone A*（`engine:"auto"` 且距离 > 48 格时优先）；返回 arrived/timeout/stuck |
-| `follow_entity` | 跟随实体一段时间（保持指定距离），目标消失自动结束 |
+| `move` | 移动与视角：`action:"look"` 对准坐标/实体/yaw+pitch；`action:"walk"` 原生转向或 Baritone A* 走到目标坐标；`action:"follow"` 跟随实体 |
 | `attack_entity` | 近战攻击：自动接近、等攻击冷却、可选跳跃暴击；到挥击次数/目标死亡/超时结束 |
 | `use_item` | 按住右键使用手中物品（吃食物/喝药水/举盾/拉弓/桶/珍珠） |
-| `interact_block` | 右键方块（门/箱子/拉杆/工作台/床等）；可选 sneak |
-| `place_block` | 以生存规则从手持物品放置方块到指定面（搭路/搭塔核心原语） |
-| `dig_block` | 生存挖掘单个方块（真实挖掘进度与工具规则），`autoTool:true` 自动切最佳工具，掉落物需走近拾取 |
+| `block_action` | 方块操作：`action:"interact"` 右键方块（门/箱子/拉杆/床等，可选 `sneak`）、`"place"` 按生存规则放置手持方块、`"dig"` 生存挖掘单个方块（`autoTool:true` 自动切最佳工具） |
 | `stop_actions` | 急停：取消当前持续动作、释放所有合成按键、停止 Baritone、关闭工具自己打开的容器/工作台界面 |
 
 ### 会话
 
 | 工具 | 说明 |
 |---|---|
-| `list_worlds` | 【主界面】列出单人存档：目录 id（`levelId`，供 `open_world` 用）、名称、游戏模式、版本、最后游玩时间，以及损坏/锁定/需手动转换/不兼容等健康标志 |
-| `create_world` | 【主界面】创建并进入新世界：`worldType` 普通/超平坦/大型生物群系/放大器，`gameType`（默认创造）+ `hardcore`、`difficulty`、`allowCommands`（默认开）、`seed`、`generateStructures`、`bonusChest`；等待进入完成后返回结果 |
-| `open_world` | 【主界面】打开已有存档并进入：传 `levelId` 或显示名（自动经存档列表反查）；等待进入完成 |
-| `connect_server` | 【主界面】连接多人服务器（`host` 或 `host:port`，SRV 解析同游戏内菜单）；等待加入完成，失败时游戏会显示错误界面并返回 `joined:false` |
-| `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用会话工具集，即可切换存档/服务器 |
+| `manage_session` | 【主界面】会话管理：`action:"list"` 列出单人存档及健康标志；`action:"create"` 创建并进入新世界；`action:"open"` 按 `levelId` 或显示名进入已有存档；`action:"connect"` 连接多人服务器 |
+| `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用 `manage_session`，即可切换存档/服务器 |
 
 ### 反应式与聊天
 
 | 工具 | 说明 |
 |---|---|
-| `subscribe_events` | 配置事件采集（**全量替换**，无参数恢复默认）：`events` 选择事件类型，`entityNear` 开启实体接近雷达（半径 ≤ 96、可选类型/hostile、重进冷却），`blockRegions` 开启方块区域 diff（最多 4 个区域、合计 ≤ 4096 方块）。默认采集 chat/system/health/hurt/death/player_join/player_leave/world_join/world_leave；`events:[]` 可完全关闭 |
-| `read_events` | 带游标的事件增量读取：传上次结果的 `nextCursor` 作 `since` 只取更新事件；`types` 过滤类型；`limit` 默认 50、上限 200；结果含 `nextCursor`（已扫描水位）、`hasMore`、`continuous`/`gaps`（断线/溢出丢失）与 `streamReset`（游标来自旧 stream）。首次使用自动安装默认订阅 |
-| `read_chat` | 聊天读取：默认只读玩家聊天，`includeSystem:true` 加系统/命令反馈消息；`since`/`limit` 同 `read_events`。每条含 `text`（展示文本）、`content`（原始内容）、`sender {name,uuid}` 或 null（未签名/插件消息）、`signed` |
+| `events` | 游戏事件读取与订阅：`action:"read"`（默认）按游标 `since` 增量读取事件（聊天传 `types:["chat"]`，含系统消息加 `"system"`）；`action:"subscribe"` 全量替换采集配置（`events`/`entityNear`/`blockRegions`，无参数恢复默认，`events:[]` 关闭） |
 | `send_chat` | 发送聊天：无 `target` 为公开聊天（原版签名路径），有 `target` 为私聊（`/msg`）。单行 ≤ 256 字符，前导 `/` 被拒绝（用 `run_command`）；`accepted:true` 仅表示客户端已发送，不承诺送达/目标在线/服务器接受 |
 | `watch_for` | 一次性等待：`condition` 为预定义条件（`chat` 子串/正则/sender、`health_below`、`hurt`、`death`、`entity_near`、`player_join`/`player_leave`、`block_change` 区域），命中首条事件即返回 `{status:"matched", event, nextCursor}`。默认只等未来事件，传 `since` 先回放缓冲；`health_below`/`entity_near` 会触发即时快照，已满足的条件立即完成。`timeoutSeconds` 默认 30、上限 300，超时是正常结果；断线/离开世界/客户端取消/失效游标为错误 |
 
@@ -147,7 +128,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 | 调用 `get_status` 时的状态 | 行为 |
 |---|---|
 | 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
-| 游戏已启动但在主界面 | 启用**会话工具组**（`list_worlds`/`create_world`/`open_world`/`connect_server`，`menuToolkit` 为 `"enabled"`），AI 可自行创建/进入世界或连接服务器；建造/生存工具保持隐藏 |
+| 游戏已启动但在主界面 | 启用**会话工具组**（`manage_session`，`menuToolkit` 为 `"enabled"`），AI 可自行创建/进入世界或连接服务器；建造/生存工具保持隐藏 |
 | 已进入世界（生存/冒险） | 启用建造/查询工具（含反应式与聊天）**和**生存工具组，返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"`，会话工具组换出（`leave_world` 仍可用） |
 | 已进入世界（创造/旁观） | 只启用建造/查询工具（含反应式与聊天）；生存工具组保持隐藏（`survivalToolkit` 为 `"hidden"`），提示 `/gamemode survival` 后再次调用可解锁 |
 | 解锁后切换游戏模式 | 下次 `get_status` 自动重新披露（生存系模式启用生存工具组，否则禁用）；`stop_actions` 始终可用，保证切换时正在执行的动作总能急停 |
@@ -164,10 +145,10 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 
 - 创建/打开/连接只负责启动原版异步流程，工具轮询等待进入完成并在结果中报告 `joined`；超时不代表失败——可能仍在加载，
   或游戏里弹出了错误/版本确认界面，调 `get_status` 复查。
-- 完整切换循环：`leave_world` → `get_status`（启用会话工具组）→ `open_world`/`create_world`/`connect_server` →
+- 完整切换循环：`leave_world` → `get_status`（启用会话工具组）→ `manage_session(action:"open"/"create"/"connect")` →
   `get_status`（换回建造/生存工具）。
 - eager 模式下 mod 对在世界内调用创建/打开/连接返回明确的 `in_world` 错误；版本不兼容/损坏的存档可能停在游戏内交互界面上，
-  `list_worlds` 的健康标志用于提前避开。
+  `manage_session(action:"list")` 的健康标志用于提前避开。
 
 **生存工具组**驱动真实玩家客户端：合成按键输入、原版容器点击、真实的攻击冷却与挖掘进度——一切遵循生存规则（没有免费方块，
 摔落伤害、饥饿和敌对生物都是真的）。与建造工具互不干扰。
@@ -178,21 +159,21 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
   `creative`/`spectator` 标志判断（生存与冒险不可区分，均保留工具组）。
 - 容器/工作台/交易共用同一个菜单会话（`MenuSession` 状态机），失败时保留界面避免丢物品；`stop_actions` 只关闭工具自己
   打开的界面。
-- Baritone 是可选前置：未安装时全部功能可用（`walk_to` 退回原生转向引擎，远距离会提示），安装后（fabric mod id
+- Baritone 是可选前置：未安装时全部功能可用（`move(action:"walk")` 退回原生转向引擎，远距离会提示），安装后（fabric mod id
   `baritone`）自动启用 A*；集成为反射式，不挑小版本。
 
 ## 反应式事件与聊天
 
 反应式能力把「盲轮询」升级为「事件驱动」：mod 采集游戏事件并按 WebSocket 连接推送，MCP server 保存最近 1000 条事件、提供游标读取与一次性等待。工具组在世界内所有游戏模式披露（与建造工具同组），无需 OP。
 
-- **事件流模型**：每条订阅连接拥有独立 `streamId`；事件按 `seq` 从 1 连续递增（同一连接内重新配置订阅、切换世界/维度都不重置）。游标是不透明字符串 `<streamId>:<seq>`，`since` 为排他语义；`read_events` 的 `nextCursor` 是本次扫描的水位（含被过滤的事件），避免反复扫描无关事件。断线重连后新 `streamId`、`seq` 重新从 1 开始——旧游标被报告为 `streamReset`，`continuous:false` 与 `gaps` 表示丢失范围（at-most-once；mod 不保存历史）。
-- **默认事件集**：`chat`、`system`、`health`、`hurt`、`death`、`player_join`、`player_leave`、`world_join`、`world_leave`。`entity_near` 与 `block_change` 为可选，需在 `subscribe_events` 中显式开启。
+- **事件流模型**：每条订阅连接拥有独立 `streamId`；事件按 `seq` 从 1 连续递增（同一连接内重新配置订阅、切换世界/维度都不重置）。游标是不透明字符串 `<streamId>:<seq>`，`since` 为排他语义；`events(action:"read")` 的 `nextCursor` 是本次扫描的水位（含被过滤的事件），避免反复扫描无关事件。断线重连后新 `streamId`、`seq` 重新从 1 开始——旧游标被报告为 `streamReset`，`continuous:false` 与 `gaps` 表示丢失范围（at-most-once；mod 不保存历史）。
+- **默认事件集**：`chat`、`system`、`health`、`hurt`、`death`、`player_join`、`player_leave`、`world_join`、`world_leave`。`entity_near` 与 `block_change` 为可选，需在 `events(action:"subscribe")` 中显式开启。
 - **聊天**：接收端注册 `CHAT`、`GAME` 与 `GAME_CANCELED`——`GAME` 与 `GAME_CANCELED` 互斥触发同一条系统消息，二者合并记录一次（被 `run_command` 隐藏的反馈以 `visible:false` 出现）。sender/content 可能为 null（未签名/插件消息）。发送端公开聊天走原版签名路径（`ClientPacketListener.sendChat`），私聊走 `/msg`；`accepted` 仅代表客户端已发送。自己发的消息不会本地伪造，经服务器回显正常采集。
 - **生命/受伤/死亡**：每 tick 对比血量/吸收值/受伤动画快照。血量变化发 `health`（`snapshot:true` 表示订阅时的即时快照）；有效生命下降或受伤动画开始发 `hurt`（`amount` 为有效下降量，可为 0）；死亡发一次 `death`。重生与维度切换会重建基线，不伪造事件；不报告攻击者（客户端归因不可靠）。
 - **实体接近**：`entityNear` 开启后每 5 tick 扫描一次半径内生物（只算客户端可见实体），新进入的实体发一次 `enter`（按距离优先，每轮最多 32 条，重进冷却默认 40 tick）；持续在范围内不重复。订阅快照（`snapshot:true`）以 `transition:"snapshot"` 报告当前范围内实体且不触发重进冷却。
 - **玩家进出**：每 5 tick 对比在线玩家列表，新 UUID 发 `player_join`、消失发 `player_leave`（带最后已知名称）；改名只更新名称；首次进世界只建基线。
 - **方块区域**：每 10 tick 对订阅区域做快照 diff（只比较方块状态，不含容器/告示牌 NBT）。`block_change` 事件合并一轮内的多个变化，`changes` 最多 256 条（`truncated:true` 表示更多）、`changeCount` 为真实数量。区块未加载时跳过本轮并把未知当未知（不当作空气），基线与维度不匹配或区块卸载恢复时发 `reset:true` 事件（不触发 `watch_for(block_change)`）。
-- **watch_for**：在 MCP server 的事件流上按条件等待，命中首条匹配事件即返回；默认只等待未来事件（传 `since` 先回放缓冲）。条件所需的采集（事件类型、雷达参数、方块区域）会自动并入订阅；`health_below` 与 `entity_near` 会附带快照，因此「当前已满足」的条件立即完成。超时是正常结果（`status:"timeout"`）；bridge 断线、离开世界、客户端取消与失效游标是错误。取消信号来自 MCP 客户端的请求取消；watch 超时后订阅保持不自动回滚——用 `subscribe_events` 全量重配来停止不需要的采集。
+- **watch_for**：在 MCP server 的事件流上按条件等待，命中首条匹配事件即返回；默认只等待未来事件（传 `since` 先回放缓冲）。条件所需的采集（事件类型、雷达参数、方块区域）会自动并入订阅；`health_below` 与 `entity_near` 会附带快照，因此「当前已满足」的条件立即完成。超时是正常结果（`status:"timeout"`）；bridge 断线、离开世界、客户端取消与失效游标是错误。取消信号来自 MCP 客户端的请求取消；watch 超时后订阅保持不自动回滚——用 `events(action:"subscribe")` 全量重配来停止不需要的采集。
 - **多连接**：订阅配置、stream 与 seq 按连接隔离（事件用定向 send，不走 job 式广播），多个 MCP server 可同时连接互不干扰。
 
 ## 查询与落地
@@ -245,7 +226,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，返回 `success`/`result` 并捕获消息，反馈只返回 MCP，不进入玩家聊天（`/tellraw @s` 等显式发往玩家聊天的指令仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（可能混入其他系统消息，窗口内的其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
 - MCP 桥接已连接时，mod 通过 `MinecraftPauseMixin` 屏蔽失焦自动暂停，并在单人模式下允许世界在暂停菜单打开期间继续 tick（等价于对局域网开放时的行为，不强行关闭玩家界面），断开连接后自动恢复原版行为；`ScreenshotService` 在渲染前自动等待少量客户端 tick 让近期方块更新落地，Agent 侧无需感知或处理暂停状态。
 - 截图按离屏路径渲染，分辨率与游戏窗口大小无关：临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。`view:"inside"` 的 `corner`/`eyeHeight`/`inset` 可调，多视角用 `maxTotalPixels` 限制总像素；相机在固体中时会自动尝试更大的 inset/下一个角落，仍失败则返回 `cameraWarnings`。
-- 撤销最多保留最近 10 个任务（受总条目上限 200 万约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。partial undo 会保留记录以便重试。direct 模式在服务端写入前快照方块状态与 NBT，command 模式基于客户端快照，NBT 回填为 best effort。
+- 撤销最多保留最近 10 个任务（受总条目上限 200 万约束）；可连续调用 `manage_jobs(action:"undo")`，跨维度撤销会被拒绝。partial undo 会保留记录以便重试。direct 模式在服务端写入前快照方块状态与 NBT，command 模式基于客户端快照，NBT 回填为 best effort。
 
 ## 投影导出（可选 Litematica 集成）
 
@@ -257,7 +238,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 - 文件由 mod 写到游戏目录的 `schematics/`（安装了 Litematica 时使用其配置的投影目录），文件名自动合法化并避免覆盖已有文件。
 - **安装了 Litematica 时**，导出完成会自动把投影加载为当前选中的 placement 并摆放到建筑的原世界坐标，开启投影渲染即可看到；未安装时只写文件，可在之后安装 Litematica + Malilib 再从 Load Schematics 菜单加载，或把文件拷走。
 - 方块、方块实体（告示牌/箱子等 NBT）和装饰实体（展示框/盔甲架等，含朝向）都会写入投影文件；粘贴时由 Litematica 应用，方块实体数据走与 direct 策略相同的 `loadWithComponents` 路径。
-- 导出不进入 JobExecutor 的撤销体系；结果记录在 `get_job_history`（kind `export`）中。
+- 导出不进入 JobExecutor 的撤销体系；结果记录在 `manage_jobs(action:"history")`（kind `export`）中。
 - 过度稀疏的结构（包围盒体积超 1 亿格或打包存储超限）会被拒绝并提示缩小范围/分块导出。
 - mod 对 Litematica 是**可选依赖**：编译期通过 Modrinth maven 以 `compileOnly` 引入（版本见 `gradle.properties`），运行期用 `isModLoaded` 探测，未安装时所有功能退化为"只写文件"；`fabric.mod.json` 声明 `recommends: litematica`。`.litematic` 写入器只使用原版 NBT API，格式按 Litematica 26.2 的 v7 读取逻辑实现并经过离线解码校验。
 
@@ -318,12 +299,12 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 - `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`rejected` 等；
 - `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
 - `warnings`：玩家/附近实体位于建造区内的安全提醒；
-- `get_job_history` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
+- `manage_jobs(action:"history")` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
 
 ## 常见坑
 
 - **铜家族 id**：氧化/打蜡不会合并成短名，完整前缀是 `minecraft:waxed_oxidized_*`（如
-  `waxed_oxidized_cut_copper_slab`）；用 `get_palette` 的 `idPrefix:"minecraft:waxed_oxidized"` 可一次列出全部变体。
+  `waxed_oxidized_cut_copper_slab`）；用 `palette` 的 `idPrefix:"minecraft:waxed_oxidized"` 可一次列出全部变体。
 - **`b.group` 的局部坐标**：组内 helper 的坐标是相对组原点的局部坐标，旋转/镜像只作用于组内记录；跨组引用绝对坐标时
   要自己换算。
 - **楼梯**：`half=bottom/top` 决定上下半梯，`facing` 是台阶正面朝向；`shape` 由 `autoState` 根据相邻楼梯推导，
