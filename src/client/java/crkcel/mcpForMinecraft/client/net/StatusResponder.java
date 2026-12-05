@@ -9,8 +9,19 @@ import crkcel.mcpForMinecraft.client.jobs.UndoRecord;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.litematic.LitematicaCompat;
 import crkcel.mcpForMinecraft.client.survival.BaritoneCompat;
+import crkcel.mcpForMinecraft.client.util.Blocks;
+import crkcel.mcpForMinecraft.client.util.Format;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import org.java_websocket.WebSocket;
 
 /**
@@ -64,6 +75,7 @@ public final class StatusResponder {
             supports.addProperty("entityOps", "direct".equals(strategy));
             supports.addProperty("multiView", true);
             supports.addProperty("terrainQuery", true);
+            supports.addProperty("spaceQuery", true);
             supports.addProperty("litematicExport", true);
             supports.addProperty("survival", true);
             supports.addProperty("events", true);
@@ -86,6 +98,7 @@ public final class StatusResponder {
                 }
             }
             result.addProperty("renderDistance", renderDistance);
+            appendLocalContext(result, mc.level, player);
         }
         result.addProperty("litematica", LitematicaCompat.isLoaded());
         result.addProperty("jobActive", executor.isBusy());
@@ -135,5 +148,75 @@ public final class StatusResponder {
             result.add("entries", entries);
             server.send(connection, result);
         });
+    }
+
+    private void appendLocalContext(JsonObject result, Level level, LocalPlayer player) {
+        BlockPos feet = player.blockPosition();
+        int minY = level.getMinY();
+        int maxY = level.getMaxY();
+
+        // Block directly under player's feet
+        if (feet.getY() - 1 >= minY) {
+            result.addProperty("standingOn", Blocks.stringify(level.getBlockState(feet.below())));
+        } else {
+            result.add("standingOn", JsonNull.INSTANCE);
+        }
+
+        // Vertical clearance above player's head (up to 16 blocks)
+        int headroom = 0;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int dy = 2; dy < 18; dy++) {
+            int y = feet.getY() + dy;
+            if (y > maxY) {
+                headroom++;
+                continue;
+            }
+            cursor.set(feet.getX(), y, feet.getZ());
+            BlockState state = level.getBlockState(cursor);
+            if (!state.isAir() && !state.getCollisionShape(level, cursor).isEmpty()) {
+                break;
+            }
+            headroom++;
+        }
+        result.addProperty("headroom", headroom);
+        result.addProperty("canSeeSky", level.canSeeSky(feet));
+
+        JsonObject light = new JsonObject();
+        light.addProperty("sky", level.getBrightness(LightLayer.SKY, feet));
+        light.addProperty("block", level.getBrightness(LightLayer.BLOCK, feet));
+        result.add("light", light);
+
+        // Crosshair target (block or entity)
+        HitResult hit = mc.hitResult;
+        if (hit instanceof BlockHitResult blockHit && hit.getType() == HitResult.Type.BLOCK) {
+            BlockPos pos = blockHit.getBlockPos();
+            JsonObject lookingAt = new JsonObject();
+            lookingAt.addProperty("kind", "block");
+            JsonArray posArr = new JsonArray();
+            posArr.add(pos.getX());
+            posArr.add(pos.getY());
+            posArr.add(pos.getZ());
+            lookingAt.add("pos", posArr);
+            lookingAt.addProperty("face", blockHit.getDirection().getName());
+            lookingAt.addProperty("block", Blocks.stringify(level.getBlockState(pos)));
+            lookingAt.addProperty("dist", Format.round(player.getEyePosition().distanceTo(blockHit.getLocation()), 2));
+            result.add("lookingAt", lookingAt);
+        } else if (hit instanceof EntityHitResult entityHit && hit.getType() == HitResult.Type.ENTITY) {
+            Entity target = entityHit.getEntity();
+            JsonObject lookingAt = new JsonObject();
+            lookingAt.addProperty("kind", "entity");
+            lookingAt.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(target.getType()).toString());
+            lookingAt.addProperty("uuid", target.getUUID().toString());
+            lookingAt.addProperty("name", target.getName().getString());
+            JsonArray posArr = new JsonArray();
+            posArr.add(Format.round(target.getX(), 2));
+            posArr.add(Format.round(target.getY(), 2));
+            posArr.add(Format.round(target.getZ(), 2));
+            lookingAt.add("pos", posArr);
+            lookingAt.addProperty("dist", Format.round(player.getEyePosition().distanceTo(entityHit.getLocation()), 2));
+            result.add("lookingAt", lookingAt);
+        } else {
+            result.add("lookingAt", JsonNull.INSTANCE);
+        }
     }
 }

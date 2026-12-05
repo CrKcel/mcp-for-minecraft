@@ -238,7 +238,8 @@ final class QueryRequests {
         boolean includeData = !compact && message.has("includeData") && message.get("includeData").getAsBoolean();
         if (message.has("limit")) {
             int max = compact ? MAX_COMPACT_RETURNED : MAX_RETURNED;
-            limit = Math.clamp(message.get("limit").getAsInt(), 1, max);
+            int min = summary ? 0 : 1;
+            limit = Math.clamp(message.get("limit").getAsInt(), min, max);
         } else if (compact) {
             limit = DEFAULT_COMPACT_LIMIT;
         }
@@ -247,6 +248,70 @@ final class QueryRequests {
                 kind, x1, y1, z1, x2, y2, z2, clampedY,
                 filters, skipAir, limit, summary, Heightmap.Types.WORLD_SURFACE, false,
                 includeData, null, false, compact);
+    }
+
+    static SpaceAnalyzer.RadarRequest parseRadarRequest(JsonObject message, int defaultX, int defaultY, int defaultZ, Level level) {
+        int cx = defaultX;
+        int cy = defaultY;
+        int cz = defaultZ;
+        if (message.has("center") && !message.get("center").isJsonNull()) {
+            int[] c = readInts(message, "center", 3);
+            validateXZ(c[0]);
+            validateXZ(c[2]);
+            cx = c[0];
+            cy = Math.clamp(c[1], level.getMinY(), level.getMaxY());
+            cz = c[2];
+        }
+        int radius = message.has("radius")
+                ? Math.clamp(message.get("radius").getAsInt(), 4, SpaceAnalyzer.MAX_RADAR_RADIUS)
+                : SpaceAnalyzer.DEFAULT_RADAR_RADIUS;
+        return new SpaceAnalyzer.RadarRequest(cx, cy, cz, radius);
+    }
+
+    static SpaceAnalyzer.CavitiesRequest parseCavitiesRequest(JsonObject message, int playerX, int playerY, int playerZ, Level level) {
+        int minY = level.getMinY();
+        int maxY = level.getMaxY();
+        int x1, y1, z1, x2, y2, z2;
+        if (message.has("from") && message.has("to")) {
+            int[] from = readInts(message, "from", 3);
+            int[] to = readInts(message, "to", 3);
+            validateXZ(from[0]);
+            validateXZ(from[2]);
+            validateXZ(to[0]);
+            validateXZ(to[2]);
+            x1 = Math.min(from[0], to[0]);
+            x2 = Math.max(from[0], to[0]);
+            z1 = Math.min(from[2], to[2]);
+            z2 = Math.max(from[2], to[2]);
+            int rawY1 = Math.min(from[1], to[1]);
+            int rawY2 = Math.max(from[1], to[1]);
+            if (rawY2 < minY || rawY1 > maxY) {
+                throw new QueryException("outside_height",
+                        "Y range " + rawY1 + ".." + rawY2 + " does not intersect world height " + minY + ".." + maxY);
+            }
+            y1 = Math.max(rawY1, minY);
+            y2 = Math.min(rawY2, maxY);
+        } else {
+            int radius = message.has("radius")
+                    ? Math.clamp(message.get("radius").getAsInt(), 4, 24)
+                    : 16;
+            x1 = playerX - radius;
+            x2 = playerX + radius;
+            z1 = playerZ - radius;
+            z2 = playerZ + radius;
+            y1 = Math.max(minY, playerY - 8);
+            y2 = Math.min(maxY, playerY + 12);
+        }
+        long volume = (long) (x2 - x1 + 1) * (y2 - y1 + 1) * (z2 - z1 + 1);
+        if (volume > SpaceAnalyzer.MAX_CAVITY_VOLUME) {
+            throw new QueryException("volume_too_large",
+                    "space cavities volume is " + volume + " blocks; maximum is " + SpaceAnalyzer.MAX_CAVITY_VOLUME);
+        }
+        validateChunkSpan(x1, x2, z1, z2);
+        int maxSpaces = message.has("maxSpaces")
+                ? Math.clamp(message.get("maxSpaces").getAsInt(), 1, 32)
+                : SpaceAnalyzer.DEFAULT_MAX_SPACES;
+        return new SpaceAnalyzer.CavitiesRequest(x1, y1, z1, x2, y2, z2, maxSpaces, playerX, playerY, playerZ);
     }
 
     static void validateChunkSpan(int x1, int x2, int z1, int z2) {

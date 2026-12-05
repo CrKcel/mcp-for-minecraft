@@ -6,32 +6,90 @@ import { ensureUsable, errorResult, requireInWorld, textResult } from "../../sha
 import type {
   BlockQueryResult,
   EntityQueryResult,
-  HeightmapQueryResult,
+  SpaceCavitiesQueryResult,
+  SpaceRadarQueryResult,
   TerrainQueryResult,
 } from "../../core/protocol.js";
-import { MAX_TERRAFORM_SAMPLES } from "../build/terraform.js";
-import { fetchTerrainSample } from "../build/worldSample.js";
+import { formatCuboidView, mergeCuboids } from "./spatial/cuboidMerge.js";
+import { renderAsciiSlices } from "./spatial/asciiSlices.js";
+import { renderTerrainAsciiMap } from "./spatial/terrainMap.js";
+import { formatSpaceCavities, formatSpaceRadar } from "./spatial/spaceFormat.js";
+
+const COMPACT_FETCH_LIMIT = 262_144;
+
+function collectBlockHints(result: BlockQueryResult): string[] {
+  const hints: string[] = [];
+  if (result.truncated) {
+    hints.push(
+      `Only ${result.returned} of ${result.matched} matches were returned; narrow the region or add filters.`,
+    );
+  }
+  if (result.unloadedChunks > 0) {
+    hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped.`);
+  }
+  if (result.jobActive) {
+    hints.push("A build job is running; the result may include a partial build.");
+  }
+  if (result.source === "client") {
+    hints.push("Read from the client world because the integrated server was unavailable.");
+  }
+  if (result.includeData) {
+    if ((result.dataIncluded ?? 0) === 0) {
+      hints.push("includeData was requested but none of the returned blocks had block entity data.");
+    } else if (result.dataTruncated) {
+      hints.push("Block entity data was limited to the first 64 hits; narrow the region for more.");
+    }
+  }
+  return hints;
+}
 
 export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
   defineTool({
     name: "query_blocks",
     title: "Query blocks",
-    summary: "Read block states (and block entity SNBT) in a cuboid region.",
+    summary: "Inspect blocks as 3D cuboid boxes, 2D ASCII slices, counts summary, or raw hits with SNBT.",
     description:
-      "Read block states (and optional block entity SNBT) in an inclusive cuboid region. Air is skipped by default.",
+      'Inspect blocks in an inclusive cuboid region. Views: "boxes" (default, 3D cuboid primitives), ' +
+      '"slices" (2D ASCII plan/cross-sections), "summary" (block/state counts only), or "raw" (per-block hits + optional block entity SNBT).',
     inputSchema: {
       from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
       to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
+      view: z
+        .enum(["boxes", "slices", "summary", "raw"])
+        .optional()
+        .describe('Output representation (default "boxes", or "raw" when includeData:true)'),
       filter: z
         .union([z.string(), z.array(z.string())])
         .optional()
         .describe('Block id, prefix*, or state filter, e.g. "minecraft:oak_stairs[shape=outer_*]"'),
       skipAir: z.boolean().optional().describe("Skip air (default true)"),
-      limit: z.number().int().min(1).max(262_144).optional().describe("Max hits/cells (default 1000)"),
-      summary: z.boolean().optional().describe("Include per-block and per-state counts"),
-      compact: z.boolean().optional().describe("Return compact blockTable + [x,y,z,index] cells"),
-      includeData: z.boolean().optional().describe("Attach block entity SNBT (up to 64 hits; ignored with compact)"),
+      simplifyState: z
+        .boolean()
+        .optional()
+        .describe("Strip block state properties to merge more (default false for boxes, true for slices)"),
+      axis: z
+        .enum(["y", "x", "z"])
+        .optional()
+        .describe('Slice axis for view:"slices" (default "y" horizontal plan)'),
+      stride: z
+        .number()
+        .int()
+        .min(1)
+        .max(16)
+        .optional()
+        .describe('Grid step for view:"slices" (auto if omitted)'),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(COMPACT_FETCH_LIMIT)
+        .optional()
+        .describe("Max hits (raw: 1000), primitives (boxes: 250), or slice groups (slices: 32)"),
+      includeData: z
+        .boolean()
+        .optional()
+        .describe('Attach block entity SNBT (up to 64 hits; requires view:"raw")'),
     },
     async handler(args) {
       try {
@@ -44,34 +102,100 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (worldError) {
           return errorResult(worldError);
         }
-        const result = (await mod.worldQuery({ kind: "blocks", ...args })) as BlockQueryResult;
-        const hints: string[] = [];
-        if (result.compact) {
-          hints.push(
-            "compact:true returns blockTable + [x,y,z,index] cells; block entity data is omitted. Use summary:true for state counts.",
-          );
+
+        const view = args.view ?? (args.includeData ? "raw" : "boxes");
+        if (args.includeData && view !== "raw") {
+          return errorResult('includeData is only supported with view:"raw".');
         }
-        if (result.truncated) {
-          hints.push(
-            `Only ${result.returned} of ${result.matched} matches were returned; narrow the region or add filters.`,
-          );
+
+        if (view === "summary") {
+          const result = (await mod.worldQuery({
+            kind: "blocks",
+            from: args.from,
+            to: args.to,
+            filter: args.filter,
+            skipAir: args.skipAir,
+            compact: true,
+            summary: true,
+            limit: 0,
+          })) as BlockQueryResult;
+          const hints = collectBlockHints({ ...result, truncated: false });
+          return textResult({
+            kind: "blockSummary",
+            from: result.from,
+            to: result.to,
+            dimension: result.dimension,
+            scanned: result.scanned,
+            matched: result.matched,
+            distinct: result.distinct,
+            counts: result.counts,
+            states: result.states,
+            ...(hints.length > 0 ? { hint: hints.join(" ") } : {}),
+          });
         }
-        if (result.unloadedChunks > 0) {
-          hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped.`);
-        }
-        if (result.jobActive) {
-          hints.push("A build job is running; the result may include a partial build.");
-        }
-        if (result.source === "client") {
-          hints.push("Read from the client world because the integrated server was unavailable.");
-        }
-        if (result.includeData) {
-          if ((result.dataIncluded ?? 0) === 0) {
-            hints.push("includeData was requested but none of the returned blocks had block entity data.");
-          } else if (result.dataTruncated) {
-            hints.push("Block entity data was limited to the first 64 hits; narrow the region for more.");
+
+        if (view === "boxes" || view === "slices") {
+          const result = (await mod.worldQuery({
+            kind: "blocks",
+            from: args.from,
+            to: args.to,
+            filter: args.filter,
+            skipAir: args.skipAir,
+            compact: true,
+            limit: COMPACT_FETCH_LIMIT,
+          })) as BlockQueryResult;
+          const hints = collectBlockHints(result);
+          const blockTable = result.blockTable ?? [];
+          const cells = result.cells ?? [];
+
+          let body: string;
+          if (view === "boxes") {
+            const merged = mergeCuboids({
+              from: result.from,
+              to: result.to,
+              blockTable,
+              cells,
+              simplifyState: args.simplifyState ?? false,
+              maxPrimitives: args.limit ?? 250,
+            });
+            body = formatCuboidView(result.from, result.to, merged);
+          } else {
+            const playerPos: [number, number, number] | undefined =
+              typeof player.x === "number" && typeof player.y === "number" && typeof player.z === "number"
+                ? [player.x, player.y, player.z]
+                : undefined;
+            const sliced = renderAsciiSlices({
+              from: result.from,
+              to: result.to,
+              blockTable,
+              cells,
+              axis: args.axis ?? "y",
+              stride: args.stride,
+              simplifyState: args.simplifyState ?? true,
+              playerPos,
+              maxLayers: args.limit ?? 32,
+            });
+            body = sliced.text;
           }
+
+          if (hints.length > 0) {
+            body += `\n# Note: ${hints.join(" ")}`;
+          }
+          return textResult(body);
         }
+
+        // view === "raw"
+        const result = (await mod.worldQuery({
+          kind: "blocks",
+          from: args.from,
+          to: args.to,
+          filter: args.filter,
+          skipAir: args.skipAir,
+          limit: args.limit,
+          includeData: args.includeData,
+          compact: false,
+        })) as BlockQueryResult;
+        const hints = collectBlockHints(result);
         const response = hints.length > 0 ? { ...result, hint: hints.join(" ") } : result;
         return textResult(response);
       } catch (error) {
@@ -136,140 +260,21 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
   }),
 
   defineTool({
-    name: "get_heightmap",
-    title: "Get heightmap",
-    summary: "Per-column surface height, or ground below vegetation/water with ground:true.",
-    description:
-      "Read per-column surface height in an X/Z rectangle, or solid ground height below vegetation/water with ground:true.",
-    inputSchema: {
-      from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
-      to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
-      ground: z
-        .boolean()
-        .optional()
-        .describe("Return solid ground Y below vegetation/water instead of surface height (max 65,536 columns)"),
-      heightmap: z
-        .enum(["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"])
-        .optional()
-        .describe("Surface heightmap type (default WORLD_SURFACE; not with ground:true)"),
-      includeTopBlock: z.boolean().optional().describe("Include top/ground block id per column (default true)"),
-    },
-    async handler(args) {
-      try {
-        const notReady = await ensureUsable(mod);
-        if (notReady) {
-          return errorResult(notReady);
-        }
-        const player = await mod.getPlayerState();
-        const worldError = requireInWorld(player);
-        if (worldError) {
-          return errorResult(worldError);
-        }
-        const hints: string[] = [];
-        if (args.ground) {
-          if (args.heightmap) {
-            return errorResult("heightmap types apply to surface mode only; omit heightmap when ground:true.");
-          }
-          const x1 = Math.min(args.from[0], args.to[0]);
-          const x2 = Math.max(args.from[0], args.to[0]);
-          const z1 = Math.min(args.from[1], args.to[1]);
-          const z2 = Math.max(args.from[1], args.to[1]);
-          const columns = (x2 - x1 + 1) * (z2 - z1 + 1);
-          if (columns > MAX_TERRAFORM_SAMPLES) {
-            return errorResult(
-              `Ground mode samples ${columns} columns; maximum is ${MAX_TERRAFORM_SAMPLES}. ` +
-                "Narrow the region, or use inspect_terrain for aggregate statistics and site search.",
-            );
-          }
-          const fetchedTerrain = await fetchTerrainSample(
-            mod,
-            {
-              from: args.from,
-              to: args.to,
-              step: 1,
-              maxSamples: MAX_TERRAFORM_SAMPLES,
-              includeBiome: false,
-            },
-            "Ground heightmap failed",
-          );
-          if ("error" in fetchedTerrain) {
-            return errorResult(fetchedTerrain.error);
-          }
-          const sample = fetchedTerrain.sample;
-          const result = fetchedTerrain.result;
-          const numeric = sample.groundY.filter((value): value is number => typeof value === "number");
-          const includeTopBlock = args.includeTopBlock ?? true;
-          const response: Record<string, unknown> = {
-            kind: "heightmap",
-            semantic: "ground",
-            from: sample.from,
-            to: sample.to,
-            width: sample.width,
-            depth: sample.depth,
-            step: sample.step,
-            minTopY: numeric.length > 0 ? Math.min(...numeric) : null,
-            maxTopY: numeric.length > 0 ? Math.max(...numeric) : null,
-            ys: sample.groundY,
-            coverage: sample.coverage ?? null,
-            dimension: result.dimension,
-            source: result.source,
-            authoritative: result.authoritative,
-            jobActive: result.jobActive,
-          };
-          if (includeTopBlock) {
-            response.blocks = sample.surface.map((index) =>
-              index === null || index === undefined ? null : sample.blockTable[index] ?? null,
-            );
-          }
-          if (result.jobActive) {
-            hints.push("A build job is running; the result may include a partial build.");
-          }
-          if (result.source === "client") {
-            hints.push("Read from the client world because the integrated server was unavailable.");
-          }
-          if (sample.coverage && sample.coverage.noGroundColumns > 0) {
-            hints.push(
-              `${sample.coverage.noGroundColumns} column(s) had no solid ground within the scan depth; they are null.`,
-            );
-          }
-          if (hints.length > 0) {
-            response.hint = hints.join(" ");
-          }
-          return textResult(response);
-        }
-        const result = (await mod.worldQuery({
-          kind: "heightmap",
-          from: args.from,
-          to: args.to,
-          ...(args.heightmap ? { heightmap: args.heightmap } : {}),
-          ...(args.includeTopBlock !== undefined ? { includeTopBlock: args.includeTopBlock } : {}),
-        })) as HeightmapQueryResult;
-        if (result.unloadedChunks > 0) {
-          hints.push(`${result.unloadedChunks} unloaded chunk(s) were skipped; those columns are null.`);
-        }
-        if (result.jobActive) {
-          hints.push("A build job is running; the result may include a partial build.");
-        }
-        if (result.source === "client") {
-          hints.push("Read from the client world because the integrated server was unavailable.");
-        }
-        const response = hints.length > 0 ? { ...result, hint: hints.join(" ") } : result;
-        return textResult(response);
-      } catch (error) {
-        return errorResult((error as Error).message);
-      }
-    },
-  }),
-
-  defineTool({
     name: "inspect_terrain",
     title: "Inspect terrain",
-    summary: "Terrain report: heights, slope, water, biomes and flat-site search.",
+    summary: "Terrain report with 2D ASCII landform/elevation maps, heights, slope, water, biomes, and flat-site search.",
     description:
-      "Analyze terrain height, slope, surfaces, water, vegetation, and biomes in an X/Z region, with optional flat-site search.",
+      "Analyze terrain height, slope, surfaces, water, vegetation, biomes, and 2D ASCII landform/elevation maps in an X/Z region, with optional flat-site search.",
     inputSchema: {
       from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
       to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
+      mapSize: z
+        .number()
+        .int()
+        .min(0)
+        .max(32)
+        .optional()
+        .describe("ASCII landform/elevation map grid size (default 16; 0 to omit)"),
       maxSamples: z
         .number()
         .int()
@@ -342,6 +347,14 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
           vegetationThreshold: site?.vegetationThreshold ?? 2,
           surfaceColors,
         });
+
+        const mapSize = args.mapSize ?? 16;
+        const playerPos: [number, number, number] | undefined =
+          typeof player.x === "number" && typeof player.y === "number" && typeof player.z === "number"
+            ? [player.x, player.y, player.z]
+            : undefined;
+        const asciiMap = mapSize > 0 ? renderTerrainAsciiMap(sample, { mapSize, playerPos }) : null;
+
         let sites: FlatSite[] | null = null;
         if (site) {
           const playerX = typeof player.x === "number" ? Math.round(player.x) : null;
@@ -415,6 +428,7 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
             sampledTo: result.sampledTo,
             requestedColumns: result.requestedColumns,
           },
+          ...(asciiMap ? { map: asciiMap.text } : {}),
           coverage: analysis.coverage,
           height: analysis.height,
           slope: analysis.slope,
@@ -428,6 +442,79 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
         });
       } catch (error) {
         return errorResult(`inspect_terrain failed: ${(error as Error).message}`);
+      }
+    },
+  }),
+
+  defineTool({
+    name: "inspect_space",
+    title: "Inspect 3D space",
+    summary: "Egocentric 8-direction obstacle/POI radar or 3D walkable cavity/room topology graph.",
+    description:
+      'Analyze true 3D navigable space around the player or a region. Modes: "radar" (default, 8-direction wall/drop/hazard rays + nearby POIs) ' +
+      'or "cavities" (connected walkable rooms/caves and door/stair/ladder links).',
+    inputSchema: {
+      mode: z
+        .enum(["radar", "cavities"])
+        .optional()
+        .describe('Analysis mode (default "radar")'),
+      center: z
+        .tuple([z.number().int(), z.number().int(), z.number().int()])
+        .optional()
+        .describe('Center [x,y,z] for mode:"radar" (default: player)'),
+      from: z
+        .tuple([z.number().int(), z.number().int(), z.number().int()])
+        .optional()
+        .describe('Start [x,y,z] for mode:"cavities" (default: around player)'),
+      to: z
+        .tuple([z.number().int(), z.number().int(), z.number().int()])
+        .optional()
+        .describe('End [x,y,z] for mode:"cavities" (default: around player)'),
+      radius: z
+        .number()
+        .int()
+        .min(4)
+        .max(24)
+        .optional()
+        .describe("Scan radius in blocks (default 12 for radar, 16 for cavities)"),
+      maxSpaces: z
+        .number()
+        .int()
+        .min(1)
+        .max(32)
+        .optional()
+        .describe('Max spaces returned for mode:"cavities" (default 12)'),
+    },
+    async handler(args) {
+      try {
+        const notReady = await ensureUsable(mod);
+        if (notReady) {
+          return errorResult(notReady);
+        }
+        const player = await mod.getPlayerState();
+        const worldError = requireInWorld(player);
+        if (worldError) {
+          return errorResult(worldError);
+        }
+        const mode = args.mode ?? "radar";
+        const query = await mod.worldQuery({
+          kind: "space",
+          mode,
+          ...(args.center ? { center: args.center } : {}),
+          ...(args.from ? { from: args.from } : {}),
+          ...(args.to ? { to: args.to } : {}),
+          ...(args.radius !== undefined ? { radius: args.radius } : {}),
+          ...(args.maxSpaces !== undefined ? { maxSpaces: args.maxSpaces } : {}),
+        });
+        if (query.kind !== "space") {
+          return errorResult("The mod returned an unexpected query result.");
+        }
+        if (query.mode === "radar") {
+          return textResult(formatSpaceRadar(query as SpaceRadarQueryResult));
+        }
+        return textResult(formatSpaceCavities(query as SpaceCavitiesQueryResult));
+      } catch (error) {
+        return errorResult(`inspect_space failed: ${(error as Error).message}`);
       }
     },
   }),

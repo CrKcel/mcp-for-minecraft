@@ -20,7 +20,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 ## 架构
 
-**两端必须同步改、同步重建**：WebSocket 协议版本 14 同时钉在
+**两端必须同步改、同步重建**：WebSocket 协议版本 15 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/core/bridge/constants.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 docs/TECHNICAL.md 的协议说明也要更新。
@@ -70,7 +70,7 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - 其余 service：`chat/ChatService`（公开聊天走原版签名路径，私聊走 `/msg`）、`commands/CommandService`、
   `session/SessionService`（主界面列存档/建世界/连服务器/退世界）、`palette/PaletteService`（进世界后构建，
   缓存到 `config/mcp-for-minecraft/palette.json`）、`camera/`（`ScreenshotService` 是 `FreecamController` 的唯一
-  写入者，`GlobalSettingsAccess` 供 mixin 回写渲染设置）、`world/`（`WorldQueryService`、`TerrainSampler`、
+  写入者，`GlobalSettingsAccess` 供 mixin 回写渲染设置）、`world/`（`WorldQueryService`、`TerrainSampler`、`SpaceAnalyzer`、
   `QueryRequests` 纯请求解析）、`util/`（`Format`、`ClientState`、`Blocks`、`PauseSuppression`）
 - `mixin/client/`（离屏截图、无感非暂停与调色板取色依赖它们）：`CameraMixin`（在裁剪视锥构建前套用 freecam 位姿，禁用第三人称
   缩放与相机位移）、`GameRendererMixin`（freecam 下隐藏手持物，离屏渲染时刷新相机世界位置）、`GuiMixin`
@@ -94,7 +94,7 @@ docs/TECHNICAL.md 的协议说明也要更新。
   DSL 指南、任务历史/撤销/取消、调色板/校验，不对生存/冒险模式启用），生存/冒险启用 `survival` 生存组，`stop_actions`
   归属 `world` 始终启用；`MCP_MC_EAGER=1` 全量注册且固定）、
   `register.ts`/`index.ts`（全域工具注册装配点）
-  - `perception/`：statusTool/queryTools/paletteTool/playerTool（含 `run_command`）/captureTool
+  - `perception/`：statusTool/queryTools（含 `spatial/` 3D 长方体合并、ASCII 切片、地形图、3D 空间格式化）/paletteTool/playerTool（含 `run_command`）/captureTool
   - `build/`：buildTool/guide/delivery/jobTools/terrainTool/terraform/worldSample/helpers + 建造运行时
     （`dsl/` 由 esbuild 打成单 IIFE `vendor/dsl.iife.js`，入口 `dsl/index.js`；`sandbox.ts`/`sandboxCore.ts`/
     `sandboxWorker.ts` node:vm 沙箱 + worker_threads，默认 768 MB 堆；`preview/`（png 编码 / 方块几何 / 等距渲染）、

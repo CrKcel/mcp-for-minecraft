@@ -57,14 +57,17 @@ public final class WorldQueryService {
         String requestId = message.has("requestId") ? message.get("requestId").getAsString() : null;
         String kind = message.has("kind") ? message.get("kind").getAsString() : "";
         if (!"blocks".equals(kind) && !"heightmap".equals(kind)
-                && !"entities".equals(kind) && !"terrain".equals(kind)) {
+                && !"entities".equals(kind) && !"terrain".equals(kind)
+                && !"space".equals(kind)) {
             ws.send(connection, Responses.error(
-                    requestId, "invalid_kind", "kind must be 'blocks', 'heightmap', 'entities' or 'terrain'"));
+                    requestId, "invalid_kind", "kind must be 'blocks', 'heightmap', 'entities', 'terrain' or 'space'"));
             return;
         }
         mc.execute(() -> {
             if ("terrain".equals(kind)) {
                 handleTerrainOnClient(connection, requestId, message);
+            } else if ("space".equals(kind)) {
+                handleSpaceOnClient(connection, requestId, message);
             } else {
                 handleOnClient(connection, requestId, kind, message);
             }
@@ -112,6 +115,43 @@ public final class WorldQueryService {
                     executor.currentTotal());
             runOnPreferredLevel(connection, requestId, clientLevel,
                     (level, source) -> queryTerrain(level, meta, request, source));
+        } catch (QueryRequests.QueryException e) {
+            ws.send(connection, Responses.error(requestId, e.code, e.getMessage()));
+        } catch (RuntimeException e) {
+            ws.send(connection, Responses.error(requestId, "query_failed", e.getMessage()));
+        }
+    }
+
+    private void handleSpaceOnClient(WebSocket connection, String requestId, JsonObject message) {
+        Level clientLevel = mc.level;
+        if (clientLevel == null || mc.player == null) {
+            ws.send(connection, Responses.error(requestId, "no_world", "no world is loaded"));
+            return;
+        }
+        try {
+            String mode = message.has("mode") ? message.get("mode").getAsString().trim().toLowerCase(Locale.ROOT) : "radar";
+            if (!"radar".equals(mode) && !"cavities".equals(mode)) {
+                ws.send(connection, Responses.error(requestId, "invalid_mode", "space mode must be 'radar' or 'cavities'"));
+                return;
+            }
+            BlockPos playerPos = mc.player.blockPosition();
+            RequestMeta meta = new RequestMeta(
+                    requestId,
+                    executor.isBusy(),
+                    executor.currentJobId(),
+                    executor.currentDone(),
+                    executor.currentTotal());
+            if ("radar".equals(mode)) {
+                SpaceAnalyzer.RadarRequest req = QueryRequests.parseRadarRequest(
+                        message, playerPos.getX(), playerPos.getY(), playerPos.getZ(), clientLevel);
+                runOnPreferredLevel(connection, requestId, clientLevel,
+                        (level, source) -> querySpaceRadar(level, meta, req, source));
+            } else {
+                SpaceAnalyzer.CavitiesRequest req = QueryRequests.parseCavitiesRequest(
+                        message, playerPos.getX(), playerPos.getY(), playerPos.getZ(), clientLevel);
+                runOnPreferredLevel(connection, requestId, clientLevel,
+                        (level, source) -> querySpaceCavities(level, meta, req, source));
+            }
         } catch (QueryRequests.QueryException e) {
             ws.send(connection, Responses.error(requestId, e.code, e.getMessage()));
         } catch (RuntimeException e) {
@@ -177,83 +217,91 @@ public final class WorldQueryService {
         boolean beDataSkipped = false;
         int returnedCount = 0;
 
-        for (int cx = chunkX1; cx <= chunkX2; cx++) {
-            for (int cz = chunkZ1; cz <= chunkZ2; cz++) {
-                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
-                if (chunk == null) {
-                    unloadedChunks.add(Format.chunkKey(cx, cz));
-                    continue;
-                }
-                loadedChunks.add(Format.chunkKey(cx, cz));
-                int startX = Math.max(spec.x1(), cx << 4);
-                int endX = Math.min(spec.x2(), (cx << 4) + 15);
-                int startZ = Math.max(spec.z1(), cz << 4);
-                int endZ = Math.min(spec.z2(), (cz << 4) + 15);
-                for (int y = spec.y1(); y <= spec.y2(); y++) {
-                    for (int z = startZ; z <= endZ; z++) {
-                        for (int x = startX; x <= endX; x++) {
-                            scanned++;
-                            BlockState state = chunk.getBlockState(new BlockPos(x, y, z));
-                            if (spec.skipAir() && state.isAir()) {
-                                continue;
-                            }
-                            if (!matches(state, spec.filters(), filterCache)) {
-                                continue;
-                            }
-                            matched++;
-                            String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
-                            counts.merge(id, 1, Integer::sum);
-                            if (stateCounts != null) {
-                                stateCounts.merge(Blocks.stringify(state), 1, Integer::sum);
-                            }
-                            if (returnedCount < spec.limit()) {
-                                String stateText = Blocks.stringify(state);
-                                if (spec.compact()) {
-                                    Integer index = blockIndices.get(stateText);
-                                    if (index == null) {
-                                        index = blockTable.size();
-                                        blockTable.add(stateText);
-                                        blockIndices.put(stateText, index);
-                                    }
-                                    JsonArray cell = new JsonArray();
-                                    cell.add(x);
-                                    cell.add(y);
-                                    cell.add(z);
-                                    cell.add(index);
-                                    cells.add(cell);
-                                } else {
-                                    JsonObject hit = new JsonObject();
-                                    hit.addProperty("x", x);
-                                    hit.addProperty("y", y);
-                                    hit.addProperty("z", z);
-                                    hit.addProperty("block", stateText);
-                                    if (spec.includeData()) {
-                                        BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, y, z));
-                                        if (blockEntity != null) {
-                                            if (beDataIncluded < MAX_BE_DATA) {
-                                                try {
-                                                    String nbt = blockEntity
-                                                            .saveWithFullMetadata(level.registryAccess())
-                                                            .toString();
-                                                    if (nbt.length() > MAX_NBT_CHARS) {
-                                                        nbt = nbt.substring(0, MAX_NBT_CHARS) + "…";
-                                                    }
-                                                    hit.addProperty("nbt", nbt);
-                                                    beDataIncluded++;
-                                                } catch (RuntimeException ignored) {
-                                                    // best effort; the client may not have full block entity data
-                                                }
-                                            } else {
-                                                // Over the limit: the block entity exists but its data is dropped.
-                                                beDataSkipped = true;
-                                            }
-                                        }
-                                    }
-                                    blocks.add(hit);
-                                }
-                                returnedCount++;
-                            }
+        // Iterate y -> z -> x (with chunk caching) so truncation preserves complete horizontal layers
+        // instead of fragmenting results across chunk boundaries.
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        LevelChunk cachedChunk = null;
+        int cachedCx = Integer.MIN_VALUE;
+        int cachedCz = Integer.MIN_VALUE;
+
+        for (int y = spec.y1(); y <= spec.y2(); y++) {
+            for (int z = spec.z1(); z <= spec.z2(); z++) {
+                int cz = z >> 4;
+                for (int x = spec.x1(); x <= spec.x2(); x++) {
+                    int cx = x >> 4;
+                    if (cachedChunk == null || cx != cachedCx || cz != cachedCz) {
+                        cachedCx = cx;
+                        cachedCz = cz;
+                        cachedChunk = level.getChunkSource().getChunkNow(cx, cz);
+                        if (cachedChunk == null) {
+                            unloadedChunks.add(Format.chunkKey(cx, cz));
+                        } else {
+                            loadedChunks.add(Format.chunkKey(cx, cz));
                         }
+                    }
+                    if (cachedChunk == null) {
+                        continue;
+                    }
+                    scanned++;
+                    BlockState state = cachedChunk.getBlockState(pos.set(x, y, z));
+                    if (spec.skipAir() && state.isAir()) {
+                        continue;
+                    }
+                    if (!matches(state, spec.filters(), filterCache)) {
+                        continue;
+                    }
+                    matched++;
+                    String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                    counts.merge(id, 1, Integer::sum);
+                    if (stateCounts != null) {
+                        stateCounts.merge(Blocks.stringify(state), 1, Integer::sum);
+                    }
+                    if (returnedCount < spec.limit()) {
+                        String stateText = Blocks.stringify(state);
+                        if (spec.compact()) {
+                            Integer index = blockIndices.get(stateText);
+                            if (index == null) {
+                                index = blockTable.size();
+                                blockTable.add(stateText);
+                                blockIndices.put(stateText, index);
+                            }
+                            JsonArray cell = new JsonArray();
+                            cell.add(x);
+                            cell.add(y);
+                            cell.add(z);
+                            cell.add(index);
+                            cells.add(cell);
+                        } else {
+                            JsonObject hit = new JsonObject();
+                            hit.addProperty("x", x);
+                            hit.addProperty("y", y);
+                            hit.addProperty("z", z);
+                            hit.addProperty("block", stateText);
+                            if (spec.includeData()) {
+                                BlockEntity blockEntity = level.getBlockEntity(new BlockPos(x, y, z));
+                                if (blockEntity != null) {
+                                    if (beDataIncluded < MAX_BE_DATA) {
+                                        try {
+                                            String nbt = blockEntity
+                                                    .saveWithFullMetadata(level.registryAccess())
+                                                    .toString();
+                                            if (nbt.length() > MAX_NBT_CHARS) {
+                                                nbt = nbt.substring(0, MAX_NBT_CHARS) + "…";
+                                            }
+                                            hit.addProperty("nbt", nbt);
+                                            beDataIncluded++;
+                                        } catch (RuntimeException ignored) {
+                                            // best effort; the client may not have full block entity data
+                                        }
+                                    } else {
+                                        // Over the limit: the block entity exists but its data is dropped.
+                                        beDataSkipped = true;
+                                    }
+                                }
+                            }
+                            blocks.add(hit);
+                        }
+                        returnedCount++;
                     }
                 }
             }
@@ -530,6 +578,46 @@ public final class WorldQueryService {
             result.add("biomeTable", stringArray(scan.biomeTable()));
         }
         String warning = buildWarning(scan.loadedChunks().size(), scan.unloadedChunks().size(), meta.jobActive());
+        if (warning != null) {
+            result.addProperty("warning", warning);
+        }
+        return result;
+    }
+
+    private JsonObject querySpaceRadar(
+            Level level,
+            RequestMeta meta,
+            SpaceAnalyzer.RadarRequest request,
+            String source) {
+        Set<Long> loadedChunks = new LinkedHashSet<>();
+        Set<Long> unloadedChunks = new LinkedHashSet<>();
+        JsonObject payload = SpaceAnalyzer.analyzeRadar(level, request, loadedChunks, unloadedChunks);
+        JsonObject result = baseResult(level, meta, source, loadedChunks.size(), unloadedChunks);
+        result.addProperty("kind", "space");
+        for (var entry : payload.entrySet()) {
+            result.add(entry.getKey(), entry.getValue());
+        }
+        String warning = buildWarning(loadedChunks.size(), unloadedChunks.size(), meta.jobActive());
+        if (warning != null) {
+            result.addProperty("warning", warning);
+        }
+        return result;
+    }
+
+    private JsonObject querySpaceCavities(
+            Level level,
+            RequestMeta meta,
+            SpaceAnalyzer.CavitiesRequest request,
+            String source) {
+        Set<Long> loadedChunks = new LinkedHashSet<>();
+        Set<Long> unloadedChunks = new LinkedHashSet<>();
+        JsonObject payload = SpaceAnalyzer.analyzeCavities(level, request, loadedChunks, unloadedChunks);
+        JsonObject result = baseResult(level, meta, source, loadedChunks.size(), unloadedChunks);
+        result.addProperty("kind", "space");
+        for (var entry : payload.entrySet()) {
+            result.add(entry.getKey(), entry.getValue());
+        }
+        String warning = buildWarning(loadedChunks.size(), unloadedChunks.size(), meta.jobActive());
         if (warning != null) {
             result.addProperty("warning", warning);
         }

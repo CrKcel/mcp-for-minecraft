@@ -19,11 +19,11 @@
 
 ## 通信与协议
 
-两端使用 **protocol 14**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
+两端使用 **protocol 15**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
 
 - **角色**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。
 - **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`；未握手的连接只接受
-  `hello`，其他消息直接关闭连接。`capabilities` 声明 dataOps/entityOps/multiView/terrainQuery/survival/session/events/chat。
+  `hello`，其他消息直接关闭连接。`capabilities` 声明 dataOps/entityOps/multiView/terrainQuery/spaceQuery/survival/session/events/chat。
 - **请求-响应**：每条请求带 `requestId`，mod 在响应里原样回传，server 侧用 pending map 配超时（默认 15s）等待；
   出错时统一返回 `{type:"error", requestId, code, message}`。未知消息类型同样走这个错误信封（旧 mod 收到新消息会得到
   `unknown message type`）。
@@ -47,17 +47,17 @@
 | 工具 | 说明 |
 |---|---|
 | `get_status` | 首个调用；检查连接与世界状态，按当前状态解锁其余工具并返回摘要，规则见「渐进式披露」 |
-| `get_player_state` | 坐标、维度、朝向、权限、暂停/焦点状态、FOV/aspect、渲染距离、任务进度、撤销深度 |
+| `get_player_state` | 坐标、维度、朝向、权限、脚下方块/头顶净空/光照/准星目标（`lookingAt`）、FOV/aspect、渲染距离、任务进度、撤销深度 |
 | `get_job_history` | 最近 50 个构建/撤销/导出任务：状态、bbox、跳过原因、警告、撤销深度 |
 
 ### 感知
 
 | 工具 | 说明 |
 |---|---|
-| `query_blocks` | 查询长方体区域的方块；默认跳过空气，返回命中/截断统计与按方块 id 的计数；`summary:true` 额外给出完整状态计数；`filter` 支持 id、前缀和状态模式（如 `oak_stairs[shape=outer_*]`）；`compact:true` 返回 blockTable + `[x,y,z,index]` cells，适合大区域；`includeData:true` 附带告示牌/旗帜/容器等方块实体的 SNBT |
+| `query_blocks` | 查询长方体区域的方块；`view` 支持 `"boxes"`（默认，3D 贪心长方体原语合并）、`"slices"`（带层去重的 2D ASCII 水平/剖面切片）、`"summary"`（纯方块/状态计数）或 `"raw"`（逐格命中，配合 `includeData:true` 附带方块实体 SNBT）；`filter` 支持 id、前缀和状态模式 |
 | `query_entities` | 查询区域内的装饰实体（物品展示框、盔甲架、画等），返回类型、UUID、坐标、朝向，可选 `includeNbt` |
-| `get_heightmap` | 查询矩形区域每列高度与顶部方块：默认地表高度（原版高度图，可能是树冠/水面），`ground:true` 改为植被/雪层/流体之下的地面高度（地基用，最多 65,536 列）；聚合统计或找平地用 `inspect_terrain` |
-| `inspect_terrain` | 地形报告 + 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点（地面高度、建议 Y、填挖量、评分）；大区域自动降采样并标注 |
+| `inspect_terrain` | 地形报告 + 2D ASCII 地貌/相对高程图（`mapSize`，默认 16）+ 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点 |
+| `inspect_space` | 真 3D 可通行空间分析：`mode:"radar"`（默认）返回玩家 8 方位墙体/悬崖落差/危险方块射线与附近 POI；`mode:"cavities"` 提取 3D 连通房间/洞厅节点与门/楼梯/梯子连接拓扑 |
 | `get_palette` | 按 category/tag/id/idPrefix/idContains/idRegex 查询方块调色板（id、平均色、分类、tags）；`idPrefix:"minecraft:waxed_oxidized"` 可枚举整个方块族；传 `hex` 时改为 CIELAB 最近色查找（按距离排序，可配 `k`） |
 | `validate_blocks` | 批量校验方块 id 与状态属性（一次最多 500 条）：非法 id 给前缀/词元相近的候选，非法属性列出允许值，避免用 dryRun 逐次试错 |
 | `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch，lookAt 优先级更高）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；取景距离自动限制在渲染距离内，相机区块未加载时直接报错 |

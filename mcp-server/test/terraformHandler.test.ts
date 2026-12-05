@@ -267,15 +267,24 @@ test("validate_blocks flags unknown ids and invalid properties", async () => {
   assert.deepEqual(payload.blocks[3].unknownProperties, ["facing"]);
 });
 
-test("get_heightmap with ground:true returns per-column ground", async () => {
+test("inspect_terrain embeds ASCII landform/elevation maps and omits them when mapSize:0", async () => {
   const { handlers } = setup({});
-  const result = await handlers.get("get_heightmap")!({
-    from: [0, 0],
-    to: [1, 1],
-    ground: true,
-  });
-  const payload = textPayload(result);
-  assert.equal(payload.semantic, "ground");
-  assert.deepEqual(payload.ys, [60, 60, 60, 60]);
-  assert.deepEqual(payload.blocks, ["minecraft:grass_block", "minecraft:grass_block", "minecraft:grass_block", "minecraft:grass_block"]);
+  const withMap = textPayload(
+    await handlers.get("inspect_terrain")!({
+      from: [0, 0],
+      to: [3, 3],
+    }),
+  );
+  assert.equal(typeof withMap.map, "string");
+  assert.ok(withMap.map.includes("[Landform]"));
+  assert.ok(withMap.map.includes("[Elevation]"));
+
+  const withoutMap = textPayload(
+    await handlers.get("inspect_terrain")!({
+      from: [0, 0],
+      to: [3, 3],
+      mapSize: 0,
+    }),
+  );
+  assert.equal(withoutMap.map, undefined);
 });

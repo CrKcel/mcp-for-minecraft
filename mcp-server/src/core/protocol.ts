@@ -58,11 +58,21 @@ export interface PlayerState {
   undoNext?: UndoNext | null;
   /** True when the optional Litematica (投影) mod is installed in the game. */
   litematica?: boolean;
+  /** First-person spatial anchor fields (protocol 15). */
+  standingOn?: string | null;
+  headroom?: number;
+  canSeeSky?: boolean;
+  light?: { sky: number; block: number };
+  lookingAt?:
+    | { kind: "block"; pos: [number, number, number]; face: string; block: string; dist: number }
+    | { kind: "entity"; type: string; uuid: string; name: string; pos: [number, number, number]; dist: number }
+    | null;
   supports?: {
     dataOps?: boolean;
     entityOps?: boolean;
     multiView?: boolean;
     terrainQuery?: boolean;
+    spaceQuery?: boolean;
     litematicExport?: boolean;
     survival?: boolean;
     baritone?: boolean;
@@ -636,11 +646,71 @@ export interface HeightmapQueryResult extends WorldQueryBase {
   blocks?: Array<string | null>;
 }
 
+export interface SpaceRadarSector {
+  dir: string;
+  wallDist?: number;
+  wallBlock?: string;
+  dropDist?: number;
+  dropDepth?: number;
+  hazard?: string;
+  hazardDist?: number;
+  opening?: string;
+  openingDist?: number;
+}
+
+export interface SpaceRadarPoiGroup {
+  count: number;
+  nearest: Array<{ block: string; pos: [number, number, number]; dist: number }>;
+}
+
+export interface SpaceRadarQueryResult extends WorldQueryBase {
+  kind: "space";
+  mode: "radar";
+  center: [number, number, number];
+  radius: number;
+  sectors: SpaceRadarSector[];
+  pois: Record<string, SpaceRadarPoiGroup>;
+}
+
+export interface SpaceCavityNode {
+  id: string;
+  from: [number, number, number];
+  to: [number, number, number];
+  cells: number;
+  outdoor: boolean;
+  avgClearance: number;
+  avgLight: number;
+  floor?: string;
+  portals?: string[];
+  pois?: string[];
+}
+
+export interface SpaceCavityLink {
+  from: string;
+  to: string;
+  via: string;
+  pos: [number, number, number];
+}
+
+export interface SpaceCavitiesQueryResult extends WorldQueryBase {
+  kind: "space";
+  mode: "cavities";
+  from: [number, number, number];
+  to: [number, number, number];
+  totalSpaces: number;
+  truncated: boolean;
+  playerInSpace: string | null;
+  spaces: SpaceCavityNode[];
+  links: SpaceCavityLink[];
+}
+
 export type WorldQueryResult =
   | BlockQueryResult
   | HeightmapQueryResult
   | EntityQueryResult
-  | TerrainQueryResult;
+  | TerrainQueryResult
+  | SpaceRadarQueryResult
+  | SpaceCavitiesQueryResult;
 
 // ---------------------------------------------------------------------------
 // Game events and chat (protocol 11)
