@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JobIngestionResolveTest {
-    private static final JobIngestion INGESTION = new JobIngestion(null, null, null, null);
+    private static final JobIngestion INGESTION = new JobIngestion(null, null, null);
 
     @BeforeAll
     static void bootstrap() {

@@ -9,7 +9,7 @@ import { renderIsometric } from "./preview/render.js";
 import type { SandboxResult } from "./sandbox.js";
 import { errorResult, textResult } from "../../shared/toolResults.js";
 import type { Op, Palette } from "../../core/domain.js";
-import type { BlockQueryResult, ClientSyncResult, PlayerState } from "../../core/protocol.js";
+import type { BlockQueryResult, PlayerState } from "../../core/protocol.js";
 import { autoStateHint, boundsFromCorners, compactToOps, decorSummary, expandBounds } from "./helpers.js";
 
 /** Writes a preview PNG to a temp file so clients without inline-image support can open it. */
@@ -19,32 +19,6 @@ function writePreviewFile(png: Buffer, view: string): string {
   const file = join(dir, `preview-${Date.now()}-${view}.png`);
   writeFileSync(file, png);
   return file;
-}
-
-/**
- * Waits for the client to resume ticking and load the chunk around the job so a
- * follow-up screenshot does not show the pre-build world. Best effort: an old
- * bridge (or a minimized client) must not turn a finished build into an error.
- */
-async function syncAfterJob(
-  mod: ModClient,
-  bbox: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number } | null | undefined,
-): Promise<ClientSyncResult | null> {
-  if (typeof mod.clientSync !== "function") {
-    return null;
-  }
-  const pos: [number, number, number] | undefined = bbox
-    ? [
-        Math.floor((bbox.minX + bbox.maxX + 1) / 2),
-        Math.floor(bbox.minY),
-        Math.floor((bbox.minZ + bbox.maxZ + 1) / 2),
-      ]
-    : undefined;
-  try {
-    return await mod.clientSync({ pos, ticks: 6 });
-  } catch {
-    return null;
-  }
 }
 
 const SKIP_HINTS: Record<string, string> = {
@@ -456,9 +430,6 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     (jobTimeoutSeconds ?? 120) * 1000,
     { origin: result.origin, bbox: result.bbox },
   );
-  // Wait for the client to resume ticking and load the chunks around the build,
-  // so a follow-up capture_view does not show the pre-build world.
-  const clientSync = job.status === "done" ? await syncAfterJob(mod, job.bbox ?? result.bbox) : null;
   const mergedWarnings = [...new Set([...warnings, ...(job.warnings ?? [])])];
   const invalidTotal = (job.invalid ?? 0) + (job.invalidData ?? 0) + (job.invalidEntities ?? 0);
   const response: Record<string, unknown> = {
@@ -476,8 +447,6 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     playerBlock: result.playerBlock,
     worldSample: verbose ? worldMeta : undefined,
     warnings: mergedWarnings,
-    clientSynced: clientSync?.clientSynced ?? null,
-    clientSync: clientSync ?? undefined,
     skippedSamples: verbose ? job.skippedSamples : undefined,
     invalidSamples: verbose ? job.invalidSamples : undefined,
     invalidDataSamples: verbose ? job.invalidDataSamples : undefined,
@@ -490,7 +459,6 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       noop: job.skipReasons?.noop ?? 0,
       invalid: invalidTotal,
       warnings: mergedWarnings.length,
-      clientSynced: clientSync?.clientSynced ?? null,
     },
   };
   const hints: string[] = [...extraHints];
@@ -499,12 +467,6 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
   }
   if (job.status === "running") {
     hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
-  } else if (clientSync && !clientSync.clientSynced) {
-    hints.push(
-      clientSync.note ??
-        "The game client did not finish resuming after the build; press Esc to leave the pause menu or click the " +
-          "Minecraft window, then retry capture_view.",
-    );
   }
   for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
     const explanation = SKIP_HINTS[reason];
@@ -529,12 +491,6 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     const samples =
       verbose && job.invalidEntitySamples?.length ? ` (e.g. ${job.invalidEntitySamples.join(", ")})` : "";
     hints.push(`${job.invalidEntities} invalid entity entries were dropped${samples}.`);
-  }
-  if (job.viewMayBeStale) {
-    hints.push(
-      "Placement finished while the game was paused or unfocused and focus-loss pause suppression did not apply. " +
-        "Verify with query_blocks or focus the game window before capture_view.",
-    );
   }
   pushAnchorHint(hints, "builds");
   hints.push(...mergedWarnings);

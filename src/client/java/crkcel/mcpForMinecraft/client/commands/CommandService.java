@@ -8,7 +8,6 @@ import com.mojang.brigadier.context.ContextChain;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.Responses;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -48,15 +47,13 @@ public final class CommandService {
 
     private final Minecraft mc;
     private final McpWebSocketServer ws;
-    private final GamePauseGuard pauseGuard;
     private final Set<ClientCapture> captures = ConcurrentHashMap.newKeySet();
     private final Set<ServerCall> serverCalls = ConcurrentHashMap.newKeySet();
     private long ticks;
 
-    public CommandService(Minecraft mc, McpWebSocketServer ws, GamePauseGuard pauseGuard) {
+    public CommandService(Minecraft mc, McpWebSocketServer ws) {
         this.mc = mc;
         this.ws = ws;
-        this.pauseGuard = pauseGuard;
     }
 
     /**
@@ -131,13 +128,6 @@ public final class CommandService {
             IntegratedServer integrated,
             ServerPlayer player) {
         ServerCall call = new ServerCall(connection, requestId, command, ticks + SERVER_TIMEOUT_TICKS);
-        call.paused = mc.isPaused();
-        call.windowActive = mc.isWindowActive();
-        call.serverPaused = integrated.isPaused();
-        if (call.paused || call.serverPaused) {
-            pauseGuard.acquire();
-            call.pauseHeld = true;
-        }
         serverCalls.add(call);
         try {
             integrated.execute(() -> runServerCommand(call, integrated, player));
@@ -229,9 +219,6 @@ public final class CommandService {
             result.add("result", JsonNull.INSTANCE);
         }
         result.add("messages", toJson(messages.snapshot()));
-        result.addProperty("paused", call.paused);
-        result.addProperty("serverPaused", call.serverPaused);
-        result.addProperty("windowActive", call.windowActive);
         if (failed) {
             result.addProperty("error", failure);
         }
@@ -346,17 +333,12 @@ public final class CommandService {
             return;
         }
         serverCalls.remove(call);
-        if (call.pauseHeld) {
-            mc.execute(pauseGuard::release);
-        }
         ws.send(call.connection, payload);
     }
 
     public void onBridgeDisconnect() {
         for (ServerCall call : serverCalls) {
-            if (call.done.compareAndSet(false, true) && call.pauseHeld) {
-                mc.execute(pauseGuard::release);
-            }
+            call.done.set(true);
         }
         serverCalls.clear();
         for (ClientCapture capture : captures) {
@@ -377,9 +359,6 @@ public final class CommandService {
             if (call.done.compareAndSet(false, true)) {
                 ws.send(call.connection, Responses.error(
                         call.requestId, "left_world", "left the world before the command finished"));
-                if (call.pauseHeld) {
-                    pauseGuard.release();
-                }
             }
         }
         serverCalls.clear();
@@ -458,13 +437,6 @@ public final class CommandService {
         private final String command;
         private final long deadlineTick;
         private final AtomicBoolean done = new AtomicBoolean();
-        // Written on the client thread in startServerCommand, read on the server
-        // thread in runServerCommand/finishServerCall: without volatile the server
-        // thread may see stale values and skip the pause-guard release.
-        private volatile boolean pauseHeld;
-        private volatile boolean paused;
-        private volatile boolean serverPaused;
-        private volatile boolean windowActive;
 
         private ServerCall(WebSocket connection, String requestId, String command, long deadlineTick) {
             this.connection = connection;

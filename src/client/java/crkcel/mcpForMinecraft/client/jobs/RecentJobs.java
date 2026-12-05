@@ -36,11 +36,6 @@ public final class RecentJobs {
             boolean undoable,
             int undoDepth,
             long createdAt,
-            boolean paused,
-            boolean pausedDuringJob,
-            boolean windowActive,
-            boolean serverPaused,
-            boolean pauseSuppressed,
             List<String> warnings) {
 
         public JsonObject toJson() {
@@ -93,11 +88,6 @@ public final class RecentJobs {
             json.addProperty("undoable", undoable);
             json.addProperty("undoDepth", undoDepth);
             json.addProperty("createdAt", createdAt);
-            json.addProperty("paused", paused);
-            json.addProperty("pausedDuringJob", pausedDuringJob);
-            json.addProperty("windowActive", windowActive);
-            json.addProperty("serverPaused", serverPaused);
-            json.addProperty("pauseSuppressed", pauseSuppressed);
             JsonArray warningArray = new JsonArray();
             if (warnings != null) {
                 warnings.forEach(warningArray::add);
@@ -106,7 +96,7 @@ public final class RecentJobs {
             return json;
         }
 
-        /** Builder for the 23-field entry; the shared tail (client pause state) is filled by JobExecutor. */
+        /** Builder for a recent-job entry. */
         public static Builder builder() {
             return new Builder();
         }
@@ -130,11 +120,6 @@ public final class RecentJobs {
             private boolean undoable;
             private int undoDepth;
             private long createdAt;
-            private boolean paused;
-            private boolean pausedDuringJob;
-            private boolean windowActive;
-            private boolean serverPaused;
-            private boolean pauseSuppressed;
             private List<String> warnings = List.of();
 
             public Builder jobId(String value) { this.jobId = value; return this; }
@@ -155,17 +140,12 @@ public final class RecentJobs {
             public Builder undoable(boolean value) { this.undoable = value; return this; }
             public Builder undoDepth(int value) { this.undoDepth = value; return this; }
             public Builder createdAt(long value) { this.createdAt = value; return this; }
-            public Builder paused(boolean value) { this.paused = value; return this; }
-            public Builder pausedDuringJob(boolean value) { this.pausedDuringJob = value; return this; }
-            public Builder windowActive(boolean value) { this.windowActive = value; return this; }
-            public Builder serverPaused(boolean value) { this.serverPaused = value; return this; }
-            public Builder pauseSuppressed(boolean value) { this.pauseSuppressed = value; return this; }
             public Builder warnings(List<String> value) { this.warnings = value; return this; }
 
             public Entry build() {
                 return new Entry(jobId, kind, dimension, strategy, origin, bounds, total, placed, skipped,
                         skipReasons, skippedSamples, unverified, millis, note, status, undoable, undoDepth,
-                        createdAt, paused, pausedDuringJob, windowActive, serverPaused, pauseSuppressed, warnings);
+                        createdAt, warnings);
             }
         }
     }

@@ -2,6 +2,7 @@ package crkcel.mcpForMinecraft.client.net;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import crkcel.mcpForMinecraft.client.util.PauseSuppression;
 import net.minecraft.SharedConstants;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
@@ -15,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class McpWebSocketServer extends WebSocketServer {
     public static final int DEFAULT_PORT = 25585;
-    public static final int PROTOCOL = 13;
+    public static final int PROTOCOL = 14;
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/ws");
 
     private final Set<WebSocket> authenticated = ConcurrentHashMap.newKeySet();
@@ -50,6 +51,7 @@ public final class McpWebSocketServer extends WebSocketServer {
         }
         current.onConnectionClosed(connection);
         if (authenticated.isEmpty()) {
+            PauseSuppression.setActive(false);
             current.onBridgeDisconnect();
         }
     }
@@ -70,6 +72,7 @@ public final class McpWebSocketServer extends WebSocketServer {
                 return;
             }
             authenticated.add(connection);
+            PauseSuppression.setActive(true);
             JsonObject ack = new JsonObject();
             ack.addProperty("type", "helloAck");
             ack.addProperty("protocol", PROTOCOL);
@@ -85,7 +88,6 @@ public final class McpWebSocketServer extends WebSocketServer {
             capabilities.addProperty("session", true);
             capabilities.addProperty("events", true);
             capabilities.addProperty("chat", true);
-            capabilities.addProperty("clientSync", true);
             ack.add("capabilities", capabilities);
             send(connection, ack);
             return;

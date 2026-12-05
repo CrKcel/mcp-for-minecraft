@@ -72,12 +72,6 @@ public final class JobProtocol implements JobExecutor.Listener {
         addUndoBounds(done, outcome.undoBbox());
         addOrigin(done, outcome.origin());
         addBounds(done, outcome.bounds());
-        done.addProperty("paused", outcome.paused());
-        done.addProperty("pausedDuringJob", outcome.pausedDuringJob());
-        done.addProperty("windowActive", outcome.windowActive());
-        done.addProperty("serverPaused", outcome.serverPaused());
-        done.addProperty("pauseSuppressed", outcome.pauseSuppressed());
-        done.addProperty("viewMayBeStale", outcome.viewMayBeStale());
         server.broadcast(done);
     }
 
@@ -127,10 +121,6 @@ public final class JobProtocol implements JobExecutor.Listener {
         addUndoBounds(done, outcome.undoBbox());
         done.addProperty("partial", outcome.partial());
         done.addProperty("popped", outcome.popped());
-        done.addProperty("paused", outcome.paused());
-        done.addProperty("windowActive", outcome.windowActive());
-        done.addProperty("serverPaused", outcome.serverPaused());
-        done.addProperty("pauseSuppressed", outcome.pauseSuppressed());
         server.broadcast(done);
     }
 

@@ -4,7 +4,7 @@ import crkcel.mcpForMinecraft.client.camera.ScreenshotService;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.MessageRouter;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
+import crkcel.mcpForMinecraft.client.util.PauseSuppression;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -22,9 +22,8 @@ public class McpForMinecraftClient implements ClientModInitializer {
 
         McpWebSocketServer server = new McpWebSocketServer();
         PaletteService palette = new PaletteService(mc, configDir);
-        GamePauseGuard pauseGuard = new GamePauseGuard(mc);
-        ScreenshotService screenshots = new ScreenshotService(mc, server, pauseGuard, configDir);
-        MessageRouter router = new MessageRouter(mc, server, palette, screenshots, pauseGuard);
+        ScreenshotService screenshots = new ScreenshotService(mc, server, configDir);
+        MessageRouter router = new MessageRouter(mc, server, palette, screenshots);
         router.init();
         server.setRouter(router);
         server.start();
@@ -39,7 +38,7 @@ public class McpForMinecraftClient implements ClientModInitializer {
             screenshots.abort();
             router.onGameDisconnect();
             screenshots.resetFreecam();
-            pauseGuard.forceRelease();
+            PauseSuppression.setActive(false);
             palette.shutdown();
             try {
                 server.stop(1000);

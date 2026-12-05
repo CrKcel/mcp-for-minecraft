@@ -9,8 +9,6 @@ import crkcel.mcpForMinecraft.client.jobs.UndoRecord;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.litematic.LitematicaCompat;
 import crkcel.mcpForMinecraft.client.survival.BaritoneCompat;
-import crkcel.mcpForMinecraft.client.util.ClientState;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import org.java_websocket.WebSocket;
@@ -23,13 +21,11 @@ public final class StatusResponder {
     private final Minecraft mc;
     private final McpWebSocketServer server;
     private final JobExecutor executor;
-    private final GamePauseGuard pauseGuard;
 
-    public StatusResponder(Minecraft mc, McpWebSocketServer server, JobExecutor executor, GamePauseGuard pauseGuard) {
+    public StatusResponder(Minecraft mc, McpWebSocketServer server, JobExecutor executor) {
         this.mc = mc;
         this.server = server;
         this.executor = executor;
-        this.pauseGuard = pauseGuard;
     }
 
     public void playerState(WebSocket connection, String requestId) {
@@ -91,12 +87,7 @@ public final class StatusResponder {
             }
             result.addProperty("renderDistance", renderDistance);
         }
-        result.addProperty("paused", mc.isPaused());
         result.addProperty("litematica", LitematicaCompat.isLoaded());
-        result.addProperty("windowActive", mc.isWindowActive());
-        result.addProperty("serverPaused", ClientState.serverPaused(mc));
-        result.addProperty("pauseSuppressed", pauseGuard.isSuppressed());
-        result.addProperty("pauseOnLostFocus", pauseGuard.currentPauseOnLostFocus());
         result.addProperty("jobActive", executor.isBusy());
         result.addProperty("jobId", executor.currentJobId());
         result.addProperty("jobDone", executor.currentDone());

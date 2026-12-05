@@ -24,7 +24,6 @@ import crkcel.mcpForMinecraft.client.survival.task.UseItemTask;
 import crkcel.mcpForMinecraft.client.survival.task.WalkTask;
 import crkcel.mcpForMinecraft.client.survival.trade.TradeTask;
 import crkcel.mcpForMinecraft.client.survival.workstation.WorkstationTask;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -43,7 +42,6 @@ public final class SurvivalService implements TaskContext {
 
     private final Minecraft mc;
     private final McpWebSocketServer ws;
-    private final GamePauseGuard pauseGuard;
     private final SurvivalActions actions;
     private final SurvivalStatus status;
     private final MenuSession menu = new MenuSession();
@@ -52,10 +50,9 @@ public final class SurvivalService implements TaskContext {
     private Task task;
     private long ticks;
 
-    public SurvivalService(Minecraft mc, McpWebSocketServer ws, GamePauseGuard pauseGuard) {
+    public SurvivalService(Minecraft mc, McpWebSocketServer ws) {
         this.mc = mc;
         this.ws = ws;
-        this.pauseGuard = pauseGuard;
         this.actions = new SurvivalActions(mc, ws);
         this.status = new SurvivalStatus(mc);
         this.containers = new ContainerService(mc, menu);
@@ -190,10 +187,6 @@ public final class SurvivalService implements TaskContext {
         }
         task = next;
         next.markStarted(ticks);
-        if (mc.isPaused() || (mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused())) {
-            pauseGuard.acquire();
-            next.holdPause();
-        }
     }
 
     /** Sends the task's final result; returns the cancelled op name or null. */
@@ -215,9 +208,6 @@ public final class SurvivalService implements TaskContext {
 
     private void clearTask() {
         keys.release(mc);
-        if (task != null && task.isPauseHeld()) {
-            pauseGuard.release();
-        }
         task = null;
     }
 

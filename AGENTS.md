@@ -20,7 +20,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 ## 架构
 
-**两端必须同步改、同步重建**：WebSocket 协议版本 13 同时钉在
+**两端必须同步改、同步重建**：WebSocket 协议版本 14 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/core/bridge/constants.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 docs/TECHNICAL.md 的协议说明也要更新。
@@ -36,8 +36,7 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - 推送型消息不占 `requestId`：`jobQueued/jobAccepted/progress/jobDone/jobError/undoDone` 交给 `JobTracker`，
   `event` 交给 `EventHub`。
 - 消息 type：`playerState|status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、
-  `clientSync`（清暂停界面并等待客户端 tick/区块加载）、`worldQuery`、`command`、`survival`、`session`、`events`、
-  `chat`、`jobHistory`、`ping`。
+  `worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
 - 连接健壮性：server 每 15s ping 探测半开连接，断线后 1s→30s 指数退避重连（只重连、不重放请求），请求默认
   15s 超时；mod 侧 `setConnectionLostTimeout(30)`。
 
@@ -49,8 +48,7 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - 入口 `McpForMinecraftClient`：起 WS server、装配 `MessageRouter`，注册 `END_CLIENT_TICK`（`router.tick()`）、
   `JOIN`（重建调色板）、`DISCONNECT`/`CLIENT_STOPPING`（全量复位）
 - `net/`：`McpWebSocketServer`（握手、已认证连接集合、send/broadcast）、`MessageRouter`（纯分发 + 各 service 的
-  构造与 tick/断线/离世界复位）、`Responses`（requestId 与错误信封）、`StatusResponder`（playerState/jobHistory 读模型）、
-  `ClientSyncService`（`clientSync`：关闭暂停界面、等待客户端 tick 与指定区块加载，返回 clientSynced）
+  构造与 tick/断线/离世界复位）、`Responses`（requestId 与错误信封）、`StatusResponder`（playerState/jobHistory 读模型）
 - `jobs/`：`JobIngestion`（分帧累积 → 上限校验 → `JobSafety` → 提交；导出走 `LitematicExporter`）、
   `JobExecutor`（排队/执行/撤销编排，按策略 `opsPerTick`/`decorPerTick` 节流，任务绑定维度）、
   `JobProtocol`（任务事件 JSON 广播）、`JobSafety`/`JobBounds`/`DecorAllowlist`、
@@ -73,11 +71,11 @@ docs/TECHNICAL.md 的协议说明也要更新。
   `session/SessionService`（主界面列存档/建世界/连服务器/退世界）、`palette/PaletteService`（进世界后构建，
   缓存到 `config/mcp-for-minecraft/palette.json`）、`camera/`（`ScreenshotService` 是 `FreecamController` 的唯一
   写入者，`GlobalSettingsAccess` 供 mixin 回写渲染设置）、`world/`（`WorldQueryService`、`TerrainSampler`、
-  `QueryRequests` 纯请求解析）、`util/`（`Format`、`ClientState`、`Blocks`、`GamePauseGuard`）
-- `mixin/client/`（离屏截图与调色板取色依赖它们）：`CameraMixin`（在裁剪视锥构建前套用 freecam 位姿，禁用第三人称
+  `QueryRequests` 纯请求解析）、`util/`（`Format`、`ClientState`、`Blocks`、`PauseSuppression`）
+- `mixin/client/`（离屏截图、无感非暂停与调色板取色依赖它们）：`CameraMixin`（在裁剪视锥构建前套用 freecam 位姿，禁用第三人称
   缩放与相机位移）、`GameRendererMixin`（freecam 下隐藏手持物，离屏渲染时刷新相机世界位置）、`GuiMixin`
-  （freecam 下不画 HUD）、`SectionOcclusionGraphAccessor`（等待可见性图更新完成）、`SpriteContentsAccessor`
-  （取贴图原图算平均色）
+  （freecam 下不画 HUD）、`MinecraftPauseMixin`（MCP 连接期间屏蔽失焦自动暂停且不因暂停菜单冻结世界 tick）、
+  `SectionOcclusionGraphAccessor`（等待可见性图更新完成）、`SpriteContentsAccessor`（取贴图原图算平均色）
 - 测试在 `src/test/java`：纯逻辑类直接单测，依赖原版注册表的用例经 `testutil/GameBootstrap`
 
 ### MCP server

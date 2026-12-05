@@ -183,11 +183,6 @@ export class JobTracker implements BridgeEventHandler {
               entitiesApplied: message.entitiesApplied ?? 0,
               decorSkipped: message.decorSkipped ?? 0,
             }),
-            pausedDuringJob: message.pausedDuringJob,
-            windowActive: message.windowActive,
-            serverPaused: message.serverPaused,
-            pauseSuppressed: message.pauseSuppressed,
-            viewMayBeStale: message.viewMayBeStale,
             note: message.note,
           });
         }

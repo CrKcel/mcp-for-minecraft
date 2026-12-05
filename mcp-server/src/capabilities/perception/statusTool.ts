@@ -79,21 +79,6 @@ async (args) => {
           "Litematica (投影) .litematic projection file the player can preview or hand-build.",
       );
     }
-    if (player.paused || player.serverPaused) {
-      warnings.push(
-        "Singleplayer is paused. Build jobs and screenshots temporarily resume the integrated server; " +
-          "world reads are server-authoritative.",
-      );
-    } else if (player.windowActive === false) {
-      warnings.push(
-        "The game window is not focused. MCP work keeps the server running, but rendering may be throttled.",
-      );
-    }
-    if (player.pauseSuppressed) {
-      warnings.push(
-        "Focus-loss pause is temporarily suppressed while MCP work is active; it will be restored automatically.",
-      );
-    }
     if (mod.compatibilityError) {
       warnings.push(mod.compatibilityError);
     }

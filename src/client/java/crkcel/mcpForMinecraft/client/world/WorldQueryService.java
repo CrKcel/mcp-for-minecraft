@@ -82,9 +82,6 @@ public final class WorldQueryService {
             QueryContext context = new QueryContext(
                     spec,
                     requestId,
-                    mc.isPaused(),
-                    mc.isWindowActive(),
-                    ClientState.serverPaused(mc),
                     executor.isBusy(),
                     executor.currentJobId(),
                     executor.currentDone(),
@@ -109,9 +106,6 @@ public final class WorldQueryService {
             TerrainSampler.Request request = QueryRequests.parseTerrainRequest(message);
             RequestMeta meta = new RequestMeta(
                     requestId,
-                    mc.isPaused(),
-                    mc.isWindowActive(),
-                    ClientState.serverPaused(mc),
                     executor.isBusy(),
                     executor.currentJobId(),
                     executor.currentDone(),
@@ -556,9 +550,6 @@ public final class WorldQueryService {
         result.addProperty("dimension", level.dimension().identifier().toString());
         result.addProperty("source", source);
         result.addProperty("authoritative", "server".equals(source));
-        result.addProperty("paused", context.paused());
-        result.addProperty("windowActive", context.windowActive());
-        result.addProperty("serverPaused", context.serverPaused());
         result.addProperty("jobActive", context.jobActive());
         if (context.jobId() == null) {
             result.add("jobId", JsonNull.INSTANCE);
@@ -650,9 +641,6 @@ public final class WorldQueryService {
 
     private record RequestMeta(
             String requestId,
-            boolean paused,
-            boolean windowActive,
-            boolean serverPaused,
             boolean jobActive,
             String jobId,
             int jobDone,
@@ -662,16 +650,13 @@ public final class WorldQueryService {
     private record QueryContext(
             QueryRequests.QuerySpec spec,
             String requestId,
-            boolean paused,
-            boolean windowActive,
-            boolean serverPaused,
             boolean jobActive,
             String jobId,
             int jobDone,
             int jobTotal) {
         RequestMeta meta() {
             return new RequestMeta(
-                    requestId, paused, windowActive, serverPaused, jobActive, jobId, jobDone, jobTotal);
+                    requestId, jobActive, jobId, jobDone, jobTotal);
         }
     }
 

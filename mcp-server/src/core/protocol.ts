@@ -42,11 +42,6 @@ export interface PlayerState {
   strategy?: string;
   /** Effective chunk render/view distance in chunks; camera framing stays inside it. */
   renderDistance?: number;
-  paused?: boolean;
-  windowActive?: boolean;
-  serverPaused?: boolean;
-  pauseSuppressed?: boolean;
-  pauseOnLostFocus?: boolean;
   minY?: number;
   maxY?: number;
   fov?: number;
@@ -139,9 +134,6 @@ export interface RunCommandResult {
   result: number | null;
   messages: string[];
   waitedTicks?: number;
-  paused?: boolean;
-  serverPaused?: boolean;
-  windowActive?: boolean;
   note?: string;
   error?: string;
 }
@@ -455,11 +447,6 @@ export interface JobResult {
   entitiesApplied?: number;
   decorSkipped?: number;
   safety?: JobSafety | null;
-  pausedDuringJob?: boolean;
-  windowActive?: boolean;
-  serverPaused?: boolean;
-  pauseSuppressed?: boolean;
-  viewMayBeStale?: boolean;
   note?: string;
   done?: number;
 }
@@ -498,11 +485,6 @@ export interface JobHistoryEntry {
   undoable: boolean;
   undoDepth: number;
   createdAt: number;
-  paused: boolean;
-  pausedDuringJob: boolean;
-  windowActive: boolean;
-  serverPaused: boolean;
-  pauseSuppressed: boolean;
   warnings: string[];
 }
 
@@ -530,15 +512,9 @@ export interface ScreenshotResult {
   scale: number;
   fov: number;
   maxWidth: number;
-  wasPaused: boolean;
-  windowActive: boolean;
-  serverPaused: boolean;
-  pauseSuppressed: boolean;
   settleTicks: number;
   framesRendered?: number;
   allSectionsRendered?: boolean;
-  repaused: boolean;
-  stalePossible: boolean;
   camera: ScreenshotCamera;
   cameraWarnings: string[];
   warning?: string | null;
@@ -558,30 +534,6 @@ export interface ScreenshotOptions {
 }
 
 // ---------------------------------------------------------------------------
-// Client sync
-// ---------------------------------------------------------------------------
-
-export interface ClientSyncOptions {
-  /** Client ticks to wait after clearing the pause screen (default 10, 1-200). */
-  ticks?: number;
-  /** Optional block position whose chunk must be loaded before the sync completes. */
-  pos?: [number, number, number];
-}
-
-export interface ClientSyncResult {
-  clientSynced: boolean;
-  requestedTicks: number;
-  waitedTicks: number;
-  paused: boolean;
-  serverPaused: boolean;
-  windowActive: boolean;
-  pauseSuppressed: boolean;
-  /** null when no pos was requested. */
-  chunkLoaded: boolean | null;
-  note?: string;
-}
-
-// ---------------------------------------------------------------------------
 // World queries
 // ---------------------------------------------------------------------------
 
@@ -597,9 +549,6 @@ export interface WorldQueryBase {
   dimension: string;
   source: "server" | "client";
   authoritative: boolean;
-  paused: boolean;
-  windowActive: boolean;
-  serverPaused: boolean;
   jobActive: boolean;
   jobId: string | null;
   jobDone: number;

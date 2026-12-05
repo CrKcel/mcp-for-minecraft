@@ -17,7 +17,6 @@ public abstract class Task {
     final String op;
     final long deadline;
     long startedTick;
-    boolean pauseHeld;
 
     protected Task(TaskContext ctx, WebSocket connection, String requestId, String op, long deadline) {
         this.ctx = ctx;
@@ -51,15 +50,6 @@ public abstract class Task {
     /** Marks when the task started (called once by the service when accepted). */
     public void markStarted(long tick) {
         this.startedTick = tick;
-    }
-
-    public final boolean isPauseHeld() {
-        return pauseHeld;
-    }
-
-    /** Records that this task acquired a pause-guard hold (released by the service). */
-    public void holdPause() {
-        this.pauseHeld = true;
     }
 
     public void sendResult(String status, boolean ok, JsonObject data) {

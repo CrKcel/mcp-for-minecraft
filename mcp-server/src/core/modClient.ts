@@ -5,8 +5,6 @@ import type {
 } from "./domain.js";
 import type {
   ChatSendResult,
-  ClientSyncOptions,
-  ClientSyncResult,
   EventSubscriptionConfig,
   EventsResult,
   JobHistoryResult,
@@ -167,21 +165,6 @@ export class ModClient {
 
   async screenshot(options: ScreenshotOptions): Promise<ScreenshotResult> {
     return this.connection.request<ScreenshotResult>({ type: "screenshot", ...options }, 30000);
-  }
-
-  /**
-   * Clears the pause screen, lets the client tick and optionally waits for one
-   * chunk to load. `clientSynced:false` means the client never ticked (window
-   * minimized / process throttled) or the requested chunk stayed unloaded; the
-   * call itself only rejects on transport/protocol errors.
-   */
-  async clientSync(options: ClientSyncOptions = {}): Promise<ClientSyncResult> {
-    const ticks = Math.min(200, Math.max(1, Math.round(options.ticks ?? 10)));
-    const payload: Record<string, unknown> = { type: "clientSync", ticks };
-    if (options.pos) {
-      payload.pos = options.pos;
-    }
-    return this.connection.request<ClientSyncResult>(payload, Math.max(4000, ticks * 100 + 4000));
   }
 
   /** Sends a public chat message, or a private one when target is set. */

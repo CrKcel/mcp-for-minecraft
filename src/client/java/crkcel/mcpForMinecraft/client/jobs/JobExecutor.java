@@ -3,7 +3,6 @@ package crkcel.mcpForMinecraft.client.jobs;
 import crkcel.mcpForMinecraft.client.jobs.placement.PlacementStrategy;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;
 import crkcel.mcpForMinecraft.client.util.ClientState;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.EntityBlock;
@@ -32,9 +31,7 @@ public final class JobExecutor implements JobStatus {
             Map<String, Integer> skipReasons, List<SkipSample> skippedSamples, int unverified,
             int dataApplied, int entitiesApplied,
             List<String> warnings,
-            boolean undoAvailable, int undoDepth, JobBounds undoBbox,
-            boolean paused, boolean pausedDuringJob, boolean windowActive, boolean serverPaused,
-            boolean pauseSuppressed, boolean viewMayBeStale) {
+            boolean undoAvailable, int undoDepth, JobBounds undoBbox) {
     }
 
     public record JobFailure(
@@ -49,8 +46,7 @@ public final class JobExecutor implements JobStatus {
             String undoneJobId, int restored, int skipped, int dataApplied, int entitiesApplied,
             String note, String requestId,
             JobBounds bbox, int undoDepth, JobBounds undoBbox, boolean partial, boolean popped,
-            Map<String, Integer> skipReasons, List<SkipSample> skippedSamples, int unverified,
-            boolean paused, boolean windowActive, boolean serverPaused, boolean pauseSuppressed) {
+            Map<String, Integer> skipReasons, List<SkipSample> skippedSamples, int unverified) {
     }
 
     public record UndoStart(boolean ok, String reason, String undoneJobId) {
@@ -71,7 +67,6 @@ public final class JobExecutor implements JobStatus {
     private static final int MAX_RUNTIME_WARNINGS = 10;
 
     private final Minecraft mc;
-    private final GamePauseGuard pauseGuard;
     private final Listener listener;
     private final UndoHistory history = new UndoHistory();
     private final RecentJobs recentJobs = new RecentJobs();
@@ -99,14 +94,12 @@ public final class JobExecutor implements JobStatus {
     private int paceCounter;
     private boolean inFlight;
     private boolean cancelled;
-    private boolean pausedDuringJob;
     private boolean journalIncomplete;
     private long startedAt;
     private long lastProgressAt;
 
-    public JobExecutor(Minecraft mc, GamePauseGuard pauseGuard, Listener listener) {
+    public JobExecutor(Minecraft mc, Listener listener) {
         this.mc = mc;
-        this.pauseGuard = pauseGuard;
         this.listener = listener;
     }
 
@@ -231,7 +224,6 @@ public final class JobExecutor implements JobStatus {
         activeUndoRequestId = null;
         history.clear();
         recentJobs.clear();
-        pauseGuard.forceRelease();
     }
 
     /** Bridge disconnect: stop work but keep undo history and recent jobs. */
@@ -325,8 +317,6 @@ public final class JobExecutor implements JobStatus {
                     "no_strategy");
             return;
         }
-        pauseGuard.acquire();
-        pausedDuringJob = pausedOrUnfocused();
         activeJournal = current.undo() ? null : new UndoJournal();
         jobBlockPositions.clear();
         if (!current.undo()) {
@@ -395,7 +385,7 @@ public final class JobExecutor implements JobStatus {
     }
 
     private void stepBlocks() {
-        runBatch(index, current.ops(), strategy.opsPerTick(), "placement error: ", true, batch -> {
+        runBatch(index, current.ops(), strategy.opsPerTick(), "placement error: ", batch -> {
             boolean direct = strategy != null && "direct".equals(strategy.id());
             if (!current.undo() && activeJournal != null && mc.level != null && !direct) {
                 for (ResolvedOp op : batch) {
@@ -445,7 +435,7 @@ public final class JobExecutor implements JobStatus {
     }
 
     private void stepData() {
-        runBatch(dataIndex, current.dataOps(), strategy.decorPerTick(), "decoration data error: ", true, batch -> {
+        runBatch(dataIndex, current.dataOps(), strategy.decorPerTick(), "decoration data error: ", batch -> {
             if (!current.undo() && activeJournal != null && mc.level != null
                     && (strategy == null || !"direct".equals(strategy.id()))) {
                 for (ResolvedDataOp op : batch) {
@@ -484,7 +474,7 @@ public final class JobExecutor implements JobStatus {
     }
 
     private void stepEntities() {
-        runBatch(entityIndex, current.entityOps(), strategy.decorPerTick(), "decoration entity error: ", true, null,
+        runBatch(entityIndex, current.entityOps(), strategy.decorPerTick(), "decoration entity error: ", null,
                 (job, batch, size) -> strategy.applyEntities(batch, result -> {
                     int skippedNow = beginBatchResult(job, result);
                     if (skippedNow < 0) {
@@ -506,7 +496,7 @@ public final class JobExecutor implements JobStatus {
     }
 
     private void stepRemoveEntities() {
-        runBatch(removeIndex, current.removeEntities(), strategy.decorPerTick(), "entity undo error: ", false, null,
+        runBatch(removeIndex, current.removeEntities(), strategy.decorPerTick(), "entity undo error: ", null,
                 (job, batch, size) -> strategy.removeEntities(batch, result -> {
                     int skippedNow = beginBatchResult(job, result);
                     if (skippedNow < 0) {
@@ -522,7 +512,7 @@ public final class JobExecutor implements JobStatus {
     }
 
     private void stepRestoreData() {
-        runBatch(beIndex, current.beRestores(), strategy.decorPerTick(), "block entity undo error: ", false, null,
+        runBatch(beIndex, current.beRestores(), strategy.decorPerTick(), "block entity undo error: ", null,
                 (job, batch, size) -> strategy.applyData(batch.stream()
                         .map(snapshot -> new ResolvedDataOp(snapshot.pos(), snapshot.nbt()))
                         .toList(), result -> {
@@ -561,7 +551,6 @@ public final class JobExecutor implements JobStatus {
             List<T> source,
             int budget,
             String errorPrefix,
-            boolean trackPause,
             java.util.function.Consumer<List<T>> preJournal,
             BatchDispatch<T> dispatch) {
         if (source.isEmpty() || cursor.value >= source.size()) {
@@ -570,9 +559,6 @@ public final class JobExecutor implements JobStatus {
         List<T> batch = source.subList(cursor.value, Math.min(cursor.value + Math.max(1, budget), source.size()));
         if (preJournal != null) {
             preJournal.accept(batch);
-        }
-        if (trackPause) {
-            pausedDuringJob |= pausedOrUnfocused();
         }
         int batchStart = cursor.value;
         cursor.value += batch.size();
@@ -664,14 +650,8 @@ public final class JobExecutor implements JobStatus {
             boolean popped = !"cancelled".equals(note) && !partial && history.removeIdentity(target);
             JobBounds bbox = target == null ? job.bounds() : target.bounds();
             UndoRecord next = history.peek();
-            boolean paused = mc.isPaused();
-            boolean windowActive = mc.isWindowActive();
-            boolean serverPaused = ClientState.serverPaused(mc);
-            boolean pauseSuppressed = pauseGuard.isSuppressed();
-            boolean pausedDuringJobValue = pausedDuringJob;
             int depth = history.depth();
             clearCurrent();
-            pauseGuard.release();
             UndoOutcome outcome = new UndoOutcome(
                     target == null ? null : target.jobId(),
                     placed,
@@ -687,11 +667,7 @@ public final class JobExecutor implements JobStatus {
                     popped,
                     reasons,
                     samples,
-                    unverifiedCount,
-                    paused,
-                    windowActive,
-                    serverPaused,
-                    pauseSuppressed);
+                    unverifiedCount);
             recentJobs.add(entryFor(job)
                     .kind("undo")
                     .dimension(dimension)
@@ -708,11 +684,6 @@ public final class JobExecutor implements JobStatus {
                     .status("cancelled".equals(note) ? "undo_cancelled" : "undo_completed")
                     .undoable(!history.isEmpty())
                     .undoDepth(depth)
-                    .paused(paused)
-                    .pausedDuringJob(pausedDuringJobValue)
-                    .windowActive(windowActive)
-                    .serverPaused(serverPaused)
-                    .pauseSuppressed(pauseSuppressed)
                     .warnings(warnings)
                     .build());
             listener.undoCompleted(outcome);
@@ -740,15 +711,8 @@ public final class JobExecutor implements JobStatus {
         }
         activeJournal = null;
         UndoRecord next = history.peek();
-        boolean paused = mc.isPaused();
-        boolean windowActive = mc.isWindowActive();
-        boolean serverPaused = ClientState.serverPaused(mc);
-        boolean pauseSuppressed = pauseGuard.isSuppressed();
-        boolean viewMayBeStale = (paused || !windowActive || serverPaused) && !pauseSuppressed;
-        boolean pausedDuringJobValue = pausedDuringJob;
         int depth = history.depth();
         clearCurrent();
-        pauseGuard.release();
         JobOutcome outcome = new JobOutcome(
                 job.id(),
                 strategyId,
@@ -767,13 +731,7 @@ public final class JobExecutor implements JobStatus {
                 warnings,
                 !history.isEmpty(),
                 depth,
-                next == null ? null : next.bounds(),
-                paused,
-                pausedDuringJobValue,
-                windowActive,
-                serverPaused,
-                pauseSuppressed,
-                viewMayBeStale);
+                next == null ? null : next.bounds());
         recentJobs.add(entryFor(job)
                 .kind("build")
                 .dimension(dimension)
@@ -789,11 +747,6 @@ public final class JobExecutor implements JobStatus {
                 .status("cancelled".equals(note) ? "cancelled" : "completed")
                 .undoable(!history.isEmpty())
                 .undoDepth(depth)
-                .paused(paused)
-                .pausedDuringJob(pausedDuringJobValue)
-                .windowActive(windowActive)
-                .serverPaused(serverPaused)
-                .pauseSuppressed(pauseSuppressed)
                 .warnings(warnings)
                 .build());
         listener.completed(outcome);
@@ -843,14 +796,8 @@ public final class JobExecutor implements JobStatus {
         activeJournal = null;
         undoTarget = null;
         activeUndoRequestId = null;
-        boolean paused = mc.isPaused();
-        boolean windowActive = mc.isWindowActive();
-        boolean serverPaused = ClientState.serverPaused(mc);
-        boolean pauseSuppressed = pauseGuard.isSuppressed();
-        boolean pausedDuringJobValue = pausedDuringJob;
         int depth = history.depth();
         clearCurrent();
-        pauseGuard.release();
         recentJobs.add(entryFor(job)
                 .kind(job.undo() ? "undo" : "build")
                 .dimension(dimension)
@@ -865,11 +812,6 @@ public final class JobExecutor implements JobStatus {
                 .status(job.undo() ? "undo_failed" : "failed")
                 .undoable(!history.isEmpty())
                 .undoDepth(depth)
-                .paused(paused)
-                .pausedDuringJob(pausedDuringJobValue)
-                .windowActive(windowActive)
-                .serverPaused(serverPaused)
-                .pauseSuppressed(pauseSuppressed)
                 .warnings(warnings)
                 .build());
         listener.failed(new JobFailure(
@@ -905,7 +847,6 @@ public final class JobExecutor implements JobStatus {
                 .status(code)
                 .undoable(hasUndo())
                 .undoDepth(undoDepth())
-                .pausedDuringJob(false)
                 .warnings(warnings)
                 .build());
         listener.failed(new JobFailure(
@@ -940,7 +881,6 @@ public final class JobExecutor implements JobStatus {
                 .status("cancelled")
                 .undoable(hasUndo())
                 .undoDepth(undoDepth())
-                .pausedDuringJob(false)
                 .warnings(safetyWarnings(job))
                 .build());
     }
@@ -958,7 +898,7 @@ public final class JobExecutor implements JobStatus {
         return List.copyOf(warnings);
     }
 
-    /** History-entry skeleton pre-filled with the job identity and live client state. */
+    /** History-entry skeleton pre-filled with the job identity. */
     private RecentJobs.Entry.Builder entryFor(BuildJob job) {
         return RecentJobs.Entry.builder()
                 .jobId(job.id())
@@ -966,11 +906,7 @@ public final class JobExecutor implements JobStatus {
                 .origin(job.origin())
                 .bounds(job.bounds())
                 .total(job.totalUnits())
-                .createdAt(job.createdAt())
-                .paused(mc.isPaused())
-                .windowActive(mc.isWindowActive())
-                .serverPaused(ClientState.serverPaused(mc))
-                .pauseSuppressed(pauseGuard.isSuppressed());
+                .createdAt(job.createdAt());
     }
 
     private List<String> safetyWarnings(BuildJob job) {
@@ -994,7 +930,6 @@ public final class JobExecutor implements JobStatus {
         dataApplied = 0;
         entitiesApplied = 0;
         settleTicks = 0;
-        pausedDuringJob = false;
         skipStats.clear();
         runtimeWarnings.clear();
     }
@@ -1022,9 +957,5 @@ public final class JobExecutor implements JobStatus {
 
     private String dimension() {
         return ClientState.dimensionId(mc);
-    }
-
-    private boolean pausedOrUnfocused() {
-        return mc.isPaused() || !mc.isWindowActive() || ClientState.serverPaused(mc);
     }
 }

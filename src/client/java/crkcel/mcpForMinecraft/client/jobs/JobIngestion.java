@@ -10,7 +10,6 @@ import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.Responses;
 import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.ClientState;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -47,15 +46,13 @@ public final class JobIngestion {
     private final Minecraft mc;
     private final McpWebSocketServer server;
     private final JobExecutor executor;
-    private final GamePauseGuard pauseGuard;
     private final Map<String, PendingJob> pendingJobs = new ConcurrentHashMap<>();
     private int pendingSweep;
 
-    public JobIngestion(Minecraft mc, McpWebSocketServer server, JobExecutor executor, GamePauseGuard pauseGuard) {
+    public JobIngestion(Minecraft mc, McpWebSocketServer server, JobExecutor executor) {
         this.mc = mc;
         this.server = server;
         this.executor = executor;
-        this.pauseGuard = pauseGuard;
     }
 
     /** Periodic sweep of abandoned accumulators; call once per client tick. */
@@ -291,11 +288,6 @@ public final class JobIngestion {
                 .status("exported")
                 .undoDepth(executor.undoDepth())
                 .createdAt(startedAt)
-                .paused(mc.isPaused())
-                .pausedDuringJob(false)
-                .windowActive(mc.isWindowActive())
-                .serverPaused(ClientState.serverPaused(mc))
-                .pauseSuppressed(pauseGuard.isSuppressed())
                 .warnings(result.warnings())
                 .build());
     }

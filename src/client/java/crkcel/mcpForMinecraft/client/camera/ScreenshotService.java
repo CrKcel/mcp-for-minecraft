@@ -9,12 +9,10 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.textures.GpuTexture;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.util.Blocks;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import crkcel.mcpForMinecraft.mixin.client.SectionOcclusionGraphAccessor;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
-import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Util;
@@ -33,7 +31,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import crkcel.mcpForMinecraft.client.util.ClientState;
 
 /**
  * Renders one frame through a detached camera and returns it as PNG without
@@ -55,20 +52,20 @@ public final class ScreenshotService {
     private static final int DEFAULT_HEIGHT = 720;
     private static final int MIN_CAPTURE_FRAMES = 3;
     private static final int MAX_CAPTURE_FRAMES = 20;
+    /** Client ticks to wait before rendering so recent block/chunk updates flush naturally. */
+    private static final int PRE_CAPTURE_TICKS = 3;
     private static final long SECTION_POLL_MS = 10L;
     private static final long CAPTURE_DEADLINE_MS = 4000L;
     private static final long OCCLUSION_TIMEOUT_MS = 1500L;
 
     private final Minecraft mc;
     private final McpWebSocketServer server;
-    private final GamePauseGuard pauseGuard;
     private final Path tempDir;
     private Pending pending;
 
-    public ScreenshotService(Minecraft mc, McpWebSocketServer server, GamePauseGuard pauseGuard, Path configDir) {
+    public ScreenshotService(Minecraft mc, McpWebSocketServer server, Path configDir) {
         this.mc = mc;
         this.server = server;
-        this.pauseGuard = pauseGuard;
         this.tempDir = configDir.resolve("tmp");
     }
 
@@ -83,10 +80,7 @@ public final class ScreenshotService {
                 server.send(connection, error(requestId, "not in a world"));
                 return;
             }
-            boolean wasPaused = mc.isPaused();
-            boolean windowActive = mc.isWindowActive();
-            boolean serverPaused = ClientState.serverPaused(mc);
-            int settleTicks = readInt(message, "settleTicks", wasPaused ? 8 : 4, 1, MAX_CAPTURE_FRAMES);
+            int settleTicks = readInt(message, "settleTicks", 4, 1, MAX_CAPTURE_FRAMES);
             int width = readInt(message, "width", DEFAULT_WIDTH, MIN_SIZE, MAX_SIZE);
             int height = readInt(message, "height", DEFAULT_HEIGHT, MIN_SIZE, MAX_SIZE);
             int maxWidth = 0;
@@ -132,15 +126,7 @@ public final class ScreenshotService {
                 appliedFov = readInt(message, "fov", previousFov, MIN_FOV, MAX_FOV);
             }
 
-            CameraSafety camera;
-            try {
-                camera = checkCamera(position);
-            } catch (RuntimeException e) {
-                server.send(connection, error(requestId, "camera check failed: " + e.getMessage()));
-                return;
-            }
-
-            Pending capture = new Pending(
+            pending = new Pending(
                     connection,
                     requestId,
                     position,
@@ -152,25 +138,35 @@ public final class ScreenshotService {
                     height,
                     maxWidth,
                     settleTicks,
-                    wasPaused,
-                    windowActive,
-                    serverPaused,
-                    camera);
-            pending = capture;
-            try {
-                capture.run();
-            } catch (Throwable t) {
-                if (pending == capture) {
-                    pending = null;
-                }
-                LOGGER.error("screenshot failed", t);
-                server.send(connection, error(requestId, "screenshot failed: " + t.getMessage()));
-            }
+                    PRE_CAPTURE_TICKS);
         });
     }
 
     public void tick() {
-        // Captures are rendered synchronously; nothing to advance per tick.
+        Pending capture = pending;
+        if (capture == null || capture.started) {
+            return;
+        }
+        if (mc.player == null || mc.level == null) {
+            pending = null;
+            server.send(capture.connection, error(capture.requestId, "not in a world"));
+            return;
+        }
+        if (capture.waitTicks > 0) {
+            capture.waitTicks--;
+            return;
+        }
+        capture.started = true;
+        try {
+            capture.camera = checkCamera(capture.position);
+            capture.run();
+        } catch (Throwable t) {
+            if (pending == capture) {
+                pending = null;
+            }
+            LOGGER.error("screenshot failed", t);
+            server.send(capture.connection, error(capture.requestId, "screenshot failed: " + t.getMessage()));
+        }
     }
 
     /** Lifecycle reset for the freecam pose; ScreenshotService is the sole writer of FreecamController. */
@@ -220,15 +216,9 @@ public final class ScreenshotService {
                 result.addProperty("scale", (double) output.getWidth() / originalWidth);
                 result.addProperty("fov", request.appliedFov);
                 result.addProperty("maxWidth", request.maxWidth);
-                result.addProperty("wasPaused", request.wasPaused);
-                result.addProperty("windowActive", request.windowActive);
-                result.addProperty("serverPaused", request.serverPaused);
-                result.addProperty("pauseSuppressed", request.pauseSuppressed);
                 result.addProperty("settleTicks", request.framesBudget);
                 result.addProperty("framesRendered", request.framesRendered);
                 result.addProperty("allSectionsRendered", request.allSectionsRendered);
-                result.addProperty("repaused", false);
-                result.addProperty("stalePossible", request.wasPaused);
 
                 JsonObject camera = new JsonObject();
                 camera.addProperty("chunkLoaded", request.camera.chunkLoaded);
@@ -272,12 +262,6 @@ public final class ScreenshotService {
 
     private static List<String> collectWarnings(Pending request) {
         List<String> warnings = new ArrayList<>();
-        if (request.wasPaused) {
-            warnings.add("The game was paused when this view was requested; it was resumed for the capture. "
-                    + "If recent block changes are missing, focus the game window and retry.");
-        } else if (!request.windowActive) {
-            warnings.add("The game window was not focused during the capture; rendering may have been throttled.");
-        }
         if (!request.allSectionsRendered) {
             warnings.add("Some chunk sections were still compiling when the frame was grabbed; "
                     + "retry with a larger settleTicks if the image contains gaps.");
@@ -352,13 +336,11 @@ public final class ScreenshotService {
         final int height;
         final int maxWidth;
         final int framesBudget;
-        final boolean wasPaused;
-        final boolean windowActive;
-        final boolean serverPaused;
-        final CameraSafety camera;
+        int waitTicks;
+        boolean started;
+        CameraSafety camera;
         int framesRendered;
         boolean allSectionsRendered;
-        boolean pauseSuppressed;
         TextureTarget captureTarget;
         boolean scheduled;
 
@@ -374,10 +356,7 @@ public final class ScreenshotService {
                 int height,
                 int maxWidth,
                 int framesBudget,
-                boolean wasPaused,
-                boolean windowActive,
-                boolean serverPaused,
-                CameraSafety camera) {
+                int waitTicks) {
             this.connection = connection;
             this.requestId = requestId;
             this.position = position;
@@ -389,10 +368,7 @@ public final class ScreenshotService {
             this.height = height;
             this.maxWidth = maxWidth;
             this.framesBudget = Math.clamp(framesBudget, MIN_CAPTURE_FRAMES, MAX_CAPTURE_FRAMES);
-            this.wasPaused = wasPaused;
-            this.windowActive = windowActive;
-            this.serverPaused = serverPaused;
-            this.camera = camera;
+            this.waitTicks = Math.max(0, waitTicks);
         }
 
         private void awaitSectionOcclusionUpdate() {
@@ -413,7 +389,6 @@ public final class ScreenshotService {
         }
 
         void run() {
-            Screen previousScreen = mc.gui.screen();
             boolean previousActive = FreecamController.isActive();
             Vec3 previousPosition = FreecamController.position();
             float previousYaw = FreecamController.yaw();
@@ -422,11 +397,7 @@ public final class ScreenshotService {
             int windowHeight = mc.getWindow().getHeight();
             boolean fovChanged = appliedFov != previousFov;
 
-            pauseGuard.acquire();
             try {
-                if (previousScreen != null) {
-                    mc.gui.setScreen(null);
-                }
                 if (fovChanged) {
                     mc.options.fov().set(appliedFov);
                 }
@@ -476,7 +447,6 @@ public final class ScreenshotService {
                         break;
                     }
                 }
-                pauseSuppressed = pauseGuard.isSuppressed();
 
                 GpuTexture sourceTexture = mc.gameRenderer.mainRenderTarget().getColorTexture();
                 GpuTexture targetTexture = captureTarget.getColorTexture();
@@ -506,10 +476,6 @@ public final class ScreenshotService {
                 if (previousActive) {
                     FreecamController.setPose(previousPosition, previousYaw, previousPitch);
                 }
-                if (previousScreen != null && mc.gui.screen() == null) {
-                    mc.gui.setScreen(previousScreen);
-                }
-                pauseGuard.release();
                 if (!scheduled && captureTarget != null) {
                     captureTarget.destroyBuffers();
                 }

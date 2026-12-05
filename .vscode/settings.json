@@ -1,5 +1,6 @@
 {
   "java.jdt.ls.java.home": "/Library/Java/JavaVirtualMachines/jdk-25.jdk/Contents/Home",
+  "java.import.gradle.java.home": "/Library/Java/JavaVirtualMachines/jdk-25.jdk/Contents/Home",
   "java.configuration.runtimes": [
     {
       "name": "JavaSE-25",
@@ -7,5 +8,8 @@
       "default": true
     }
   ],
-  "java.compile.nullAnalysis.mode": "automatic"
+  "java.compile.nullAnalysis.mode": "automatic",
+  "terminal.integrated.env.osx": {
+    "JAVA_HOME": "/Library/Java/JavaVirtualMachines/jdk-25.jdk/Contents/Home"
+  }
 }

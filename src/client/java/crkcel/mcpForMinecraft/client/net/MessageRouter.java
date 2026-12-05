@@ -11,7 +11,6 @@ import crkcel.mcpForMinecraft.client.jobs.JobProtocol;
 import crkcel.mcpForMinecraft.client.palette.PaletteService;
 import crkcel.mcpForMinecraft.client.session.SessionService;
 import crkcel.mcpForMinecraft.client.survival.SurvivalService;
-import crkcel.mcpForMinecraft.client.util.GamePauseGuard;
 import crkcel.mcpForMinecraft.client.world.WorldQueryService;
 import net.minecraft.client.Minecraft;
 import org.java_websocket.WebSocket;
@@ -42,29 +41,26 @@ public final class MessageRouter {
     private final SessionService session;
     private final EventService events;
     private final ChatService chat;
-    private final ClientSyncService clientSync;
 
     public MessageRouter(
             Minecraft mc,
             McpWebSocketServer server,
             PaletteService palette,
-            ScreenshotService screenshots,
-            GamePauseGuard pauseGuard) {
+            ScreenshotService screenshots) {
         this.mc = mc;
         this.server = server;
         this.palette = palette;
         this.screenshots = screenshots;
         this.jobProtocol = new JobProtocol(server);
-        this.executor = new JobExecutor(mc, pauseGuard, jobProtocol);
-        this.ingestion = new JobIngestion(mc, server, executor, pauseGuard);
-        this.status = new StatusResponder(mc, server, executor, pauseGuard);
+        this.executor = new JobExecutor(mc, jobProtocol);
+        this.ingestion = new JobIngestion(mc, server, executor);
+        this.status = new StatusResponder(mc, server, executor);
         this.worldQuery = new WorldQueryService(mc, server, executor);
-        this.commands = new CommandService(mc, server, pauseGuard);
-        this.survival = new SurvivalService(mc, server, pauseGuard);
+        this.commands = new CommandService(mc, server);
+        this.survival = new SurvivalService(mc, server);
         this.session = new SessionService(mc, server);
         this.events = new EventService(mc, server);
         this.chat = new ChatService(mc, server);
-        this.clientSync = new ClientSyncService(mc, server, pauseGuard);
     }
 
     /** Explicit service initialization (global Fabric event registrations). Called once from the client init. */
@@ -76,7 +72,6 @@ public final class MessageRouter {
     public void tick() {
         executor.tick();
         screenshots.tick();
-        clientSync.tick();
         commands.tick();
         survival.tick();
         ingestion.tick();
@@ -89,7 +84,6 @@ public final class MessageRouter {
             ingestion.clearAllPending();
             executor.abortForBridge();
             screenshots.abort();
-            clientSync.abort();
             commands.onBridgeDisconnect();
             survival.onBridgeDisconnect();
             events.onBridgeDisconnect();
@@ -108,7 +102,6 @@ public final class MessageRouter {
             ingestion.clearAllPending();
             executor.resetAll();
             screenshots.abort();
-            clientSync.abort();
             commands.onGameDisconnect();
             survival.onGameDisconnect();
             events.onGameDisconnect();
@@ -147,7 +140,6 @@ public final class MessageRouter {
                 }
             });
             case "paletteQuery" -> paletteQuery(connection, Responses.requestId(message));
-            case "clientSync" -> clientSync.handle(connection, Responses.requestId(message), message);
             case "screenshot" -> screenshots.request(connection, Responses.requestId(message), message);
             case "worldQuery" -> worldQuery.handle(connection, message);
             case "command" -> commands.handle(connection, message);

@@ -12,36 +12,13 @@ import type { ModClient } from "../../core/modClient.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult } from "../../shared/toolResults.js";
 import type { Bounds } from "../../core/domain.js";
-import type { ClientSyncResult, PlayerState, ScreenshotResult } from "../../core/protocol.js";
+import type { PlayerState, ScreenshotResult } from "../../core/protocol.js";
 import { boundsFromCorners, fitMultiViewSize } from "../build/helpers.js";
 
 /** Camera distance that stays comfortably inside the client's loaded chunk radius. */
 function maxCameraDistance(player: PlayerState): number {
   const renderDistance = player.renderDistance ?? 12;
   return Math.max(24, (renderDistance - 1) * 16);
-}
-
-/**
- * Best-effort client sync before a capture: clears the pause screen and waits a
- * few ticks so the client has processed recent block updates. A sync failure
- * never aborts the capture; the screenshot result still reports camera state.
- */
-async function syncClient(
-  mod: ModClient,
-  pos: [number, number, number],
-  ticks: number,
-): Promise<ClientSyncResult | null> {
-  if (ticks <= 0) {
-    return null;
-  }
-  try {
-    return await mod.clientSync({
-      pos: [Math.floor(pos[0]), Math.floor(pos[1]), Math.floor(pos[2])],
-      ticks,
-    });
-  } catch {
-    return null;
-  }
 }
 
 interface InsideRetryOptions {
@@ -146,7 +123,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         .optional()
         .describe('Total pixel budget for mode:"multi" (default 2,200,000)'),
       settleTicks: z.number().int().min(1).max(20).optional().describe("Render settle passes (default 4)"),
-      syncTicks: z.number().int().min(0).max(100).optional().describe("Pre-capture sync ticks (default 3; 0 disables)"),
       yaw: z.number().optional().describe('Yaw in degrees, 0=+Z, 90=-X (mode:"camera")'),
       pitch: z.number().optional().describe('Pitch in degrees (mode:"camera"; overridden by lookAt)'),
     },
@@ -221,12 +197,10 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   maxDistance,
                 );
             let shot: ScreenshotResult | null = null;
-            const syncState: { value: ClientSyncResult | null } = { value: null };
             let attempts = 0;
             try {
-              const takeShot = async (f: FramingResult) => {
-                syncState.value = await syncClient(mod, f.pos, args.syncTicks ?? 3);
-                return mod.screenshot({
+              const takeShot = async (f: FramingResult) =>
+                mod.screenshot({
                   pos: f.pos,
                   yaw: f.yaw,
                   pitch: f.pitch,
@@ -236,7 +210,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   maxWidth: args.maxWidth ?? 0,
                   settleTicks: args.settleTicks,
                 });
-              };
               if (isInside) {
                 const retried = await captureInsideRetry(
                   bounds,
@@ -268,7 +241,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 pitch: framing.pitch,
                 error: `camera is in an unloaded chunk at (${where}); the client cannot render it`,
                 camera: shot.camera,
-                clientSynced: syncState.value?.clientSynced ?? null,
               });
               hints.push(
                 `${spec.view}: the camera chunk is not loaded at (${where}); move the player closer or reduce padding.`,
@@ -292,8 +264,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
               cameraChunkLoaded: shot.camera.chunkLoaded,
               cameraWarnings: shot.cameraWarnings,
               allSectionsRendered: shot.allSectionsRendered,
-              stalePossible: shot.stalePossible,
-              clientSynced: syncState.value?.clientSynced ?? null,
               warning: shot.warning ?? null,
             });
             if (framing.clamped) {
@@ -302,14 +272,8 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   "the framing may crop the build — move the player closer for a wider shot.",
               );
             }
-            if (syncState.value && !syncState.value.clientSynced && syncState.value.note) {
-              hints.push(`${spec.view}: ${syncState.value.note}`);
-            }
             if (shot.allSectionsRendered === false) {
               hints.push(`${spec.view}: some chunk sections were still compiling; retry with a larger settleTicks.`);
-            }
-            if (shot.stalePossible) {
-              hints.push(`${spec.view}: the view may lag behind recent block changes; verify with query_blocks.`);
             }
             if (shot.cameraWarnings.length > 0) {
               hints.push(`${spec.view}: ${shot.cameraWarnings.join(" ")}`);
@@ -388,12 +352,10 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         }
 
         let shot: ScreenshotResult | null = null;
-        let sync: ClientSyncResult | null = null;
         let attempts = 0;
         if (isInside && bounds && framing) {
-          const takeShot = async (f: FramingResult) => {
-            sync = await syncClient(mod, f.pos, args.syncTicks ?? 3);
-            return mod.screenshot({
+          const takeShot = async (f: FramingResult) =>
+            mod.screenshot({
               pos: f.pos,
               yaw: f.yaw,
               pitch: f.pitch,
@@ -403,7 +365,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
               maxWidth: args.maxWidth ?? 0,
               settleTicks: args.settleTicks,
             });
-          };
           const retried = await captureInsideRetry(
             bounds,
             framing,
@@ -419,7 +380,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           attempts = retried.attempts;
           framing = retried.framing;
         } else {
-          sync = await syncClient(mod, eye, args.syncTicks ?? 3);
           shot = await mod.screenshot({
             pos: eye,
             yaw,
@@ -462,19 +422,12 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           renderWidth: shot.originalWidth,
           renderHeight: shot.originalHeight,
           maxWidth: shot.maxWidth,
-          wasPaused: shot.wasPaused,
-          windowActive: shot.windowActive,
-          serverPaused: shot.serverPaused,
-          pauseSuppressed: shot.pauseSuppressed,
           settleTicks: shot.settleTicks,
           framesRendered: shot.framesRendered,
           allSectionsRendered: shot.allSectionsRendered,
-          repaused: shot.repaused,
-          stalePossible: shot.stalePossible,
           camera: shot.camera,
           cameraChunkLoaded: shot.camera.chunkLoaded,
           cameraWarnings: shot.cameraWarnings,
-          clientSynced: sync?.clientSynced ?? null,
           lookAtApplied: Boolean(args.lookAt),
           warning: shot.warning ?? null,
           view: framing?.view ?? "camera",
@@ -487,11 +440,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         const hints: string[] = [];
         if (shot.allSectionsRendered === false) {
           hints.push("Some chunk sections were still compiling; retry with a larger settleTicks if the image has gaps.");
-        }
-        if (shot.stalePossible) {
-          hints.push(
-            "The view may lag behind recent block changes. Verify with query_blocks or focus the game window and retry.",
-          );
         }
         if (shot.cameraWarnings.length > 0) {
           hints.push(...shot.cameraWarnings);
@@ -506,9 +454,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           );
         } else if (framing && framing.distance > 256) {
           hints.push("The fitted camera is far from the build; chunks may not be loaded around it.");
-        }
-        if (sync && !sync.clientSynced && sync.note) {
-          hints.push(sync.note);
         }
         if (hints.length > 0) {
           meta.hint = hints.join(" ");

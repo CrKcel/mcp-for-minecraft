@@ -19,11 +19,11 @@
 
 ## 通信与协议
 
-两端使用 **protocol 13**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
+两端使用 **protocol 14**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
 
 - **角色**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。
 - **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`；未握手的连接只接受
-  `hello`，其他消息直接关闭连接。`capabilities` 声明 dataOps/entityOps/multiView/terrainQuery/survival/session/events/chat/clientSync。
+  `hello`，其他消息直接关闭连接。`capabilities` 声明 dataOps/entityOps/multiView/terrainQuery/survival/session/events/chat。
 - **请求-响应**：每条请求带 `requestId`，mod 在响应里原样回传，server 侧用 pending map 配超时（默认 15s）等待；
   出错时统一返回 `{type:"error", requestId, code, message}`。未知消息类型同样走这个错误信封（旧 mod 收到新消息会得到
   `unknown message type`）。
@@ -33,11 +33,7 @@
 - **推送型消息**（不占 `requestId`）：`jobQueued`/`jobAccepted`/`progress`/`jobDone`/`jobError`/`undoDone` 由 server 侧
   `JobTracker` 消费；`event` 由 `EventHub` 消费。
 - **消息 type**：`playerState`|`status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、
-  `clientSync`、`worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
-- **clientSync**：请求 `{type:"clientSync", ticks, pos?}`。mod 关闭暂停界面并临时关闭失焦暂停，等待 `ticks` 个客户端
-  tick（默认 10），若传 `pos` 则同时等待该区块加载；返回 `clientSynced`、`waitedTicks`、`paused/serverPaused/
-  windowActive/pauseSuppressed`、`chunkLoaded` 与 `note`。客户端被最小化/节流导致不 tick 时返回
-  `clientSynced:false` 而不是挂起请求。
+  `worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
 - **连接健壮性**：server 每 15s 发 ping 探测半开连接（游戏崩溃/静默断网不会触发 `close`）；断线后按 1s→30s 指数退避
   自动重连，只重连、不重放请求，`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开时 mod 停止在途工作但保留
   撤销/任务历史，离开世界才清空。
@@ -64,13 +60,13 @@
 | `inspect_terrain` | 地形报告 + 平地选址：高度统计/直方图、坡度与平整度、地表材质、水域深度、植被、生物群系；传 `site:{width,depth,tolerance,...}` 返回互不重叠的候选站点（地面高度、建议 Y、填挖量、评分）；大区域自动降采样并标注 |
 | `get_palette` | 按 category/tag/id/idPrefix/idContains/idRegex 查询方块调色板（id、平均色、分类、tags）；`idPrefix:"minecraft:waxed_oxidized"` 可枚举整个方块族；传 `hex` 时改为 CIELAB 最近色查找（按距离排序，可配 `k`） |
 | `validate_blocks` | 批量校验方块 id 与状态属性（一次最多 500 条）：非法 id 给前缀/词元相近的候选，非法属性列出允许值，避免用 dryRun 逐次试错 |
-| `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch，lookAt 优先级更高）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`、`syncTicks`（默认 3，截图前清暂停并等待客户端 tick）；取景距离自动限制在渲染距离内，相机区块未加载时直接报错 |
+| `capture_view` | Freecam 离屏截图（不改变可见视角）；`mode` 选择取景方式：`camera`（默认，玩家视角或 pos/lookAt/yaw/pitch，lookAt 优先级更高）、`framing`（`bbox`+`view` 自动取景，`view:"inside"` 室内眼平视角）、`multi`（`views` 一次拍 1–6 个角度）；`width`/`height`（默认 1280×720，multi 960×540）、可选 `maxWidth` 降采样、`fov`、`settleTicks`；取景距离自动限制在渲染距离内，相机区块未加载时直接报错 |
 
 ### 建造
 
 | 工具 | 说明 |
 |---|---|
-| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks/terrain` 预取世界数据并注入 `world.*`；`mode` 选择交付方式：`place`（默认）放置、`dryRun` 输出统计、`preview` 返回等轴测 PNG（`previewView` iso/front/back/east/west/top 或 `previewYaw` 自定义方位角，无需 OP；`previewFocus` 放大细节区域，`previewContext` 默认以暗色画出周围已有方块，`previewHtml` 额外生成 three.js 交互预览，PNG 同时写入临时文件并在 `image.file` 返回路径）、`export` 导出投影文件（无需 OP，可选 `litematicName`）；`autoState` 默认自动补全楼梯 shape 与栏杆连接；默认返回精简摘要（`changed/placed/noop/invalid/warnings/clientSynced/summary`），`verbose:true` 才返回 samples/logs/worldSample 等完整明细；放置完成后自动等待客户端同步并在 `clientSynced` 报告结果 |
+| `run_build_script` | 执行 JS 建筑脚本并放置方块/装饰；支持 `anchor`；`worldSample.heightmap/blocks/terrain` 预取世界数据并注入 `world.*`；`mode` 选择交付方式：`place`（默认）放置、`dryRun` 输出统计、`preview` 返回等轴测 PNG（`previewView` iso/front/back/east/west/top 或 `previewYaw` 自定义方位角，无需 OP；`previewFocus` 放大细节区域，`previewContext` 默认以暗色画出周围已有方块，`previewHtml` 额外生成 three.js 交互预览，PNG 同时写入临时文件并在 `image.file` 返回路径）、`export` 导出投影文件（无需 OP，可选 `litematicName`）；`autoState` 默认自动补全楼梯 shape 与栏杆连接；默认返回精简摘要（`changed/placed/noop/invalid/warnings/summary`），`verbose:true` 才返回 samples/logs/worldSample 等完整明细 |
 | `get_scripting_guide` | 返回 `run_build_script` 的完整 DSL 参考（全部 helper、材质、装饰、three.js）；工具描述内只带速查表 |
 | `edit_terrain` | 参数化地形整备：`flatten` 平整到 `y`（或按 `target` mean/median/min/max 推导）、`smooth` 平滑、`paint` 换地表；支持分层材质、`edgeBlend` 区域外过渡、`clearAbove` 清植被、`skipWater`、与 `run_build_script` 相同的 `mode`（place/dryRun/preview/export）；自动取 step=1 地形并拒绝未加载区域/埋玩家 |
 | `undo_last_job` | 撤销最近一次构建；可连续调用，或用 `count`（1–10）一次回滚多轮 pass，最多回滚最近 10 个任务，遇到 partial 即停止 |
@@ -247,7 +243,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 - 建造/撤销任务会绑定提交时的维度；任务开始或执行中切换维度会以 `dimension_changed` 中止，剩余方块不会写入新维度。
 - 建造条件不与创造模式绑定：单人和有 OP 的服务器均可在任意游戏模式下执行。
 - `command` 策略的 `/setblock`、`/fill` 无法逐块确认结果，结果中会给出 `unverified` 数量，建议用 `query_blocks` 复核。需要精确回执或执行任意指令时用 `run_command`：单机直接走集成服务端命令栈，返回 `success`/`result` 并捕获消息，反馈只返回 MCP，不进入玩家聊天（`/tellraw @s` 等显式发往玩家聊天的指令仍会显示）；联机只能在客户端发送，并在 `waitTicks` 窗口内隐藏和抓取系统聊天反馈（可能混入其他系统消息，窗口内的其他非动作栏系统消息也会被一并隐藏；`/say`、`/me` 等玩家聊天不受此限制）。
-- 窗口失焦时，构建/截图会临时关闭“失焦暂停”并在结束后恢复，保证服务端持续 tick、客户端收到方块更新；结果会返回 `pauseSuppressed`、`stalePossible` 等状态。建造完成后会调用 `clientSync` 清暂停界面、等待客户端 tick 并确认建筑区块已加载，结果带 `clientSynced`；截图前也会做同样同步（`syncTicks`）。`clientSynced:false` 表示客户端没有跟上（常见于窗口被最小化/节流），需点回游戏窗口或按 Esc 退出暂停菜单后重试；暂停/失焦期间建议用 `query_blocks` 做权威验证。
+- MCP 桥接已连接时，mod 通过 `MinecraftPauseMixin` 屏蔽失焦自动暂停，并在单人模式下允许世界在暂停菜单打开期间继续 tick（等价于对局域网开放时的行为，不强行关闭玩家界面），断开连接后自动恢复原版行为；`ScreenshotService` 在渲染前自动等待少量客户端 tick 让近期方块更新落地，Agent 侧无需感知或处理暂停状态。
 - 截图按离屏路径渲染，分辨率与游戏窗口大小无关：临时改逻辑 framebuffer 尺寸并 resize 主渲染目标，同步渲染数帧后抓取再恢复；这些帧不会呈现到屏幕，因此玩家视角不会被拉走，代价是截图瞬间有短暂卡顿。`view:"inside"` 的 `corner`/`eyeHeight`/`inset` 可调，多视角用 `maxTotalPixels` 限制总像素；相机在固体中时会自动尝试更大的 inset/下一个角落，仍失败则返回 `cameraWarnings`。
 - 撤销最多保留最近 10 个任务（受总条目上限 200 万约束）；可连续调用 `undo_last_job`，跨维度撤销会被拒绝。partial undo 会保留记录以便重试。direct 模式在服务端写入前快照方块状态与 NBT，command 模式基于客户端快照，NBT 回填为 best effort。
 
@@ -315,14 +311,13 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 - `playerOverlap`（是否与玩家相交、盒内 op/空气 op 数）：按每个实际 op 判断，玩家飞在包围盒上方但脚下没有方块时不会误报；
 - `warnings`（玩家重叠、空气 op 覆盖玩家、超大 clear 等）。
 
-正式任务结果默认精简：顶层给出 `changed / placed / skipped / noop / invalid / warnings / clientSynced` 与
-`summary{changed,placed,skipped,noop,invalid,warnings,clientSynced}`；`skipReasons` 保留计数，`skippedSamples`、
+正式任务结果默认精简：顶层给出 `changed / placed / skipped / noop / invalid / warnings` 与
+`summary{changed,placed,skipped,noop,invalid,warnings}`；`skipReasons` 保留计数，`skippedSamples`、
 `invalidSamples`、`logs` 等明细仅在 `verbose:true` 时返回。完整字段：
 
 - `skipReasons` / `skippedSamples`：`noop`、`out_of_world`、`rejected` 等；
 - `unverified`：`command` 策略无法逐块验证的数量（不计入 skipped）；
 - `warnings`：玩家/附近实体位于建造区内的安全提醒；
-- `clientSynced`：放置结束后客户端是否完成恢复/区块加载，`false` 时附提示；
 - `get_job_history` 可回看最近 50 个任务的完整终态（包括失败、取消、策略不可用）。
 
 ## 常见坑
@@ -335,8 +330,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
   显式传入的 `shape` 不会被覆盖。
 - **立式告示牌/旗帜**：`facing` 表示牌面朝向（不是文字朝向），`rotation` 属性只存在于 `*_sign` 的 16 向变体；
   写错方向时正面文字会朝墙。
-- **暂停/失焦后画面不刷新**：建造与截图现在会自动 `clientSync`；若返回 `clientSynced:false`，点回游戏窗口或按 Esc
-  退出暂停菜单后重试，权威数据仍可用 `query_blocks` 验证。
+- **窗口被最小化/系统挂起**：MCP 连接期间窗口失焦或暂停菜单不会冻结世界，但若游戏窗口被操作系统彻底最小化/隐藏导致主循环节流，客户端 tick 会变慢甚至超时，点回游戏窗口即可恢复。
 
 ## 沙箱与调试
 
