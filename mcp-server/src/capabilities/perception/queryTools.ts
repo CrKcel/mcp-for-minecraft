@@ -19,33 +19,19 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Query blocks",
     summary: "Read block states (and block entity SNBT) in a cuboid region.",
     description:
-      "Read block states from an inclusive cuboid region. In singleplayer the integrated server is read (authoritative), " +
-      "so results stay correct even when the client view is paused or stale. Air is skipped by default. " +
-      "Returns matched/returned/truncated counts, per-block-id counts, and a list of hits capped by limit. " +
-      "Set includeData:true to attach block entity SNBT (signs, banners, containers) for up to 64 hits. " +
-      "Set compact:true to return a block table + integer cells instead of hit objects (large regions); " +
-      "combine with summary:true for full-state counts. Filters accept ids, prefixes and state patterns " +
-      'such as "minecraft:oak_stairs[shape=outer_*]". Volumes above 1,000,000 blocks are rejected; unloaded chunks are reported and skipped.',
+      "Read block states (and optional block entity SNBT) in an inclusive cuboid region. Air is skipped by default.",
     inputSchema: {
-      from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
-      to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Opposite corner [x,y,z]"),
+      from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
+      to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
       filter: z
         .union([z.string(), z.array(z.string())])
         .optional()
-        .describe(
-          'Block id, prefix pattern ending in "*", or state pattern, e.g. "minecraft:oak_*" or "minecraft:oak_stairs[facing=north,shape=outer_*]"',
-        ),
-      skipAir: z.boolean().optional().describe("Skip air blocks (default true)"),
-      limit: z.number().int().min(1).max(262_144).optional().describe("Maximum hits/cells to return (default 1000)"),
-      summary: z.boolean().optional().describe("Include per-block-id counts (top 100) and per-state counts (top 100)"),
-      compact: z
-        .boolean()
-        .optional()
-        .describe("Return a compact block table + [x,y,z,index] cells; recommended for large regions"),
-      includeData: z
-        .boolean()
-        .optional()
-        .describe("Attach block entity SNBT to hits (up to 64 block entities, 4 KiB each; ignored when compact:true)"),
+        .describe('Block id, prefix*, or state filter, e.g. "minecraft:oak_stairs[shape=outer_*]"'),
+      skipAir: z.boolean().optional().describe("Skip air (default true)"),
+      limit: z.number().int().min(1).max(262_144).optional().describe("Max hits/cells (default 1000)"),
+      summary: z.boolean().optional().describe("Include per-block and per-state counts"),
+      compact: z.boolean().optional().describe("Return compact blockTable + [x,y,z,index] cells"),
+      includeData: z.boolean().optional().describe("Attach block entity SNBT (up to 64 hits; ignored with compact)"),
     },
     async handler(args) {
       try {
@@ -99,15 +85,13 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Query entities",
     summary: "Read decoration entities (item frames, armor stands, paintings) in a cuboid region.",
     description:
-      "Read decoration entities (item frames, armor stands, paintings, …) inside an inclusive cuboid region. " +
-      "In singleplayer the integrated server is read (authoritative). Returns type, uuid, position, yaw/pitch " +
-      "and optional SNBT (includeNbt). Use this to verify spawned decorations and their data.",
+      "Read decoration entities (item frames, armor stands, paintings, etc.) in an inclusive cuboid region.",
     inputSchema: {
-      from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
-      to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Opposite corner [x,y,z]"),
-      type: z.string().optional().describe('Optional entity type filter, e.g. "minecraft:item_frame"'),
-      includeNbt: z.boolean().optional().describe("Include entity SNBT (up to 4 KiB each)"),
-      limit: z.number().int().min(1).max(500).optional().describe("Maximum entities to return (default 100)"),
+      from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
+      to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
+      type: z.string().optional().describe('Entity type filter, e.g. "minecraft:item_frame"'),
+      includeNbt: z.boolean().optional().describe("Include entity SNBT"),
+      limit: z.number().int().min(1).max(500).optional().describe("Max entities (default 100)"),
     },
     async handler(args) {
       try {
@@ -156,27 +140,19 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Get heightmap",
     summary: "Per-column surface height, or ground below vegetation/water with ground:true.",
     description:
-      "Read a per-column height for an inclusive X/Z rectangle. In singleplayer the integrated server is read " +
-      "(authoritative); unloaded columns are null. Two semantics: by default the SURFACE height (vanilla heightmap — " +
-      "the top non-air block, which may be a tree canopy or the water surface; place ground-level structures at " +
-      "ys + 1). With ground:true the GROUND height below vegetation, snow layers and fluids (what inspect_terrain " +
-      "and edit_terrain use) — pass ground:true for foundation heights; regions above 65,536 columns are rejected " +
-      "there (surface mode allows 16,384). For aggregate terrain statistics or flat-site search use inspect_terrain.",
+      "Read per-column surface height in an X/Z rectangle, or solid ground height below vegetation/water with ground:true.",
     inputSchema: {
-      from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
-      to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+      from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
+      to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
       ground: z
         .boolean()
         .optional()
-        .describe(
-          "Return the ground Y below vegetation, snow and fluids (foundation heights) instead of the surface height. " +
-            "Cannot be combined with the heightmap type. Max 65,536 columns",
-        ),
+        .describe("Return solid ground Y below vegetation/water instead of surface height (max 65,536 columns)"),
       heightmap: z
         .enum(["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"])
         .optional()
-        .describe("Surface mode only: heightmap type (default WORLD_SURFACE)"),
-      includeTopBlock: z.boolean().optional().describe("Include the top/ground block id per column (default true)"),
+        .describe("Surface heightmap type (default WORLD_SURFACE; not with ground:true)"),
+      includeTopBlock: z.boolean().optional().describe("Include top/ground block id per column (default true)"),
     },
     async handler(args) {
       try {
@@ -290,72 +266,34 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Inspect terrain",
     summary: "Terrain report: heights, slope, water, biomes and flat-site search.",
     description:
-      "Analyze terrain in an inclusive X/Z region and optionally find flat build sites. " +
-      "Ground is the top solid block below vegetation, snow layers and fluids (a heuristic; roofs/platforms count as ground). " +
-      "Returns height statistics, slope/flatness, surface-material and biome histograms, water depth and vegetation clearance. " +
-      "Pass site:{width,depth,tolerance,...} to rank non-overlapping flat sites with cut/fill estimates and a suggested ground Y. " +
-      "Large regions are sampled at an automatic step; coarse results are marked. " +
-      "Use this before edit_terrain or run_build_script with worldSample.terrain. Only loaded chunks are read.",
+      "Analyze terrain height, slope, surfaces, water, vegetation, and biomes in an X/Z region, with optional flat-site search.",
     inputSchema: {
-      from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
-      to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+      from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
+      to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
       maxSamples: z
         .number()
         .int()
         .min(64)
         .max(65_536)
         .optional()
-        .describe(
-          "Approximate maximum sampled columns; larger areas are sampled at an automatic step (default 16384, or 65536 when site search is requested)",
-        ),
+        .describe("Max sampled columns (default 16384, or 65536 with site)"),
       includeBiome: z.boolean().optional().describe("Include biome histogram (default true)"),
-      includeSurfaceColors: z
-        .boolean()
-        .optional()
-        .describe("Attach palette hex/category to surface materials (default false)"),
+      includeSurfaceColors: z.boolean().optional().describe("Include palette colours for surfaces (default false)"),
       site: z
         .object({
-          width: z.number().int().min(1).max(256).optional().describe("Site width in blocks (default 16)"),
-          depth: z.number().int().min(1).max(256).optional().describe("Site depth in blocks (default 16)"),
-          tolerance: z
-            .number()
-            .int()
-            .min(0)
-            .max(64)
-            .optional()
-            .describe("Maximum ground-height range inside a site (default 2)"),
-          maxWater: z.number().min(0).max(1).optional().describe("Maximum water-column fraction (default 0)"),
-          maxWaterDepth: z
-            .number()
-            .min(0)
-            .max(256)
-            .optional()
-            .describe("Maximum water depth in a site (default 0)"),
-          maxVegetation: z
-            .number()
-            .min(0)
-            .max(1)
-            .optional()
-            .describe("Maximum tall-vegetation fraction (default 0.25)"),
-          vegetationThreshold: z
-            .number()
-            .int()
-            .min(0)
-            .max(64)
-            .optional()
-            .describe("Clearance above this counts as tall vegetation (default 2)"),
-          near: z
-            .tuple([z.number().int(), z.number().int()])
-            .optional()
-            .describe("Rank sites by distance to this [x,z]; defaults to the player"),
-          limit: z.number().int().min(1).max(16).optional().describe("Maximum sites (default 4)"),
-          target: z
-            .enum(["mean", "median", "min", "max"])
-            .optional()
-            .describe("How the suggested ground Y is derived (default median)"),
+          width: z.number().int().min(1).max(256).optional().describe("Width (default 16)"),
+          depth: z.number().int().min(1).max(256).optional().describe("Depth (default 16)"),
+          tolerance: z.number().int().min(0).max(64).optional().describe("Max height range (default 2)"),
+          maxWater: z.number().min(0).max(1).optional().describe("Max water fraction (default 0)"),
+          maxWaterDepth: z.number().min(0).max(256).optional().describe("Max water depth (default 0)"),
+          maxVegetation: z.number().min(0).max(1).optional().describe("Max tall-vegetation fraction (default 0.25)"),
+          vegetationThreshold: z.number().int().min(0).max(64).optional().describe("Tall-vegetation height (default 2)"),
+          near: z.tuple([z.number().int(), z.number().int()]).optional().describe("Rank by distance to [x,z] (default: player)"),
+          limit: z.number().int().min(1).max(16).optional().describe("Max sites (default 4)"),
+          target: z.enum(["mean", "median", "min", "max"]).optional().describe("Suggested ground Y mode (default median)"),
         })
         .optional()
-        .describe("Search for flat build sites inside the inspected region"),
+        .describe("Find flat build sites in the region"),
     },
     async handler(args) {
       try {

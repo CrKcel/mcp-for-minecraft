@@ -16,36 +16,34 @@ const triple = z.tuple([z.number().int(), z.number().int(), z.number().int()]);
 
 const eventKindSchema = z.enum(EVENT_KINDS);
 
-const regionSchema = z
-  .object({
-    id: z.string().optional().describe("region id (generated as region1, region2… when omitted)"),
-    from: triple.describe("first corner [x, y, z], inclusive"),
-    to: triple.describe("opposite corner [x, y, z], inclusive"),
-  })
-  .describe("watched block region; corners are normalized automatically");
+const regionSchema = z.object({
+  id: z.string().optional().describe("Optional region id"),
+  from: triple.describe("Start [x,y,z]"),
+  to: triple.describe("End [x,y,z]"),
+});
 
 const conditionSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("chat"),
-    substring: z.string().optional().describe("plain substring to match (one of substring/regex)"),
-    regex: z.string().optional().describe("regular expression, compiled without the g flag"),
-    sender: z.string().optional().describe("only messages from this player name"),
+    substring: z.string().optional().describe("Plain text match"),
+    regex: z.string().optional().describe("Regex match"),
+    sender: z.string().optional().describe("Player name filter"),
     ignoreCase: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("health_below"),
-    threshold: z.number().describe("matches when health < threshold (a death's 0 health also matches)"),
+    threshold: z.number().describe("Triggers when health < threshold"),
   }),
   z.object({ kind: z.literal("hurt") }),
   z.object({ kind: z.literal("death") }),
   z.object({
     kind: z.literal("entity_near"),
-    entityType: z.string().optional().describe("substring of the entity type id or name"),
-    hostile: z.boolean().optional().describe("true = only hostile mobs, false = only non-hostile"),
+    entityType: z.string().optional().describe("Entity type/name substring"),
+    hostile: z.boolean().optional().describe("Filter hostile mobs"),
     radius: z.number().min(1).max(96).optional(),
   }),
-  z.object({ kind: z.literal("player_join"), name: z.string().describe("player name, case-insensitive") }),
-  z.object({ kind: z.literal("player_leave"), name: z.string().describe("player name, case-insensitive") }),
+  z.object({ kind: z.literal("player_join"), name: z.string().describe("Player name") }),
+  z.object({ kind: z.literal("player_leave"), name: z.string().describe("Player name") }),
   z.object({
     kind: z.literal("block_change"),
     from: triple,
@@ -60,33 +58,25 @@ export function eventToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Subscribe to game events",
       summary: "Configure which game events the mod collects (full replacement; no args = defaults).",
       description:
-        "Configures the game-event stream that read_events/watch_for consume. This is a FULL replacement: " +
-        "omitted sections fall back to the defaults, so call it with no arguments to reset. Defaults: chat, " +
-        "system, health, hurt, death, player_join, player_leave, world_join, world_leave. entity_near and " +
-        "block_change are opt-in: pass entityNear for a proximity radar (radius ≤96) and/or blockRegions " +
-        "(at most 4 regions, ≤4096 blocks total, 10-tick polling diff). Events are kept in the MCP server's " +
-        "bounded buffer (1000); the mod does not store history. Pass events: [] with no entityNear/blockRegions " +
-        "to disable collection entirely.",
+        "Configure which game events are collected (full replacement; omit all args to reset to defaults). " +
+        "Pass entityNear or blockRegions to enable proximity or block-change events; pass events:[] to disable.",
       inputSchema: {
-        events: z
-          .array(eventKindSchema)
-          .optional()
-          .describe("event kinds to collect (omitted = defaults; empty array = none)"),
+        events: z.array(eventKindSchema).optional().describe("Event kinds (omit = defaults; [] = none)"),
         entityNear: z
           .object({
             radius: z.number().min(1).max(96).optional(),
-            type: z.string().optional().describe("substring of the entity type id or name"),
+            type: z.string().optional().describe("Entity type/name substring"),
             hostile: z.boolean().optional(),
-            cooldownTicks: z.number().int().min(0).max(200).optional().describe("re-entry cooldown (default 40)"),
+            cooldownTicks: z.number().int().min(0).max(200).optional().describe("Re-entry cooldown (default 40)"),
           })
           .nullable()
           .optional()
-          .describe("entity proximity radar config; enables the entity_near event"),
+          .describe("Enable entity_near radar"),
         blockRegions: z
           .array(regionSchema)
           .max(4)
           .optional()
-          .describe("block regions to diff (enables the block_change event)"),
+          .describe("Enable block_change watching (max 4 regions)"),
       },
       async handler(args) {
         try {
@@ -111,16 +101,11 @@ export function eventToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Read buffered game events",
       summary: "Cursor-based incremental read of chat, vitals, presence, proximity and block events.",
       description:
-        "Reads the MCP server's bounded event buffer (newest 1000). Pass nextCursor from a previous call as " +
-        "`since` (exclusive) to incrementally fetch new events; omit `since` to read the most recent matching " +
-        "events. `types` filters event kinds. The result reports `nextCursor` (a watermark past scanned events), " +
-        "`continuous:false` plus `gaps` when events were lost (reconnects create a new stream; buffer overflow " +
-        "drops the oldest), and `streamReset:true` when the given cursor predates a reconnect — then read again " +
-        "without `since`. Installs the default subscription on first use.",
+        "Read recent game events incrementally. Pass nextCursor as `since` to fetch only new events.",
       inputSchema: {
-        since: z.string().optional().describe("cursor from a previous result; returns strictly newer events"),
-        types: z.array(eventKindSchema).optional().describe("only these event kinds"),
-        limit: z.number().int().min(1).max(200).optional().describe("max events (default 50)"),
+        since: z.string().optional().describe("Cursor from previous call"),
+        types: z.array(eventKindSchema).optional().describe("Filter event kinds"),
+        limit: z.number().int().min(1).max(200).optional().describe("Max events (default 50)"),
       },
       async handler(args) {
         try {
@@ -141,18 +126,12 @@ export function eventToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Wait for one game event",
       summary: "One-shot wait: hurt, death, health threshold, chat match, player presence, entity approach or block change.",
       description:
-        "Waits ONCE for the first event matching `condition`, then returns it — the reactive primitive behind " +
-        "“run away when hurt”, “reply when X speaks”, “alert when a zombie approaches”. By default only future " +
-        "events count; pass a cursor from read_events as `since` to replay buffered history first. The needed " +
-        "collection (event kinds, proximity radar, block regions) is merged into the subscription automatically; " +
-        "health_below and entity_near force an immediate snapshot so an already-true condition completes at " +
-        "once. Returns {status:\"matched\", event, nextCursor} or {status:\"timeout\"} (a normal result); bridge " +
-        "loss, leaving the world, client cancellation and stale cursors are errors. Times out after " +
-        "`timeoutSeconds` (default 30).",
+        "Wait once for the first event matching `condition` (auto-subscribes as needed). " +
+        'Returns {status:"matched", event, nextCursor} or {status:"timeout"}.',
       inputSchema: {
         condition: conditionSchema,
-        since: z.string().optional().describe("cursor to replay from; only events after it are considered"),
-        timeoutSeconds: z.number().min(0.1).max(300).optional().describe("default 30, max 300"),
+        since: z.string().optional().describe("Replay events after this cursor before waiting"),
+        timeoutSeconds: z.number().min(0.1).max(300).optional().describe("Wait timeout in seconds (default 30)"),
       },
       async handler(args, context?: ToolCallContext) {
         try {

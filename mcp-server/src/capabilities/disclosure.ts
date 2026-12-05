@@ -6,21 +6,16 @@ import { survivalToolkitActive } from "./survival/survivalTools.js";
 
 /**
  * Progressive-disclosure controller for the world tools. Tools are registered once on
- * first unlock and then enabled/disabled as the game state changes:
+ * first unlock and then enabled/disabled as the game state changes across four groups:
  *
- * - the world-session toolkit follows title-screen state (unlocked while the game is
- *   connected but no world is loaded, so the agent can list/create/open/connect by
- *   itself); it swaps out for the other groups once a world is joined;
- * - the build/query toolkit is enabled while a world is loaded and stays enabled across
- *   transient bridge drops: clients that miss or mishandle `tools/list_changed` used to
- *   lose every build tool after a pause, with no way to get them back. Tool handlers
- *   already gate on the live game state and return explicit errors when Minecraft is
- *   unreachable; `get_status({resync:true})` re-sends the notification;
- * - the survival toolkit follows a survival-family game mode — creative and spectator
- *   hide it, since synthetic-input survival play is meaningless there (stop_actions
- *   stays reachable in every mode so running actions can always stop);
- * - eager mode (MCP_MC_EAGER=1) registers everything at startup and never disables it,
- *   because those clients cannot handle tool list changes.
+ * - menu: title-screen session tools (connected, not in a world);
+ * - world: shared in-world tools (perception, player/command, capture, chat, events,
+ *   leave_world, stop_actions), kept enabled across transient bridge drops;
+ * - creative: command/creative building tools (run_build_script, edit_terrain,
+ *   scripting guide, job tools, palette/validation), enabled in creative/spectator
+ *   and hidden in survival/adventure;
+ * - survival: survival/adventure tools, hidden in creative/spectator;
+ * - eager mode (MCP_MC_EAGER=1) registers everything at startup and never disables it.
  */
 export class DisclosureController {
   private tools: RegisteredWorldTools | null = null;
@@ -40,7 +35,8 @@ export class DisclosureController {
     this.unlocked = true;
     this.tools = registerWorldTools(this.server, this.mod);
     this.setGroup(this.tools.menu, true);
-    this.setGroup(this.tools.build, true);
+    this.setGroup(this.tools.world, true);
+    this.setGroup(this.tools.creative, true);
     this.setGroup(this.tools.survival, true);
   }
 
@@ -102,12 +98,12 @@ export class DisclosureController {
       this.tools = registerWorldTools(this.server, this.mod);
     }
     const inWorld = connected && player != null && player.inWorld;
+    const survival = inWorld && player != null && survivalToolkitActive(player);
+    const creative = inWorld && !survival;
     this.setGroup(this.tools.menu, this.eager || (connected && !inWorld));
-    // Build tools are only hidden at the title screen; a transient disconnect keeps
-    // them enabled (see onDisconnect) so a paused/unfocused game cannot make the
-    // whole build toolkit vanish.
-    this.setGroup(this.tools.build, this.eager || inWorld);
-    this.setGroup(this.tools.survival, this.eager || (inWorld && player != null && survivalToolkitActive(player)));
+    this.setGroup(this.tools.world, this.eager || inWorld);
+    this.setGroup(this.tools.creative, this.eager || creative);
+    this.setGroup(this.tools.survival, this.eager || survival);
   }
 
   private setGroup(tools: RegisteredTool[], enabled: boolean): void {

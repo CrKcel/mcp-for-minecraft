@@ -4,7 +4,6 @@ import { runBuildScript } from "./sandbox.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult, requireInWorld, requireWorld } from "../../shared/toolResults.js";
 import { deliverBuildResult } from "./delivery.js";
-import { SCRIPT_CHEAT_SHEET } from "./guide.js";
 import { fetchWorldSample } from "./worldSample.js";
 
 export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
@@ -12,175 +11,142 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "run_build_script",
     title: "Run building script",
+    audience: "creative",
     summary: "Place blocks by writing a JavaScript build script (dryRun / preview / export modes).",
     description:
-      "Build in Minecraft by writing JavaScript. The script records blocks with the b builder and the game places them " +
-      "(directly in singleplayer, batched /setblock and /fill on servers with op level 2). Scripts can also place signs, " +
-      "banners, containers, item frames, armor stands and other decorations. Use query_blocks (includeData for block " +
-      "entities) and query_entities for authoritative verification, and capture_view for visuals.\n" +
-      "mode selects the delivery: \"place\" (default) places blocks; \"dryRun\" returns statistics only; \"preview\" " +
-      "renders an isometric PNG without placing (previewView iso/front/back/east/west/top or previewYaw, previewFocus, " +
-      "previewContext, previewHtml); " +
-      "\"export\" writes a .litematic projection file for the Litematica (投影) mod instead of placing (litematicName " +
-      "optional). dryRun/preview/export need no op permission; with mode \"place\" and no build permission the export " +
-      "happens automatically so the player can preview or hand-build the design.\n" +
-      "Pass anchor for a reproducible origin. worldSample prefetches heightmap/blocks/terrain before the sandbox runs: " +
-      "world.height/topBlock/loaded, world.getBlock/blocks/eachBlock (+ b.snapshotRegion), and ground data " +
-      "world.groundY/surface/waterDepth/biome (+ b.terrain.flatten/smooth/paint; sample must cover region plus edgeBlend).\n\n" +
-      SCRIPT_CHEAT_SHEET,
+      "Place blocks, decorations, or terrain edits using a JavaScript build script. " +
+      "Globals: b (builder), mat, palette, player, world (with worldSample), rng/noise2/noise3/fbm2, THREE. " +
+      "Call get_scripting_guide for the full DSL reference. " +
+      "Supports place (default), dryRun, preview (PNG), and export (.litematic) modes.",
     inputSchema: {
-      script: z.string().describe("JavaScript source using b, palette and player"),
+      script: z.string().describe("JavaScript build script"),
       mode: z
         .enum(["place", "dryRun", "preview", "export"])
         .optional()
-        .describe(
-          "Delivery mode: place (default) places blocks, dryRun returns statistics only, preview returns an isometric " +
-            "PNG without placing, export writes a .litematic projection file. The last three need no op permission",
-        ),
+        .describe("Delivery mode (default place); auto-exports .litematic if placement is not permitted"),
       anchor: z
         .tuple([z.number().int(), z.number().int(), z.number().int()])
         .optional()
-        .describe(
-          "Deterministic origin for b.origin() and b.at() with no arguments. Defaults to the player's block position at script start.",
-        ),
+        .describe("Origin [x,y,z] for b.origin() (default: player block)"),
       litematicName: z
         .string()
         .optional()
-        .describe('With mode:"export", file name for the .litematic (default derives from the job)'),
+        .describe('Output filename for mode:"export"'),
       previewSize: z
         .number()
         .int()
         .min(128)
         .max(2048)
         .optional()
-        .describe("Preview image size in pixels (default 768)"),
+        .describe("Preview PNG size in px (default 768)"),
       previewView: z
         .enum(["iso", "front", "back", "east", "west", "top"])
         .optional()
-        .describe(
-          "Preview camera: iso (default), front (straight-on south face), back, east, west or top (floor plan)",
-        ),
+        .describe("Preview camera angle (default iso)"),
       previewYaw: z
         .number()
         .min(0)
         .max(360)
         .optional()
-        .describe(
-          "Custom preview azimuth in degrees (0 = front/south face, 45 = iso, 90 = east, 180 = back, 270 = west); overrides previewView",
-        ),
+        .describe("Custom preview azimuth in degrees (0=south, 45=iso); overrides previewView"),
       verbose: z
         .boolean()
         .optional()
-        .describe(
-          "Return full job details (skip/invalid samples, logs, worldSample, op samples); default false keeps the response small",
-        ),
+        .describe("Include full samples and logs (default false)"),
       previewHtml: z
         .boolean()
         .optional()
-        .describe(
-          'With mode:"preview", also write a self-contained three.js HTML viewer to a temp file and return its path (for humans; the AI should use the PNG)',
-        ),
-      scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Sandbox execution limit (default 20)"),
-      jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("How long to wait for placement (default 180)"),
-      maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
+        .describe('With mode:"preview", also write an interactive HTML viewer'),
+      scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Script timeout in seconds (default 20)"),
+      jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("Placement timeout in seconds (default 180)"),
+      maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Max block ops (default 500000)"),
       autoState: z
         .boolean()
         .optional()
-        .describe(
-          "Fill layout-dependent states (stair shapes, fence/wall/pane connections, gate in_wall) before preview or placement (default true). Explicit properties are never overwritten.",
-        ),
+        .describe("Auto-connect stairs/fences/walls/panes (default true)"),
       previewFocus: z
         .object({
           from: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
           to: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
         })
         .optional()
-        .describe('With mode:"preview", render and frame only this region (useful for inspecting fine details)'),
+        .describe('Sub-region to frame in mode:"preview"'),
       previewContext: z
         .boolean()
         .optional()
-        .describe(
-          'With mode:"preview", fetch existing world blocks around the build and render them dimmed as context (default true; does not require op)',
-        ),
+        .describe('Render surrounding world blocks dimmed in mode:"preview" (default true)'),
       previewContextRadius: z
         .number()
         .int()
         .min(0)
         .max(32)
         .optional()
-        .describe("Padding around the preview focus/bbox when previewContext is enabled (default 4)"),
+        .describe("Context padding in blocks (default 4)"),
       worldSample: z
         .object({
           heightmap: z
             .object({
-              from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
-              to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+              from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
+              to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
               heightmap: z
                 .enum(["WORLD_SURFACE", "OCEAN_FLOOR", "MOTION_BLOCKING", "MOTION_BLOCKING_NO_LEAVES"])
                 .optional()
-                .describe("Heightmap type (default WORLD_SURFACE)"),
-              includeTopBlock: z.boolean().optional().describe("Include the top block id per column (default true)"),
+                .describe("Default WORLD_SURFACE"),
+              includeTopBlock: z.boolean().optional().describe("Default true"),
             })
             .optional()
-            .describe(
-              "Prefetch the surface heightmap (top non-air block; may be a tree canopy or water surface) and expose it " +
-                "as world.height(x,z), world.topBlock(x,z), world.loaded(x,z). For foundation heights use worldSample.terrain instead",
-            ),
+            .describe("Prefetch surface heightmap as world.height/topBlock/loaded"),
           blocks: z
             .object({
-              from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("First corner [x,y,z]"),
-              to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Opposite corner [x,y,z]"),
-              includeAir: z.boolean().optional().describe("Include air cells in the sample (default false)"),
+              from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
+              to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
+              includeAir: z.boolean().optional().describe("Default false"),
               limit: z
                 .number()
                 .int()
                 .min(1)
                 .max(262_144)
                 .optional()
-                .describe("Maximum returned cells (default 65536); a truncated sample is reported"),
+                .describe("Max cells (default 65536)"),
               filter: z
                 .union([z.string(), z.array(z.string())])
                 .optional()
-                .describe('Optional block id/prefix/state filter, e.g. "minecraft:oak_stairs[shape=outer_*]"'),
+                .describe("Block id, prefix*, or state filter"),
             })
             .optional()
-            .describe(
-              "Prefetch existing block states and expose world.getBlock(x,y,z), world.blocks(from,to), world.eachBlock(...) plus b.snapshotRegion",
-            ),
+            .describe("Prefetch blocks as world.getBlock/blocks/eachBlock and b.snapshotRegion"),
           terrain: z
             .object({
-              from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
-              to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
+              from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
+              to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
               step: z
                 .number()
                 .int()
                 .min(1)
                 .max(512)
                 .optional()
-                .describe("Sampling step; b.terrain.* requires 1. Omit to derive it from maxSamples"),
+                .describe("Sample step (b.terrain.* requires 1)"),
               maxSamples: z
                 .number()
                 .int()
                 .min(64)
                 .max(65_536)
                 .optional()
-                .describe("Cap on sampled columns (default 16384); also caps explicit steps"),
-              includeBiome: z.boolean().optional().describe("Include biome ids (default true)"),
+                .describe("Max columns (default 16384)"),
+              includeBiome: z.boolean().optional().describe("Default true"),
               maxScanDepth: z
                 .number()
                 .int()
                 .min(16)
                 .max(256)
                 .optional()
-                .describe("How far below the surface to search for ground (default 96)"),
+                .describe("Max scan depth below surface (default 96)"),
             })
             .optional()
-            .describe(
-              "Prefetch ground below vegetation/fluids and expose world.groundY/surface/waterDepth/biome plus b.terrain.*",
-            ),
+            .describe("Prefetch ground data as world.groundY/surface/waterDepth/biome and b.terrain.*"),
         })
         .optional()
-        .describe("Read world data before running the script; the sandbox itself stays synchronous"),
+        .describe("Prefetch world data for the script"),
     },
     async handler(args) {
       try {

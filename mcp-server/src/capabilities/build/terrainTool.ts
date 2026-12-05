@@ -19,138 +19,88 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "edit_terrain",
     title: "Edit terrain",
+    audience: "creative",
     summary: "Flatten, smooth or repaint a terrain region in one call (dryRun / preview / export modes).",
     description:
-      "Edit terrain in an inclusive X/Z region with a single call. operation flatten levels the whole region to y " +
-      "(or to the mean/median/min/max ground height); smooth averages the ground; paint replaces the top layers without " +
-      "changing height. Ground is read at step 1 and ground levels come from below vegetation/fluids. " +
-      "y is the final ground surface Y (build floors at y+1). edgeBlend adds a ring OUTSIDE the region that fades back " +
-      "to natural terrain. layers:{top,filler,deep} controls the materials; clearAbove removes vegetation; skipWater " +
-      "(default true) leaves water columns untouched. Placement requires the target columns to be loaded and refuses to " +
-      "bury the player.\n" +
-      'mode selects the delivery: "place" (default) places blocks; "dryRun" returns statistics without placing; ' +
-      '"preview" returns an isometric PNG; "export" writes a .litematic projection file (litematicName optional). ' +
-      "dryRun/preview/export need no op permission; with mode \"place\" and no build permission the export happens " +
-      "automatically. undo_last_job works as usual. " +
-      "For custom combinations use run_build_script with worldSample.terrain and b.terrain.*.",
+      "Flatten, smooth, or repaint terrain in an X/Z region. " +
+      "y is the final ground surface Y (build floors at y+1). " +
+      "Supports place (default), dryRun, preview (PNG), and export (.litematic) modes.",
     inputSchema: {
       operation: z.enum(["flatten", "smooth", "paint"]).describe("Terrain operation"),
-      from: z.tuple([z.number().int(), z.number().int()]).describe("First corner [x,z]"),
-      to: z.tuple([z.number().int(), z.number().int()]).describe("Opposite corner [x,z]"),
-      y: z
-        .number()
-        .int()
-        .optional()
-        .describe("flatten: final ground surface Y; omit to derive it from target. Ignored by smooth/paint"),
+      from: z.tuple([z.number().int(), z.number().int()]).describe("Start [x,z]"),
+      to: z.tuple([z.number().int(), z.number().int()]).describe("End [x,z]"),
+      y: z.number().int().optional().describe("flatten: target ground Y (omit to derive via target)"),
       target: z
         .enum(["fixed", "mean", "median", "min", "max"])
         .optional()
-        .describe("flatten: how the target Y is derived when y is omitted (default median); fixed requires y"),
+        .describe("flatten: target Y mode when y is omitted (default median)"),
       tolerance: z
         .number()
         .int()
         .min(0)
         .max(64)
         .optional()
-        .describe("Skip columns already within this many blocks of the target (default 0 flatten / 1 smooth)"),
+        .describe("Skip columns within N blocks of target (default 0 flatten / 1 smooth)"),
       edgeBlend: z
         .number()
         .int()
         .min(0)
         .max(64)
         .optional()
-        .describe("Ring outside the region that fades back to natural terrain (default 0)"),
+        .describe("Outer blend ring width in blocks (default 0)"),
       layers: z
         .object({
-          top: z.string().optional().describe("Top layer block, e.g. minecraft:grass_block"),
-          filler: z.string().optional().describe("Filler layer block, e.g. minecraft:dirt"),
-          deep: z.string().optional().describe("Deep layer block, e.g. minecraft:stone"),
+          top: z.string().optional().describe("Top block id"),
+          filler: z.string().optional().describe("Filler block id"),
+          deep: z.string().optional().describe("Deep block id"),
         })
         .optional()
-        .describe("Fill materials; top defaults to each column's sampled surface"),
-      topDepth: z.number().int().min(0).max(16).optional().describe("Top layer thickness (default 1)"),
-      fillerDepth: z.number().int().min(0).max(16).optional().describe("Filler layer thickness (default 3)"),
+        .describe("Fill materials (top defaults to existing surface)"),
+      topDepth: z.number().int().min(0).max(16).optional().describe("Top layer depth (default 1)"),
+      fillerDepth: z.number().int().min(0).max(16).optional().describe("Filler layer depth (default 3)"),
       clearAbove: z
         .number()
         .int()
         .min(0)
         .max(64)
         .optional()
-        .describe("Clear vegetation up to target+clearAbove (default 0)"),
-      skipWater: z.boolean().optional().describe("Leave water columns untouched (default true)"),
-      iterations: z.number().int().min(1).max(8).optional().describe("smooth passes (default 1)"),
-      strength: z.number().min(0).max(1).optional().describe("smooth blend strength (default 0.5)"),
-      material: z.string().optional().describe("paint: replacement block id (required for paint)"),
+        .describe("Clear vegetation up to target+N (default 0)"),
+      skipWater: z.boolean().optional().describe("Leave water untouched (default true)"),
+      iterations: z.number().int().min(1).max(8).optional().describe("smooth: passes (default 1)"),
+      strength: z.number().min(0).max(1).optional().describe("smooth: blend strength (default 0.5)"),
+      material: z.string().optional().describe("paint: block id (required for paint)"),
       depth: z.number().int().min(1).max(16).optional().describe("paint: layers to replace (default 1)"),
       mode: z
         .enum(["place", "dryRun", "preview", "export"])
         .optional()
-        .describe(
-          "Delivery mode: place (default) places blocks, dryRun returns statistics only, preview returns an isometric " +
-            "PNG without placing, export writes a .litematic projection file. The last three need no op permission",
-        ),
-      litematicName: z
-        .string()
-        .optional()
-        .describe('With mode:"export", file name for the .litematic (default derives from the job)'),
-      previewSize: z.number().int().min(128).max(2048).optional().describe("Preview image size (default 768)"),
+        .describe("Delivery mode (default place); auto-exports .litematic if placement is not permitted"),
+      litematicName: z.string().optional().describe('Output filename for mode:"export"'),
+      previewSize: z.number().int().min(128).max(2048).optional().describe("Preview PNG size in px (default 768)"),
       previewView: z
         .enum(["iso", "front", "back", "east", "west", "top"])
         .optional()
-        .describe("Preview camera: iso (default), front, back, east, west or top"),
+        .describe("Preview camera angle (default iso)"),
       previewYaw: z
         .number()
         .min(0)
         .max(360)
         .optional()
-        .describe("Custom preview azimuth in degrees (0 = front, 45 = iso); overrides previewView"),
+        .describe("Custom preview azimuth in degrees; overrides previewView"),
       previewFocus: z
         .object({
           from: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
           to: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
         })
         .optional()
-        .describe('With mode:"preview", render and frame only this region (useful for inspecting details)'),
-      previewHtml: z
-        .boolean()
-        .optional()
-        .describe(
-          'With mode:"preview", also write a self-contained three.js HTML viewer to a temp file and return its path',
-        ),
-      previewContext: z
-        .boolean()
-        .optional()
-        .describe('With mode:"preview", draw existing world blocks dimmed (default true)'),
-      previewContextRadius: z
-        .number()
-        .int()
-        .min(0)
-        .max(32)
-        .optional()
-        .describe("Padding around the preview bounds (default 4)"),
-      scriptTimeoutSeconds: z
-        .number()
-        .int()
-        .min(1)
-        .max(60)
-        .optional()
-        .describe("Sandbox execution limit (default 20)"),
-      jobTimeoutSeconds: z
-        .number()
-        .int()
-        .min(1)
-        .max(1800)
-        .optional()
-        .describe("How long to wait for placement (default 180)"),
-      maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Block operation cap (default 500000)"),
-      autoState: z
-        .boolean()
-        .optional()
-        .describe("Fill layout-dependent states after the terrain edit (default true)"),
-      verbose: z
-        .boolean()
-        .optional()
-        .describe("Return full job details (samples, logs, worldSample); default false keeps the response small"),
+        .describe('Sub-region to frame in mode:"preview"'),
+      previewHtml: z.boolean().optional().describe('With mode:"preview", also write an HTML viewer'),
+      previewContext: z.boolean().optional().describe('Render surrounding world dimmed in mode:"preview" (default true)'),
+      previewContextRadius: z.number().int().min(0).max(32).optional().describe("Context padding (default 4)"),
+      scriptTimeoutSeconds: z.number().int().min(1).max(60).optional().describe("Script timeout in seconds (default 20)"),
+      jobTimeoutSeconds: z.number().int().min(1).max(1800).optional().describe("Placement timeout in seconds (default 180)"),
+      maxOps: z.number().int().min(1).max(2_000_000).optional().describe("Max block ops (default 500000)"),
+      autoState: z.boolean().optional().describe("Auto-connect stairs/fences/walls (default true)"),
+      verbose: z.boolean().optional().describe("Include full samples and logs (default false)"),
     },
     async handler(args) {
       try {

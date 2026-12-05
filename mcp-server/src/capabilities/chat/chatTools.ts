@@ -18,16 +18,11 @@ export function chatToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Read chat",
       summary: "Recent player chat (and optional system messages) with cursor-based incremental reads.",
       description:
-        "Reads recent chat from the MCP server's bounded event buffer, newest last. Pass nextCursor from a " +
-        "previous call as `since` to fetch only newer messages, or omit it for the most recent ones. With " +
-        "includeSystem:true system/command-feedback messages are included (system events also carry `visible:` " +
-        "false entries when run_command hid them from the player). Each chat event has text (display form), " +
-        "content (raw signed content when available), sender {name, uuid} or null (unsigned/plugin messages), " +
-        "and signed. The result includes nextCursor, continuous and gaps for loss detection.",
+        "Read recent chat messages (newest last). Pass nextCursor as `since` for incremental reads.",
       inputSchema: {
-        since: z.string().optional().describe("cursor from a previous result; returns strictly newer messages"),
-        limit: z.number().int().min(1).max(200).optional().describe("max messages (default 50)"),
-        includeSystem: z.boolean().optional().describe("also include system/feedback messages (default false)"),
+        since: z.string().optional().describe("Cursor from previous call"),
+        limit: z.number().int().min(1).max(200).optional().describe("Max messages (default 50)"),
+        includeSystem: z.boolean().optional().describe("Include system messages (default false)"),
       },
       async handler(args) {
         try {
@@ -53,19 +48,14 @@ export function chatToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Send chat",
       summary: "Send a public chat message, or a private message with target.",
       description:
-        "Sends a chat message as the player. Without target it is a public chat message (signed by the vanilla " +
-        "client); with target it becomes a private message (/msg). The message must be a single line of at most " +
-        "256 characters; a leading '/' is rejected — use run_command for commands. accepted:true only means the " +
-        "client handed the message to the connection; it does not prove delivery, target presence or server " +
-        "acceptance. Your own message is echoed back through the normal chat/system capture, not synthesized " +
-        "locally.",
+        "Send a public chat message, or whisper a player with target. Single line, max 256 chars; use run_command for '/' commands.",
       inputSchema: {
-        message: z.string().min(1).max(256).describe("message text, single line, no leading '/'"),
+        message: z.string().min(1).max(256).describe("Single-line message (no leading '/')"),
         target: z
           .string()
           .regex(TARGET_PATTERN, "target must be a player name ([A-Za-z0-9_]{1,16})")
           .optional()
-          .describe("player name to message privately"),
+          .describe("Recipient player name for /msg"),
       },
       async handler(args) {
         try {

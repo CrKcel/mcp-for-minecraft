@@ -14,12 +14,11 @@ export function jobHistoryToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "get_job_history",
     title: "Get job history",
+    audience: "creative",
     summary: "Recent build/undo/export jobs with status and undo depth.",
-    description:
-      "Returns recent build, undo and litematic-export jobs (newest first) with status, origin, bbox, placed/skipped counts, " +
-      "skip-reason breakdown, warnings and undo depth. Kept in memory (up to 50 entries), cleared when leaving the world.",
+    description: "List recent build, undo, and export jobs with status, counts, bounds, and undo depth.",
     inputSchema: {
-      limit: z.number().int().min(1).max(100).optional().describe("Maximum entries (default 20)"),
+      limit: z.number().int().min(1).max(100).optional().describe("Max entries (default 20)"),
     },
     async handler(args) {
       try {
@@ -46,15 +45,11 @@ export function jobControlToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "undo_last_job",
     title: "Undo last build",
+    audience: "creative",
     summary: "Undo the most recent build, or the last N builds (up to 10).",
-    description:
-      "Undo the most recent build. Each call pops one entry from the undo history (up to 10 jobs) and returns the " +
-      "undone job id, its bounding box, skip reasons, and the remaining depth. Pass count to roll back several " +
-      "recent jobs (e.g. one pass of an iterative build) in a single call; it stops at the first partial undo. " +
-      "Refused while a job is running, when nothing is undoable, or when the recorded dimension differs from the " +
-      "current dimension. Best effort on servers.",
+    description: "Undo the most recent build job, or up to 10 recent jobs with count.",
     inputSchema: {
-      count: z.number().int().min(1).max(10).optional().describe("How many recent jobs to undo (default 1, max 10)"),
+      count: z.number().int().min(1).max(10).optional().describe("Jobs to undo (default 1, max 10)"),
     },
     async handler(args) {
       try {
@@ -104,13 +99,11 @@ export function jobControlToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "cancel_job",
     title: "Cancel build job",
+    audience: "creative",
     summary: "Cancel the running build job and clear queued jobs.",
-    description: "Stops the active build job (and clears queued jobs). Omit jobId to cancel whatever is running.",
+    description: "Cancel the active build job and clear queued jobs, or cancel a specific queued jobId.",
     inputSchema: {
-      jobId: z
-        .string()
-        .optional()
-        .describe("Cancel only this queued job id (from get_job_history/get_player_state); omit to cancel the running job and clear the queue"),
+      jobId: z.string().optional().describe("Queued job id to cancel; omit to cancel active job and queue"),
     },
     async handler(args) {
       try {

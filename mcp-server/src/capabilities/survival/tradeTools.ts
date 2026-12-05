@@ -17,21 +17,16 @@ export function tradeToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Trade with villager",
       summary: "List a villager's complete offers and execute a selected trade.",
       description:
-        "Opens the merchant screen for a villager/wandering trader (entity uuid or nearest type/name match) and " +
-        "either lists every offer — including scroll pages — or executes the offer at 'index' up to 'count' " +
-        "times. Each offer reports costA/costB/result, uses, maxUses, xp, demand and out-of-stock. Payment and " +
-        "stock are re-checked before every trade; shortages, sold-out offers and price changes return business " +
-        "statuses without overspending. dryRun checks affordability; offers mode always keeps the screen open. " +
-        "Villagers restock on their own — no auto-restocking here.",
+        "List a villager/wandering trader's offers (action:'offers') or execute an offer by index (action:'trade').",
       inputSchema: {
-        entity: z.string().optional().describe("merchant uuid from scan_entities"),
-        type: z.string().optional().describe("type/name filter; nearest merchant is used"),
-        action: z.enum(["offers", "trade"]).describe("list offers or execute a trade"),
-        index: z.number().int().min(0).max(63).optional().describe("offer index for action 'trade'"),
-        count: z.number().int().min(1).max(64).optional().describe("number of trades (default 1)"),
-        dryRun: z.boolean().optional().describe("check costs and stock without clicking"),
-        keepOpen: z.boolean().optional().describe("keep the merchant screen open after trading"),
-        timeoutTicks: z.number().int().min(20).max(600).optional().describe("tick budget (default 400 = 20s)"),
+        entity: z.string().optional().describe("Merchant uuid"),
+        type: z.string().optional().describe("Entity type/name substring (nearest)"),
+        action: z.enum(["offers", "trade"]).describe("List offers or trade"),
+        index: z.number().int().min(0).max(63).optional().describe("trade: offer index"),
+        count: z.number().int().min(1).max(64).optional().describe("trade: repeat count (default 1)"),
+        dryRun: z.boolean().optional().describe("Check affordability without trading"),
+        keepOpen: z.boolean().optional().describe("Keep screen open after trading"),
+        timeoutTicks: z.number().int().min(20).max(600).optional().describe("Timeout in ticks (default 400)"),
       },
       async handler(args) {
         try {

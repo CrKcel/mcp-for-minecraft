@@ -93,39 +93,27 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Capture a view",
     summary: "Offscreen freecam screenshots (free camera, bbox framing or multi-view).",
     description:
-      "Takes a screenshot through a detached freecam (the player's position and view are NOT changed, " +
-      "and the free camera view is not shown on screen). The frame is rendered offscreen at width x height, " +
-      "independent of the window size; maxWidth can optionally downscale the final image. Before rendering it " +
-      "clears the pause screen, waits syncTicks client ticks and verifies the camera chunk is loaded; a camera " +
-      "outside the render distance is rejected with an explicit error. The result reports FOV, camera safety, " +
-      "clientSynced and whether all chunk sections finished compiling.\n" +
-      'mode selects how the camera is set up: "camera" (default) uses the player\'s eye position and view, or an ' +
-      'explicit pos/lookAt/yaw/pitch; "framing" auto-frames a build from bbox + view (south/north/east/west/top/' +
-      'iso/inside; "inside" places the camera at eye height just inside a bbox corner, looking across the room — ' +
-      'corner/eyeHeight/inset tune it); "multi" captures up to 6 angles in one call from bbox + views ' +
-      "(rendered at 960x540 by default, maxTotalPixels budget). " +
-      "Use query_blocks includeData / query_entities for authoritative decoration verification.",
+      "Capture a detached freecam screenshot without moving the player. " +
+      'Modes: "camera" (player view or pos/lookAt/yaw/pitch), "framing" (auto-frame bbox + view, including "inside"), ' +
+      'or "multi" (1-6 angles of bbox in one call).',
     inputSchema: {
       mode: z
         .enum(["camera", "framing", "multi"])
         .optional()
-        .describe(
-          "camera (default): player eye or explicit pos/lookAt/yaw/pitch; framing: bbox + view auto-framing " +
-            "(includes view 'inside'); multi: bbox + views for several angles in one call",
-        ),
-      pos: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Camera position [x,y,z] (mode:"camera")'),
-      lookAt: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Point to look at [x,y,z] (mode:"camera")'),
+        .describe("Capture mode (inferred from views/bbox if omitted)"),
+      pos: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Camera [x,y,z] (mode:"camera")'),
+      lookAt: z.tuple([z.number(), z.number(), z.number()]).optional().describe('Target [x,y,z] (mode:"camera")'),
       bbox: z
         .tuple([
           z.tuple([z.number().int(), z.number().int(), z.number().int()]),
           z.tuple([z.number().int(), z.number().int(), z.number().int()]),
         ])
         .optional()
-        .describe('Build bounds as two opposite corners [[x,y,z],[x,y,z]] (required for framing and multi)'),
+        .describe("Build bounds [[x1,y1,z1],[x2,y2,z2]] (framing/multi)"),
       view: z
         .enum(["south", "north", "east", "west", "top", "iso", "inside"])
         .optional()
-        .describe('View direction for bbox framing (mode:"framing", default iso); "inside" is an interior eye-level view'),
+        .describe('Framing direction (default iso; "inside" = interior view)'),
       views: z
         .array(
           z.object({
@@ -138,37 +126,29 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         .min(1)
         .max(6)
         .optional()
-        .describe('Angles to capture in one call (mode:"multi", requires bbox)'),
+        .describe('View list for mode:"multi"'),
       corner: z
         .enum(["auto", "nw", "ne", "sw", "se"])
         .optional()
-        .describe("Interior camera corner for view:'inside' (default auto = nearest to player)"),
-      eyeHeight: z.number().min(0.1).max(8).optional().describe("Interior camera eye height above the floor (default 1.6)"),
-      inset: z.number().min(0.25).max(8).optional().describe("Interior camera inset from the wall (default 1)"),
+        .describe('Interior corner for view:"inside" (default auto)'),
+      eyeHeight: z.number().min(0.1).max(8).optional().describe("Interior eye height (default 1.6)"),
+      inset: z.number().min(0.25).max(8).optional().describe("Interior wall inset (default 1)"),
       padding: z.number().min(1).max(3).optional().describe("Framing distance multiplier (default 1.15)"),
-      fov: z.number().int().min(30).max(110).optional().describe("Temporary vertical FOV for the capture"),
-      width: z.number().int().min(64).max(8192).optional().describe("Render width in pixels (default 1280, or 960 for multi)"),
-      height: z.number().int().min(64).max(8192).optional().describe("Render height in pixels (default 720, or 540 for multi)"),
-      maxWidth: z.number().int().min(0).max(8192).optional().describe("Optional final downscale cap (0 or omitted = no additional downscale)"),
+      fov: z.number().int().min(30).max(110).optional().describe("Vertical FOV"),
+      width: z.number().int().min(64).max(8192).optional().describe("Width in px (default 1280; 960 for multi)"),
+      height: z.number().int().min(64).max(8192).optional().describe("Height in px (default 720; 540 for multi)"),
+      maxWidth: z.number().int().min(0).max(8192).optional().describe("Optional downscale width cap"),
       maxTotalPixels: z
         .number()
         .int()
         .min(250_000)
         .max(5_000_000)
         .optional()
-        .describe('Pixel budget for multi (default 2,200,000); dimensions shrink to fit'),
-      settleTicks: z.number().int().min(1).max(20).optional().describe("Minimum offscreen render passes before grabbing (default 4, or 8 when paused)"),
-      syncTicks: z
-        .number()
-        .int()
-        .min(0)
-        .max(100)
-        .optional()
-        .describe(
-          "Client ticks to wait (pause screen cleared, chunk at the camera loaded) before rendering (default 3; 0 disables the pre-capture sync)",
-        ),
-      yaw: z.number().optional().describe('Camera yaw in degrees, 0 = +Z, 90 = -X (mode:"camera")'),
-      pitch: z.number().optional().describe('Camera pitch in degrees (mode:"camera"; lookAt takes precedence when both are given)'),
+        .describe('Total pixel budget for mode:"multi" (default 2,200,000)'),
+      settleTicks: z.number().int().min(1).max(20).optional().describe("Render settle passes (default 4)"),
+      syncTicks: z.number().int().min(0).max(100).optional().describe("Pre-capture sync ticks (default 3; 0 disables)"),
+      yaw: z.number().optional().describe('Yaw in degrees, 0=+Z, 90=-X (mode:"camera")'),
+      pitch: z.number().optional().describe('Pitch in degrees (mode:"camera"; overridden by lookAt)'),
     },
     async handler(args) {
       try {

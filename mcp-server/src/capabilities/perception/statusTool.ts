@@ -4,7 +4,6 @@ import type { ModClient } from "../../core/modClient.js";
 import { survivalToolkitActive } from "../survival/survivalTools.js";
 import { textResult } from "../../shared/toolResults.js";
 import type { PlayerState } from "../../core/protocol.js";
-import { describeWorldTools } from "../register.js";
 
 const OFFLINE_HINT =
   "Minecraft is not reachable. Start the game with the mcp-for-minecraft mod, enter a world, " +
@@ -22,24 +21,14 @@ export function registerStatusTool(
 {
   title: "Get bridge status",
   description: eagerTools
-    ? "Checks whether Minecraft is running and whether a world is loaded. " +
-      "All tools are registered at startup, so no unlocking step is needed; this only reports readiness. " +
-      "Pass resync:true to re-send the tool-list change notification if a client shows a stale tool list."
-    : "Call this first. Checks whether Minecraft is running and whether a world is loaded. With a world " +
-      "loaded it enables the building tools (plus the survival toolkit in survival-family game modes); at " +
-      "the title screen it instead enables the world-session tools (list_worlds/create_world/open_world/" +
-      "connect_server) so the agent can enter a world by itself. Call it again whenever the game state " +
-      "changes. Building tools stay registered after the first unlock; if they are missing from the client's " +
-      "tool list (for example after a pause or a bridge reconnect), pass resync:true to re-send " +
-      "notifications/tools/list_changed and make the client refetch tools/list.",
+    ? "Check Minecraft connection, world state, and game mode."
+    : "Check Minecraft connection, world state, and game mode, and enable the tools for the current state. " +
+      "Call first and after switching worlds or game modes.",
   inputSchema: {
     resync: z
       .boolean()
       .optional()
-      .describe(
-        "Re-send notifications/tools/list_changed so the MCP client refetches the tool list; use when build " +
-          "tools are unexpectedly missing",
-      ),
+      .describe("Re-send tool list update notification if tools are missing"),
   },
 },
 async (args) => {
@@ -66,12 +55,9 @@ async (args) => {
       enableWorldTools(null);
       status.toolsEnabled = true;
       status.menuToolkit = "enabled";
-      status.tools = describeWorldTools(mod, { menuOnly: true });
       status.hint =
-        "Minecraft is running at the title screen. The world-session tools above are now enabled: list_worlds " +
-        "lists saves, create_world makes a new one (adjustable world type), open_world enters an existing save, " +
-        "connect_server joins multiplayer. Once a world is joined, call get_status again to switch to the " +
-        "building tools; leave_world returns here.";
+        "At title screen. World-session tools (list_worlds, create_world, open_world, connect_server) are enabled; " +
+        "call get_status again after joining a world.";
       if (args.resync) {
         status.toolListResynced = resyncTools();
       }
@@ -84,6 +70,7 @@ async (args) => {
     enableWorldTools(player);
     status.toolsEnabled = true;
     status.gameMode = gameMode;
+    status.creativeToolkit = eagerTools || !survivalActive ? "enabled" : "hidden";
     status.survivalToolkit = eagerTools || survivalActive ? "enabled" : "hidden";
     const warnings: string[] = [];
     if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
@@ -116,20 +103,16 @@ async (args) => {
     if (warnings.length > 0) {
       status.warning = warnings.join(" ");
     }
-    status.tools = describeWorldTools(mod, { survival: eagerTools || survivalActive });
     if (eagerTools) {
-      status.hint =
-        `All tools are registered (game mode: ${gameMode}); the survival toolkit is meant for ` +
-        "survival/adventure play.";
+      status.hint = `All tools are enabled (game mode: ${gameMode}).`;
     } else if (survivalActive) {
       status.hint =
-        `The tools listed above are now enabled; the survival toolkit matches game mode ${gameMode}. ` +
-        "Switching game mode takes effect on the next get_status call (stop_actions stays available meanwhile).";
+        `World and survival tools are enabled (game mode: ${gameMode}). Creative build tools are hidden; ` +
+        "switch with /gamemode creative and call get_status to enable them.";
     } else {
       status.hint =
-        `The tools listed above are now enabled for ${gameMode} play. The survival toolkit (movement, combat, ` +
-        "inventory, digging) is hidden in this game mode; switch to survival (/gamemode survival) and call " +
-        "get_status again to unlock it.";
+        `World and creative build tools are enabled (${gameMode}). Survival tools are hidden; ` +
+        "switch with /gamemode survival and call get_status to enable them.";
     }
     if (args.resync) {
       status.toolListResynced = resyncTools();

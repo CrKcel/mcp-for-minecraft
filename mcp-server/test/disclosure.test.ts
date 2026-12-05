@@ -118,29 +118,45 @@ test("reconnect at the title screen restores the session toolkit", async () => {
   assert.ok(!reconnected.includes("run_build_script"), "world tools stay hidden without a world");
 });
 
-test("survival play enables both toolkits; creative hides the survival toolkit", () => {
+test("survival hides creative build tools; creative enables build tools and hides survival", () => {
   const { server, registered } = fakeServer();
   const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
 
   controller.onStatusUnlocked({ ...basePlayer, gameMode: "survival" });
   const survivalList = stateEnabled(registered);
-  assert.ok(survivalList.includes("run_build_script"));
+  assert.ok(survivalList.includes("query_blocks"), "shared world tools stay enabled in survival");
   assert.ok(survivalList.includes("get_survival_state"));
   assert.ok(survivalList.includes("attack_entity"));
   assert.ok(survivalList.includes("craft_item"), "closed-loop crafting tools are disclosed in survival");
   assert.ok(survivalList.includes("trade_villager"));
   assert.ok(survivalList.includes("stop_actions"));
+  for (const name of [
+    "run_build_script",
+    "edit_terrain",
+    "get_scripting_guide",
+    "get_job_history",
+    "undo_last_job",
+    "cancel_job",
+    "get_palette",
+    "validate_blocks",
+  ]) {
+    assert.ok(!survivalList.includes(name), `${name} must be hidden in survival`);
+  }
 
   controller.onStatusUnlocked({ ...basePlayer, gameMode: "creative" });
   const creativeList = stateEnabled(registered);
-  assert.ok(creativeList.includes("run_build_script"), "build toolkit stays enabled in creative");
+  assert.ok(creativeList.includes("run_build_script"), "creative build tools are enabled in creative");
+  assert.ok(creativeList.includes("edit_terrain"));
+  assert.ok(creativeList.includes("get_palette"));
   assert.ok(creativeList.includes("stop_actions"), "emergency stop stays reachable after a mode switch");
   for (const name of ["get_survival_state", "scan_entities", "walk_to", "attack_entity", "dig_block", "craft_item", "trade_villager"]) {
     assert.ok(!creativeList.includes(name), `${name} must be hidden in creative`);
   }
 
   controller.onStatusUnlocked({ ...basePlayer, gameMode: "adventure" });
-  assert.ok(stateEnabled(registered).includes("attack_entity"), "adventure keeps the survival toolkit");
+  const adventureList = stateEnabled(registered);
+  assert.ok(adventureList.includes("attack_entity"), "adventure keeps the survival toolkit");
+  assert.ok(!adventureList.includes("run_build_script"), "adventure hides creative build tools");
 });
 
 test("flag-only fallback (older mod) still gates the toolkit", () => {
@@ -152,7 +168,7 @@ test("flag-only fallback (older mod) still gates the toolkit", () => {
   assert.ok(stateEnabled(registered).includes("walk_to"));
 });
 
-test("disconnect disables everything; reconnect re-checks the game mode", async () => {
+test("disconnect hides survival; reconnect re-checks the game mode", async () => {
   const { server, registered } = fakeServer();
   let player: PlayerState = { ...basePlayer, gameMode: "survival" };
   const mod = modWithPlayer(() => player);
@@ -161,15 +177,19 @@ test("disconnect disables everything; reconnect re-checks the game mode", async 
   controller.onStatusUnlocked(player);
   controller.onDisconnect();
   const disconnected = stateEnabled(registered);
-  assert.ok(disconnected.includes("run_build_script"), "build tools stay registered after a bridge drop");
+  assert.ok(disconnected.includes("query_blocks"), "shared world tools stay registered after a bridge drop");
+  assert.ok(!disconnected.includes("run_build_script"), "creative build tools remain hidden in survival");
   assert.ok(!disconnected.includes("get_survival_state"), "survival tools hide while the bridge is down");
 
   player = { ...basePlayer, gameMode: "creative" };
   controller.onReconnect();
   await new Promise((resolve) => setTimeout(resolve, 10));
   const reconnected = stateEnabled(registered);
-  assert.ok(reconnected.includes("run_build_script"));
+  assert.ok(reconnected.includes("run_build_script"), "reconnect in creative enables creative build tools");
   assert.ok(!reconnected.includes("get_survival_state"), "reconnect re-checks the game mode");
+
+  controller.onDisconnect();
+  assert.ok(stateEnabled(registered).includes("run_build_script"), "creative build tools stay registered across transient bridge drops");
 });
 
 test("eager mode registers the full fixed list and ignores disconnects", () => {
@@ -209,7 +229,7 @@ test("get_status resync re-sends the tool-list change notification", async () =>
       toolListChanges++;
     },
   } as unknown as McpServer;
-  const mod = modWithPlayer(() => basePlayer);
+  const mod = modWithPlayer(() => ({ ...basePlayer, gameMode: "creative" }));
   const controller = new DisclosureController(server, mod);
   registerStatusTool(server, mod, (player) => controller.onStatusUnlocked(player), false, () => controller.resync());
 
@@ -224,7 +244,7 @@ test("get_status resync re-sends the tool-list change notification", async () =>
   assert.ok(stateEnabled(registered).includes("run_build_script"));
 });
 
-test("get_status reports the game mode and a mode-filtered tool summary", async () => {
+test("get_status reports the game mode and avoids duplicating tool summaries", async () => {
   const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   const statusServer = {
     registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
@@ -244,17 +264,15 @@ test("get_status reports the game mode and a mode-filtered tool summary", async 
   const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const status = JSON.parse(result.content[0].text);
   assert.equal(status.gameMode, "creative");
+  assert.equal(status.creativeToolkit, "enabled");
   assert.equal(status.survivalToolkit, "hidden");
-  const names = (status.tools as Array<{ name: string }>).map((tool) => tool.name);
-  assert.ok(names.includes("run_build_script"));
-  assert.ok(names.includes("stop_actions"));
-  assert.ok(!names.includes("get_survival_state"));
+  assert.equal(status.tools, undefined, "get_status should not duplicate tools/list into tool output");
   assert.match(status.hint, /\/gamemode survival/);
   assert.equal(unlockedWith.length, 1);
   assert.equal(unlockedWith[0].gameMode, "creative");
 });
 
-test("get_status keeps survival summaries for survival-family modes", async () => {
+test("get_status enables survival toolkit for survival-family modes", async () => {
   const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   const statusServer = {
     registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
@@ -267,10 +285,9 @@ test("get_status keeps survival summaries for survival-family modes", async () =
 
   const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const status = JSON.parse(result.content[0].text);
+  assert.equal(status.creativeToolkit, "hidden");
   assert.equal(status.survivalToolkit, "enabled");
-  const names = (status.tools as Array<{ name: string }>).map((tool) => tool.name);
-  assert.ok(names.includes("get_survival_state"));
-  assert.ok(names.includes("dig_block"));
+  assert.equal(status.tools, undefined);
 
   // flag-only fallback derives the mode for the report
   const legacyHandlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
@@ -288,7 +305,7 @@ test("get_status keeps survival summaries for survival-family modes", async () =
   assert.equal(legacyStatus.survivalToolkit, "hidden");
 });
 
-test("get_status at the title screen unlocks the session toolkit and lists its tools", async () => {
+test("get_status at the title screen unlocks the session toolkit", async () => {
   const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   const statusServer = {
     registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
@@ -309,25 +326,28 @@ test("get_status at the title screen unlocks the session toolkit and lists its t
   const status = JSON.parse(result.content[0].text);
   assert.equal(status.inWorld, false);
   assert.equal(status.menuToolkit, "enabled");
-  const names = (status.tools as Array<{ name: string }>).map((tool) => tool.name);
-  for (const name of ["list_worlds", "create_world", "open_world", "connect_server"]) {
-    assert.ok(names.includes(name), `${name} must be summarized at the title screen`);
-  }
-  assert.ok(!names.includes("run_build_script"), "build tools stay unlisted at the title screen");
+  assert.equal(status.tools, undefined);
   assert.match(status.hint, /create_world/);
   assert.equal(unlockedWith.length, 1);
   assert.equal(unlockedWith[0], null, "the unlock callback receives null for the title-screen state");
 });
 
-test("describeWorldTools filters the survival toolkit and keeps stop_actions", () => {
+test("describeWorldTools filters creative and survival toolkits and keeps stop_actions", () => {
   const mod = modWithPlayer(() => basePlayer);
-  const buildOnly = describeWorldTools(mod, { survival: false }).map((tool) => tool.name);
-  assert.ok(buildOnly.includes("run_build_script"));
-  assert.ok(buildOnly.includes("stop_actions"));
-  assert.ok(buildOnly.includes("leave_world"));
-  assert.ok(!buildOnly.includes("walk_to"));
+  const creativeOnly = describeWorldTools(mod, { survival: false }).map((tool) => tool.name);
+  assert.ok(creativeOnly.includes("run_build_script"));
+  assert.ok(creativeOnly.includes("stop_actions"));
+  assert.ok(creativeOnly.includes("leave_world"));
+  assert.ok(!creativeOnly.includes("walk_to"));
+  const survivalOnly = describeWorldTools(mod, { creative: false }).map((tool) => tool.name);
+  assert.ok(survivalOnly.includes("walk_to"));
+  assert.ok(survivalOnly.includes("query_blocks"));
+  assert.ok(survivalOnly.includes("stop_actions"));
+  assert.ok(!survivalOnly.includes("run_build_script"));
+  assert.ok(!survivalOnly.includes("edit_terrain"));
   const full = describeWorldTools(mod).map((tool) => tool.name);
   assert.ok(full.includes("walk_to"));
+  assert.ok(full.includes("run_build_script"));
   const menu = describeWorldTools(mod, { menuOnly: true }).map((tool) => tool.name);
   assert.deepEqual(menu.sort(), ["connect_server", "create_world", "list_worlds", "open_world"]);
 });

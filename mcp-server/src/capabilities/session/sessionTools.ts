@@ -108,11 +108,7 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "List save games",
       summary: "Singleplayer saves with mode, version, last-played and health flags.",
       description:
-        "Lists the singleplayer save games (title screen or in-world): folder id (levelId, used by open_world), " +
-        "display name, game mode, hardcore, commands, version, last-played timestamp, and health flags — " +
-        "disabled/corrupted saves, locked saves, saves needing manual conversion, incompatible or experimental " +
-        "ones. Sorted by last played, newest first. Avoid opening saves flagged conversionRequired, disabled, " +
-        "locked or compatible:false; open_world cannot click through those dialogs.",
+        "List singleplayer saves (newest first) with levelId, name, mode, version, and compatibility flags.",
       audience: "menu",
       inputSchema: {},
       async handler() {
@@ -134,29 +130,18 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Create and enter a new world",
       summary: "Creates a fresh singleplayer world from a vanilla preset and waits for it to load.",
       description:
-        "Creates a new singleplayer world and enters it. worldType picks the vanilla generator preset: normal, " +
-        "flat (classic superflat), large_biomes or amplified. Defaults fit building tasks: creative mode with " +
-        "commands allowed; pass gameType survival for survival play, or hardcore true for a locked-hard survival " +
-        "world. seed accepts a number or any text (hashed); omit it for a random seed. The tool returns once the " +
-        "world is entered (or after a timeout — the result says which). Only usable while no world is loaded; " +
-        "call leave_world first when switching.",
+        "Create a new singleplayer world and wait until it loads. Title screen only (call leave_world first if in-world).",
       audience: "menu",
       inputSchema: {
-        name: z.string().min(1).max(32).describe("world display name (also seeds the save folder name)"),
-        worldType: z
-          .enum(WORLD_TYPES)
-          .optional()
-          .describe("generator preset (default normal): normal, flat, large_biomes, amplified"),
-        gameType: z
-          .enum(GAME_TYPES)
-          .optional()
-          .describe("default creative; survival/adventure/spectator also available (hardcore overrides this)"),
-        hardcore: z.boolean().optional().describe("hardcore world: forces survival + hard difficulty (default false)"),
-        difficulty: z.enum(DIFFICULTIES).optional().describe("default normal"),
-        allowCommands: z.boolean().optional().describe("cheats/commands allowed (default true)"),
-        seed: z.string().optional().describe("number or text seed; omit for random"),
-        generateStructures: z.boolean().optional().describe("villages/strongholds/… (default true)"),
-        bonusChest: z.boolean().optional().describe("bonus chest near spawn (default false)"),
+        name: z.string().min(1).max(32).describe("World display name"),
+        worldType: z.enum(WORLD_TYPES).optional().describe("World preset (default normal)"),
+        gameType: z.enum(GAME_TYPES).optional().describe("Game mode (default creative; overridden by hardcore)"),
+        hardcore: z.boolean().optional().describe("Hardcore mode (default false)"),
+        difficulty: z.enum(DIFFICULTIES).optional().describe("Difficulty (default normal)"),
+        allowCommands: z.boolean().optional().describe("Allow commands (default true)"),
+        seed: z.string().optional().describe("Number or text seed (omit for random)"),
+        generateStructures: z.boolean().optional().describe("Generate structures (default true)"),
+        bonusChest: z.boolean().optional().describe("Spawn bonus chest (default false)"),
       },
       async handler(args) {
         try {
@@ -179,14 +164,11 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Open an existing save",
       summary: "Enters an existing singleplayer save by folder id (or display name).",
       description:
-        "Opens an existing singleplayer save and enters it. Pass levelId (the folder id from list_worlds) or name " +
-        "(display name; resolved via the save list, first non-disabled match). The tool waits for the world to be " +
-        "entered. Only usable while no world is loaded; call leave_world first when switching. Saves flagged " +
-        "conversionRequired/disabled/locked in list_worlds cannot be opened by this tool.",
+        "Open an existing singleplayer save by levelId or display name and wait until it loads. Title screen only.",
       audience: "menu",
       inputSchema: {
-        levelId: z.string().min(1).optional().describe("save folder id from list_worlds"),
-        name: z.string().min(1).optional().describe("display name; used when levelId is omitted"),
+        levelId: z.string().min(1).optional().describe("Save folder id from list_worlds"),
+        name: z.string().min(1).optional().describe("Display name (used if levelId is omitted)"),
       },
       async handler(args) {
         try {
@@ -220,14 +202,11 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Connect to a multiplayer server",
       summary: "Joins a multiplayer server by address.",
       description:
-        "Connects to a multiplayer server (host or host:port; SRV records are resolved like the in-game menu). " +
-        "The tool waits until the world is joined; on failure (unreachable, full, kicked) the game shows its error " +
-        "screen and the result reports joined:false — call get_status to re-check. Only usable while no world is " +
-        "loaded; call leave_world first when switching.",
+        "Connect to a multiplayer server (host or host:port) and wait until joined. Title screen only.",
       audience: "menu",
       inputSchema: {
-        address: z.string().min(1).describe("server address, e.g. \"play.example.net\" or \"127.0.0.1:25565\""),
-        name: z.string().optional().describe("display name for the server entry (default: the address)"),
+        address: z.string().min(1).describe('Server address, e.g. "127.0.0.1:25565"'),
+        name: z.string().optional().describe("Display name (default: address)"),
       },
       async handler(args) {
         try {
@@ -248,9 +227,7 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Save and quit to title",
       summary: "Saves the current world and returns to the title screen.",
       description:
-        "Leaves the current world (singleplayer: saves it) and returns to the title screen, where the world-session " +
-        "tools (list_worlds/create_world/open_world/connect_server) become available again after the next get_status " +
-        "call. Running build jobs are aborted by the bridge on world exit; undo history for that world is cleared.",
+        "Save and leave the current world, returning to the title screen. Call get_status afterwards to switch tools.",
       inputSchema: {},
       async handler() {
         try {

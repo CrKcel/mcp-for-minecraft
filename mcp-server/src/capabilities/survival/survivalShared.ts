@@ -6,15 +6,13 @@ export const TICK_MS = 50;
 /** Raw index into the active container menu, or semantic player-inventory slot. */
 export const slotRef = z
   .union([
-    z.number().int().min(0).describe("raw slot index in the active menu (see manage_container output)"),
+    z.number().int().min(0).describe("Raw menu slot index"),
     z.object({
-      container: z
-        .enum(["hotbar", "main", "armor", "offhand", "craft"])
-        .describe("player inventory section (not usable while a container screen is open)"),
-      index: z.number().int().min(0).max(26).optional().describe("index within the section"),
+      container: z.enum(["hotbar", "main", "armor", "offhand", "craft"]).describe("Player inventory section"),
+      index: z.number().int().min(0).max(26).optional().describe("Index in section"),
     }),
   ])
-  .describe("slot reference: raw number or {container, index}");
+  .describe("Raw slot index or {container, index}");
 
 /** Entity uuid from scan_entities, or the nearest entity matching a type/name substring. */
 export const entityRef = z

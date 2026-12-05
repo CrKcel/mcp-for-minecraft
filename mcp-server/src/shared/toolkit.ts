@@ -25,13 +25,13 @@ export interface ToolCallContext {
 
 export interface ToolDefinition extends ToolDefinitionBase {
   /**
-   * When the tool is disclosed: "always" (default) for the shared building/query
-   * toolkit available while a world is loaded, "survival" for tools that only
-   * make sense in a survival-family game mode (survival or adventure), "menu"
-   * for the world-session toolkit that acts while NO world is loaded (title
-   * screen).
+   * When the tool is disclosed:
+   * - "always" (default): shared in-world tools available in every game mode
+   * - "creative": command/creative building tools, hidden in survival/adventure
+   * - "survival": survival/adventure tools, hidden in creative/spectator
+   * - "menu": title-screen session tools, active while no world is loaded
    */
-  audience?: "always" | "survival" | "menu";
+  audience?: "always" | "creative" | "survival" | "menu";
 }
 
 export interface ToolSummary {

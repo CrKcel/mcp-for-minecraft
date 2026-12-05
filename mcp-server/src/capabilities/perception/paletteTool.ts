@@ -97,25 +97,20 @@ export function paletteToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "get_palette",
     title: "Get block palette",
+    audience: "creative",
     summary: "Block palette with colours; filter by category/tag/id prefix/regex or nearest hex colour.",
     description:
-      "Returns blocks with their average texture colour, category and tags, extracted at runtime from vanilla + installed mods + resource packs. " +
-      "Use category/tag/id/idPrefix/idContains/idRegex filters to keep the list small (idPrefix \"minecraft:waxed_oxidized\" " +
-      "enumerates a whole block family). Pass hex to instead get the blocks whose average colour is closest to that colour " +
-      "(CIELAB distance, sorted, with a distance field) — the palette is also available inside build scripts as palette.nearest/palette.find.",
+      "Search available blocks by category, tag, id filter, or nearest hex colour.",
     inputSchema: {
-      hex: z
-        .string()
-        .optional()
-        .describe("Target colour, e.g. #ff8800 — switches the tool to nearest-colour search"),
-      k: z.number().int().min(1).max(50).optional().describe("Number of nearest-colour results (default 8, hex only)"),
-      category: z.string().optional().describe("e.g. wool, concrete, planks, terracotta, stone, other"),
-      tag: z.string().optional().describe("Block tag, e.g. minecraft:wool"),
-      id: z.string().optional().describe("Exact block id, e.g. minecraft:oxidized_cut_copper"),
-      idPrefix: z.string().optional().describe("Block id prefix, e.g. minecraft:waxed_oxidized"),
-      idContains: z.string().optional().describe("Block id substring, e.g. copper"),
-      idRegex: z.string().optional().describe("JavaScript regular expression matched against the full block id"),
-      limit: z.number().int().min(1).max(1000).optional().describe("Max entries (default 100, listing mode only)"),
+      hex: z.string().optional().describe("Target hex colour (e.g. #ff8800) for nearest-colour search"),
+      k: z.number().int().min(1).max(50).optional().describe("Nearest results count (default 8, hex only)"),
+      category: z.string().optional().describe("Category (e.g. wool, concrete, planks, stone)"),
+      tag: z.string().optional().describe("Block tag (e.g. minecraft:wool)"),
+      id: z.string().optional().describe("Exact block id"),
+      idPrefix: z.string().optional().describe("Block id prefix"),
+      idContains: z.string().optional().describe("Block id substring"),
+      idRegex: z.string().optional().describe("Regex matched against full block id"),
+      limit: z.number().int().min(1).max(1000).optional().describe("Max results (default 100, list mode)"),
     },
     async handler(args) {
       try {
@@ -162,13 +157,12 @@ export function paletteToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "validate_blocks",
     title: "Validate block ids",
+    audience: "creative",
     summary: "Batch-check block ids and state properties against the live palette, with suggestions.",
     description:
-      "Checks one or more block specs (id or id[prop=value,...]) against the palette built from the running game. " +
-      "Use it before a large build to catch typos and invalid properties in one call instead of trial-and-error " +
-      "through dryRun. Invalid ids return prefix/token-based suggestions; invalid properties list the allowed values.",
+      "Validate block ids and state properties against the game palette, returning suggestions or allowed values for invalid entries.",
     inputSchema: {
-      blocks: z.array(z.string()).min(1).max(500).describe("Block specs to check, e.g. [\"minecraft:stone\", \"oak_stairs[facing=north]\"]"),
+      blocks: z.array(z.string()).min(1).max(500).describe('Block specs, e.g. ["stone", "oak_stairs[facing=north]"]'),
     },
     async handler(args) {
       try {

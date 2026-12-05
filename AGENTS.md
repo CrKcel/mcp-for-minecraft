@@ -90,9 +90,11 @@ docs/TECHNICAL.md 的协议说明也要更新。
   `opCodec.ts`（op 打包与分帧）
 - `shared/`：`toolkit.ts`（`defineTool`/`ToolDefinition`/audience 分组）/`toolResults.ts`——各能力域工具共用的叶子模块
   （无循环依赖；`ToolCallContext.signal` 把客户端取消传给 `watch_for`）
-- `capabilities/`：`disclosure.ts`（渐进式披露：工具在首次解锁时注册一次，之后按 menu/build/survival 三组
-  enable/disable；主界面启用会话组，在世界内启用建造组且解锁后不再因断线/暂停隐藏（`get_status` 的 `resync`
-  可重发 tools/list_changed），生存组另需生存系游戏模式，`stop_actions` 始终启用；`MCP_MC_EAGER=1` 全量注册且固定）、
+- `capabilities/`：`disclosure.ts`（渐进式披露：工具在首次解锁时注册一次，之后按 `menu` / `world` / `creative` /
+  `survival` 四组 enable/disable；主界面启用 `menu` 会话组，进世界启用 `world` 通用感知/交互组（解锁后不因断线/暂停隐藏，
+  `get_status` 的 `resync` 可重发 tools/list_changed），创造/旁观启用 `creative` 建造组（指令/脚本建造、地形编辑、
+  DSL 指南、任务历史/撤销/取消、调色板/校验，不对生存/冒险模式启用），生存/冒险启用 `survival` 生存组，`stop_actions`
+  归属 `world` 始终启用；`MCP_MC_EAGER=1` 全量注册且固定）、
   `register.ts`/`index.ts`（全域工具注册装配点）
   - `perception/`：statusTool/queryTools/paletteTool/playerTool（含 `run_command`）/captureTool
   - `build/`：buildTool/guide/delivery/jobTools/terrainTool/terraform/worldSample/helpers + 建造运行时
@@ -103,6 +105,19 @@ docs/TECHNICAL.md 的协议说明也要更新。
   - `survival/`：survivalTools（核心动作）+ containerTools/craftTools/equipmentTools/tradeTools/workstationTools
     + survivalShared
   - `session/sessionTools.ts`、`chat/chatTools.ts`、`events/eventTools.ts`
+
+### MCP 工具描述规范
+
+新增或修改 MCP 工具时，必须遵守以下上下文效率与描述质量要求：
+
+- **简洁精炼、面向调用**：工具 `description` 控制在 1–2 句，只写清工具用途、关键模式/动作与必要调用前提；参数
+  `.describe()` 保持短语化，仅补充 JSON Schema（类型、枚举、范围）未体现的默认值或互斥/前提约束。
+- **禁止工程实现噪音**：不在工具描述中写入内部实现细节；参数校验和边界错误由 handler 返回清晰报错，不在描述里罗列。
+- **杜绝重复进入上下文**：
+
+  - 工具 `description` 不复述 `inputSchema` 已说明的参数，也不内嵌大段参考手册（如脚本 DSL 统一经 `get_scripting_guide`
+    按需获取）。
+- **按模式最小暴露**：工具须归入正确的 `audience` 分组（`menu` / `always` / `creative` / `survival`）。
 
 ### 可选依赖
 

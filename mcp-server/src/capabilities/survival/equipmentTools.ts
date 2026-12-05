@@ -16,25 +16,17 @@ export function equipmentToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Manage equipment",
       summary: "Read armor, equip/unequip gear and auto-pick the best armor/tool/weapon.",
       description:
-        "state lists armor (head/chest/legs/feet), offhand, held item, selected hotbar slot and armor points. " +
-        "equip moves an item id — or the best candidate for a slot — into the head/chest/legs/feet/offhand/main " +
-        "slot (armor swaps are lossless). unequip moves a worn item to the first empty inventory slot. best with " +
-        "mode 'armor' wears the strongest set, 'tool' picks the fastest correct tool for targetPos/targetBlock " +
-        "and moves it to the held hotbar slot, 'weapon' picks the strongest weapon. dryRun reports candidates " +
-        "and changes without clicking.",
+        "Read equipped gear (state), equip/unequip a slot, or auto-equip the best armor, tool (for targetBlock/targetPos), or weapon (best).",
       inputSchema: {
-        action: z.enum(["state", "equip", "unequip", "best"]).describe("equipment action"),
-        item: z.string().optional().describe("equip: item id to equip"),
-        slot: z
-          .enum(["head", "chest", "legs", "feet", "offhand", "main"])
-          .optional()
-          .describe("equip/unequip target slot"),
-        mode: z.enum(["armor", "tool", "weapon"]).optional().describe("best: what to optimize"),
-        targetBlock: z.string().optional().describe("best tool: block id to score tools against"),
-        targetPos: z.array(z.number()).length(3).optional().describe("best tool: [x, y, z] block to score"),
-        targetEntity: z.string().optional().describe("reserved: weapon scoring ignores entity type"),
-        dryRun: z.boolean().optional().describe("report candidates/changes without clicking"),
-        timeoutTicks: z.number().int().min(20).max(300).optional().describe("tick budget (default 200 = 10s)"),
+        action: z.enum(["state", "equip", "unequip", "best"]).describe("Action"),
+        item: z.string().optional().describe("equip: item id"),
+        slot: z.enum(["head", "chest", "legs", "feet", "offhand", "main"]).optional().describe("Target slot"),
+        mode: z.enum(["armor", "tool", "weapon"]).optional().describe("best: category to optimize"),
+        targetBlock: z.string().optional().describe("best tool: block id"),
+        targetPos: z.array(z.number()).length(3).optional().describe("best tool: block [x,y,z]"),
+        targetEntity: z.string().optional().describe("Reserved"),
+        dryRun: z.boolean().optional().describe("Preview without equipping"),
+        timeoutTicks: z.number().int().min(20).max(300).optional().describe("Timeout in ticks (default 200)"),
       },
       async handler(args) {
         try {

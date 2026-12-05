@@ -19,17 +19,12 @@ export function containerToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Manage container",
       summary: "Open, read or close a chest/furnace/barrel and report its slots.",
       description:
-        "Opens a block container (chest, barrel, shulker box, furnace family, hopper, dispenser, …) and reports " +
-        "kind, title, containerId, slot count, empty container slots, slot roles (ingredient/fuel/result, " +
-        "input/additional, payment/result) and every non-empty item by raw slot. Furnaces also report lit/burn/" +
-        "cook progress. action 'read' re-reads the currently open menu without clicking; 'close' closes it. The " +
-        "menu stays open after 'open' so transfer_items (or a workstation tool) can use it; stop_actions closes " +
-        "screens this toolkit opened.",
+        "Open, read, or close a block container (chest, barrel, shulker, furnace, etc.) and report its slots and progress.",
       inputSchema: {
-        action: z.enum(["open", "read", "close"]).describe("container action"),
-        pos: z.array(z.number()).length(3).optional().describe("open: [x, y, z] container block position"),
-        face: face.optional().describe("open: clicked face (default faces the player)"),
-        timeoutTicks: z.number().int().min(10).max(400).optional().describe("open: tick budget (default 100 = 5s)"),
+        action: z.enum(["open", "read", "close"]).describe("Container action"),
+        pos: z.array(z.number()).length(3).optional().describe("open: container [x,y,z]"),
+        face: face.optional().describe("open: clicked face"),
+        timeoutTicks: z.number().int().min(10).max(400).optional().describe("open: timeout in ticks (default 100)"),
       },
       async handler(args) {
         try {
@@ -65,23 +60,18 @@ export function containerToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Transfer items",
       summary: "Move items between the open container and the player inventory.",
       description:
-        "Moves item stacks between the currently open container and the player's main inventory + hotbar. " +
-        "direction 'deposit' goes player → container, 'withdraw' container → player (default deposit); or pass " +
-        "explicit fromSlots (and optional toSlots) raw menu slot indices. item filters by exact item id, count " +
-        "caps the total moved, dryRun returns the click plan only. Result slots are skipped in automatic mode; " +
-        "partial moves report no_space/partial and always leave the cursor empty when possible. Open the " +
-        "container with manage_container first.",
+        "Move items between the open container and player inventory by direction (deposit/withdraw) or explicit raw slots.",
       inputSchema: {
         direction: z
           .enum(["deposit", "withdraw"])
           .optional()
-          .describe("deposit player→container (default) or withdraw container→player; not with fromSlots"),
-        fromSlots: z.array(z.number().int().min(0)).optional().describe("explicit source raw slots"),
-        toSlots: z.array(z.number().int().min(0)).optional().describe("explicit target raw slots"),
-        item: z.string().optional().describe("exact item id (may omit minecraft:); omit for any item"),
-        count: z.number().int().min(1).max(2304).optional().describe("max items to move; omit for all matches"),
-        dryRun: z.boolean().optional().describe("return the plan without clicking"),
-        timeoutTicks: z.number().int().min(20).max(600).optional().describe("tick budget (default 200 = 10s)"),
+          .describe("deposit (default) or withdraw; mutually exclusive with fromSlots"),
+        fromSlots: z.array(z.number().int().min(0)).optional().describe("Source raw slots"),
+        toSlots: z.array(z.number().int().min(0)).optional().describe("Target raw slots"),
+        item: z.string().optional().describe("Exact item id filter"),
+        count: z.number().int().min(1).max(2304).optional().describe("Max items to move"),
+        dryRun: z.boolean().optional().describe("Preview plan without clicking"),
+        timeoutTicks: z.number().int().min(20).max(600).optional().describe("Timeout in ticks (default 200)"),
       },
       async handler(args) {
         try {

@@ -205,12 +205,11 @@ export function guideToolDefinitions(_mod: ModClient): ToolDefinition[] {
     defineTool({
       name: "get_scripting_guide",
       title: "Get scripting guide",
+      audience: "creative",
       summary: "Full JavaScript DSL reference for run_build_script scripts.",
       description:
-        "Returns the full DSL reference for run_build_script: every b builder helper (shapes, building components, " +
-        "fine detail, regions, groups, terrain), mat/palette materials, world samples, decorations (signs, item frames, " +
-        "armor stands, containers) and three.js meshes. Read this once before writing nontrivial scripts; the " +
-        "run_build_script description carries only a cheat sheet.",
+        "Return the full JavaScript DSL reference for run_build_script (shapes, components, detail helpers, " +
+        "materials, terrain, decorations, world samples, and THREE meshes).",
       inputSchema: {},
       async handler() {
         return textResult({ guide: SCRIPTING_GUIDE });

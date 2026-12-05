@@ -36,52 +36,63 @@ function worldToolDefinitions(mod: ModClient): ToolDefinition[] {
   ];
 }
 
-/** World tools split by disclosure audience: the title-screen session toolkit, the shared build toolkit and the survival-only toolkit. */
+/** World tools split by disclosure audience: menu, shared in-world, creative build, and survival. */
 export interface RegisteredWorldTools {
   menu: RegisteredTool[];
-  build: RegisteredTool[];
+  world: RegisteredTool[];
+  creative: RegisteredTool[];
   survival: RegisteredTool[];
 }
 
 export function registerWorldTools(server: McpServer, mod: ModClient): RegisteredWorldTools {
-  const registered: RegisteredWorldTools = { menu: [], build: [], survival: [] };
+  const registered: RegisteredWorldTools = { menu: [], world: [], creative: [], survival: [] };
   for (const tool of worldToolDefinitions(mod)) {
-const handle = server.registerTool(
-  tool.name,
-  { title: tool.title, description: tool.description, inputSchema: tool.inputSchema },
-  (args, extra) => tool.handler(args, { signal: extra?.signal }),
-);
-if (tool.audience === "menu") {
-  registered.menu.push(handle);
-} else if (tool.audience === "survival") {
-  registered.survival.push(handle);
-} else {
-  registered.build.push(handle);
-}
+    const handle = server.registerTool(
+      tool.name,
+      { title: tool.title, description: tool.description, inputSchema: tool.inputSchema },
+      (args, extra) => tool.handler(args, { signal: extra?.signal }),
+    );
+    if (tool.audience === "menu") {
+      registered.menu.push(handle);
+    } else if (tool.audience === "creative") {
+      registered.creative.push(handle);
+    } else if (tool.audience === "survival") {
+      registered.survival.push(handle);
+    } else {
+      registered.world.push(handle);
+    }
   }
   return registered;
 }
 
 /**
- * One-line summaries of the world tools. With survival:false the survival-only
- * toolkit (movement/combat/inventory/digging) is omitted — get_status lists it
- * only while the player is in a survival-family game mode. With menuOnly:true
- * only the title-screen session toolkit is listed.
+ * One-line summaries of the world tools filtered by audience group.
  */
 export function describeWorldTools(
   mod: ModClient,
-  options: { survival?: boolean; menuOnly?: boolean } = {},
+  options: { creative?: boolean; survival?: boolean; menuOnly?: boolean } = {},
 ): ToolSummary[] {
+  const includeCreative = options.creative ?? true;
   const includeSurvival = options.survival ?? true;
   return worldToolDefinitions(mod)
-.filter((tool) =>
-  options.menuOnly
-    ? tool.audience === "menu"
-    : tool.audience !== "menu" && (includeSurvival || tool.audience !== "survival"),
-)
-.map((tool) => ({
-  name: tool.name,
-  title: tool.title,
-  summary: tool.summary,
-}));
+    .filter((tool) => {
+      if (options.menuOnly) {
+        return tool.audience === "menu";
+      }
+      if (tool.audience === "menu") {
+        return false;
+      }
+      if (tool.audience === "creative" && !includeCreative) {
+        return false;
+      }
+      if (tool.audience === "survival" && !includeSurvival) {
+        return false;
+      }
+      return true;
+    })
+    .map((tool) => ({
+      name: tool.name,
+      title: tool.title,
+      summary: tool.summary,
+    }));
 }

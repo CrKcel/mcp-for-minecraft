@@ -10,8 +10,7 @@ export function playerToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Get player state",
     summary: "Player position, dimension, permission, job progress and undo depth.",
     description:
-      "Position, dimension, view angles, game mode, permission level, pause/focus state, FOV/aspect, " +
-      "active placement strategy, job progress and undo depth.",
+      "Return player position, view angles, dimension, game mode, permission level, job progress, and undo depth.",
     inputSchema: {},
     async handler() {
       try {
@@ -31,22 +30,16 @@ export function playerToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Run command in game",
     summary: "Run a Minecraft command as the player and capture its feedback.",
     description:
-      "Execute a Minecraft command as the player and return its feedback without showing it in the player's chat. " +
-      "A leading slash is optional. In singleplayer the command runs on the integrated server and returns success, " +
-      "the command result code, and captured feedback. On a multiplayer server the command is sent to the server " +
-      "and system-chat feedback is hidden and collected for a short window (waitTicks); result codes are unavailable " +
-      "there and unrelated system messages in that window are hidden too. Commands that send player chat themselves " +
-      "may still be visible. Normal permission checks apply. Examples: \"time set day\", " +
-      "\"give @s minecraft:stone 64\", \"execute at @s run setblock ~ ~-1 ~ minecraft:gold_block\".",
+      "Execute a Minecraft command as the player and return its feedback (leading '/' optional).",
     inputSchema: {
-      command: z.string().describe("Command without the leading slash, e.g. \"time set day\""),
+      command: z.string().describe('Command text, e.g. "time set day"'),
       waitTicks: z
         .number()
         .int()
         .min(1)
         .max(200)
         .optional()
-        .describe("Multiplayer only: how many ticks to hide and collect system-chat feedback (default 10)"),
+        .describe("Multiplayer: ticks to collect chat feedback (default 10)"),
     },
     async handler(args) {
       try {
