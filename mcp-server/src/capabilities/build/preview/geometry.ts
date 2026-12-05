@@ -370,6 +370,28 @@ export function previewBlockBoxes(spec: string): PreviewBlockBox[] {
   return [fullBox()];
 }
 
+/**
+ * Fixed biome tint for blocks whose texture is grayscale and tinted at render
+ * time (leaves, vines). The palette averages the raw texture, so without a tint
+ * leaves would render as grey blocks in the offline preview.
+ */
+export function previewBlockTint(spec: string): string | null {
+  const base = baseBlockId(spec);
+  if (base.endsWith("_leaves")) {
+    return "#5c9436";
+  }
+  if (base === "minecraft:vine" || base === "minecraft:glow_lichen") {
+    return "#4d7a2b";
+  }
+  if (base === "minecraft:lily_pad") {
+    return "#3f7a2a";
+  }
+  if (base === "minecraft:sugar_cane" || base === "minecraft:grass_block" || base === "minecraft:grass") {
+    return "#6aa84f";
+  }
+  return null;
+}
+
 /** Approximate transparency used by the preview. */
 export function previewBlockAlpha(spec: string): number {
   const base = baseBlockId(spec);

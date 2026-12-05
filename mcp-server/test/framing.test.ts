@@ -48,3 +48,15 @@ test("exterior framing still returns the expected side", () => {
   assert.equal(framing.view, "south");
   assert.ok(framing.pos[2] > room.maxZ);
 });
+
+test("exterior framing clamps the camera to the render distance", () => {
+  const large = { minX: 0, minY: 64, minZ: 0, maxX: 99, maxY: 163, maxZ: 99 };
+  const near = computeFraming(large, "iso", 1.15, 70, 16 / 9, 20);
+  assert.equal(near.clamped, true);
+  assert.ok(near.distance <= 20);
+  const dx = near.pos[0] - near.center[0];
+  const dz = near.pos[2] - near.center[2];
+  assert.ok(Math.sqrt(dx * dx + dz * dz) <= 20.01);
+  const far = computeFraming(large, "iso", 1.15, 70, 16 / 9, 1000);
+  assert.equal(far.clamped, false);
+});

@@ -1,4 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { dryRunWarnings, playerOverlap, summarizeOps } from "./diagnostics.js";
 import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "../../core/modClient.js";
@@ -6,8 +9,43 @@ import { renderIsometric } from "./preview/render.js";
 import type { SandboxResult } from "./sandbox.js";
 import { errorResult, textResult } from "../../shared/toolResults.js";
 import type { Op, Palette } from "../../core/domain.js";
-import type { BlockQueryResult, PlayerState } from "../../core/protocol.js";
+import type { BlockQueryResult, ClientSyncResult, PlayerState } from "../../core/protocol.js";
 import { autoStateHint, boundsFromCorners, compactToOps, decorSummary, expandBounds } from "./helpers.js";
+
+/** Writes a preview PNG to a temp file so clients without inline-image support can open it. */
+function writePreviewFile(png: Buffer, view: string): string {
+  const dir = join(tmpdir(), "mcp-for-minecraft-preview");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `preview-${Date.now()}-${view}.png`);
+  writeFileSync(file, png);
+  return file;
+}
+
+/**
+ * Waits for the client to resume ticking and load the chunk around the job so a
+ * follow-up screenshot does not show the pre-build world. Best effort: an old
+ * bridge (or a minimized client) must not turn a finished build into an error.
+ */
+async function syncAfterJob(
+  mod: ModClient,
+  bbox: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number } | null | undefined,
+): Promise<ClientSyncResult | null> {
+  if (typeof mod.clientSync !== "function") {
+    return null;
+  }
+  const pos: [number, number, number] | undefined = bbox
+    ? [
+        Math.floor((bbox.minX + bbox.maxX + 1) / 2),
+        Math.floor(bbox.minY),
+        Math.floor((bbox.minZ + bbox.maxZ + 1) / 2),
+      ]
+    : undefined;
+  try {
+    return await mod.clientSync({ pos, ticks: 6 });
+  } catch {
+    return null;
+  }
+}
 
 const SKIP_HINTS: Record<string, string> = {
   out_of_world: "Some blocks were outside the world height range.",
@@ -26,7 +64,8 @@ interface BuildDeliveryOptions {
   dryRun?: boolean;
   preview?: {
     size?: number;
-    view?: "iso" | "back" | "top";
+    view?: "iso" | "front" | "back" | "east" | "west" | "top";
+    yaw?: number;
     html?: boolean;
     focus?: { from: [number, number, number]; to: [number, number, number] };
     context?: boolean;
@@ -35,6 +74,8 @@ interface BuildDeliveryOptions {
   jobTimeoutSeconds?: number;
   exportLitematic?: boolean;
   litematicName?: string;
+  /** Full job details (samples, logs, worldSample) instead of the compact default. */
+  verbose?: boolean;
   extraHints?: string[];
   extraResponse?: Record<string, unknown>;
 }
@@ -52,6 +93,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     jobTimeoutSeconds,
     exportLitematic,
     litematicName,
+    verbose = false,
     extraHints = [],
     extraResponse = {},
   } = options;
@@ -68,6 +110,11 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     ...(result.autoState?.warnings ?? []),
   ];
   const decor = decorSummary(result.dataOps, result.entityOps);
+  const compactDecor = {
+    dataOps: decor.dataOps,
+    entityOps: decor.entityOps,
+    entityTypes: decor.entityTypes,
+  };
   const autoHint = autoStateHint(result.autoState);
 
   /** Op-count fields every build response shares. */
@@ -208,9 +255,11 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     const rendered = renderIsometric(result.ops, palette, {
       size: preview.size ?? 768,
       view: previewView,
+      yaw: preview.yaw,
       focus: previewFocus,
       contextOps,
     });
+    const previewFile = writePreviewFile(rendered.png, String(rendered.view));
     const htmlPreview = preview.html
       ? writeHtmlPreview(result.ops, palette, { focus: previewFocus, contextOps })
       : null;
@@ -218,32 +267,35 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       preview: true,
       ...extraResponse,
       ...summaryFields,
-      worldSample: worldMeta,
+      worldSample: verbose ? worldMeta : undefined,
       strategy: player.strategy,
       origin: result.origin,
       anchorApplied: result.anchorApplied,
       bbox: result.bbox,
       playerBlock: result.playerBlock,
       playerOverlap: overlap,
-      decor,
+      decor: verbose ? decor : compactDecor,
       autoState: result.autoState,
       previewFocus: previewFocus ?? null,
       previewContext: contextMeta ?? null,
       warnings,
       image: {
-        view: previewView,
+        view: rendered.view,
+        yaw: rendered.yawUsed,
         width: rendered.width,
         height: rendered.height,
         scale: rendered.scale,
         visibleBlocks: rendered.visibleBlocks,
         totalBlocks: rendered.totalBlocks,
         contextBlocks: rendered.contextBlocks,
+        file: previewFile,
       },
       htmlPreview,
-      logs: result.logs,
+      logs: verbose ? result.logs : undefined,
     };
     const hints: string[] = [
       "This is a preview; no blocks were placed. Re-run with mode:\"place\" to build.",
+      `Preview PNG written to ${previewFile}.`,
       ...previewHints,
     ];
     if (autoHint) {
@@ -286,11 +338,11 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       bbox: result.bbox,
       playerBlock: result.playerBlock,
       playerOverlap: overlap,
-      decor,
+      decor: verbose ? decor : compactDecor,
       autoState: result.autoState,
       warnings,
-      sample: result.ops.slice(0, 10),
-      logs: result.logs,
+      sample: verbose ? result.ops.slice(0, 10) : undefined,
+      logs: verbose ? result.logs : undefined,
     };
     const hints: string[] = [...extraHints];
     pushAnchorHint(hints, "builds");
@@ -349,11 +401,11 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       bbox: result.bbox,
       playerBlock: result.playerBlock,
       playerOverlap: overlap,
-      decor,
+      decor: verbose ? decor : compactDecor,
       autoState: result.autoState,
-      worldSample: worldMeta,
+      worldSample: verbose ? worldMeta : undefined,
       warnings: exportWarnings,
-      logs: result.logs,
+      logs: verbose ? result.logs : undefined,
     };
     const hints: string[] = [...extraHints];
     if (reason === "no_permission") {
@@ -404,20 +456,42 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     (jobTimeoutSeconds ?? 120) * 1000,
     { origin: result.origin, bbox: result.bbox },
   );
+  // Wait for the client to resume ticking and load the chunks around the build,
+  // so a follow-up capture_view does not show the pre-build world.
+  const clientSync = job.status === "done" ? await syncAfterJob(mod, job.bbox ?? result.bbox) : null;
   const mergedWarnings = [...new Set([...warnings, ...(job.warnings ?? [])])];
+  const invalidTotal = (job.invalid ?? 0) + (job.invalidData ?? 0) + (job.invalidEntities ?? 0);
   const response: Record<string, unknown> = {
     ...job,
     ...extraResponse,
     requestedBlocks: result.ops.length,
-    decor,
+    changed: job.placed ?? 0,
+    noop: job.skipReasons?.noop ?? 0,
+    invalid: invalidTotal,
+    decor: verbose ? decor : compactDecor,
     autoState: result.autoState,
     origin: job.origin ?? result.origin,
     anchorApplied: result.anchorApplied,
     bbox: job.bbox ?? result.bbox,
     playerBlock: result.playerBlock,
-    worldSample: worldMeta,
+    worldSample: verbose ? worldMeta : undefined,
     warnings: mergedWarnings,
-    logs: result.logs,
+    clientSynced: clientSync?.clientSynced ?? null,
+    clientSync: clientSync ?? undefined,
+    skippedSamples: verbose ? job.skippedSamples : undefined,
+    invalidSamples: verbose ? job.invalidSamples : undefined,
+    invalidDataSamples: verbose ? job.invalidDataSamples : undefined,
+    invalidEntitySamples: verbose ? job.invalidEntitySamples : undefined,
+    logs: verbose ? result.logs : undefined,
+    summary: {
+      changed: job.placed ?? 0,
+      placed: job.placed ?? 0,
+      skipped: job.skipped ?? 0,
+      noop: job.skipReasons?.noop ?? 0,
+      invalid: invalidTotal,
+      warnings: mergedWarnings.length,
+      clientSynced: clientSync?.clientSynced ?? null,
+    },
   };
   const hints: string[] = [...extraHints];
   if (autoHint) {
@@ -425,6 +499,12 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
   }
   if (job.status === "running") {
     hints.push("Placement continues in-game. Call get_status to follow progress; call cancel_job to stop.");
+  } else if (clientSync && !clientSync.clientSynced) {
+    hints.push(
+      clientSync.note ??
+        "The game client did not finish resuming after the build; press Esc to leave the pause menu or click the " +
+          "Minecraft window, then retry capture_view.",
+    );
   }
   for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
     const explanation = SKIP_HINTS[reason];
@@ -438,17 +518,16 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     );
   }
   if ((job.invalid ?? 0) > 0) {
-    const samples = job.invalidSamples?.length ? ` (e.g. ${job.invalidSamples.join(", ")})` : "";
+    const samples = verbose && job.invalidSamples?.length ? ` (e.g. ${job.invalidSamples.join(", ")})` : "";
     hints.push(`${job.invalid} invalid block entries were dropped${samples}.`);
   }
   if ((job.invalidData ?? 0) > 0) {
-    const samples = job.invalidDataSamples?.length ? ` (e.g. ${job.invalidDataSamples.join(", ")})` : "";
+    const samples = verbose && job.invalidDataSamples?.length ? ` (e.g. ${job.invalidDataSamples.join(", ")})` : "";
     hints.push(`${job.invalidData} invalid block-entity entries were dropped${samples}.`);
   }
   if ((job.invalidEntities ?? 0) > 0) {
-    const samples = job.invalidEntitySamples?.length
-      ? ` (e.g. ${job.invalidEntitySamples.join(", ")})`
-      : "";
+    const samples =
+      verbose && job.invalidEntitySamples?.length ? ` (e.g. ${job.invalidEntitySamples.join(", ")})` : "";
     hints.push(`${job.invalidEntities} invalid entity entries were dropped${samples}.`);
   }
   if (job.viewMayBeStale) {

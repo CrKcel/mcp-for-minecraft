@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "../../core/modClient.js";
 import { survivalToolkitActive } from "../survival/survivalTools.js";
@@ -14,6 +15,7 @@ export function registerStatusTool(
   mod: ModClient,
   enableWorldTools: (player: PlayerState | null) => void,
   eagerTools = false,
+  resyncTools: () => boolean = () => false,
 ): void {
   server.registerTool(
 "get_status",
@@ -21,15 +23,26 @@ export function registerStatusTool(
   title: "Get bridge status",
   description: eagerTools
     ? "Checks whether Minecraft is running and whether a world is loaded. " +
-      "All tools are registered at startup, so no unlocking step is needed; this only reports readiness."
+      "All tools are registered at startup, so no unlocking step is needed; this only reports readiness. " +
+      "Pass resync:true to re-send the tool-list change notification if a client shows a stale tool list."
     : "Call this first. Checks whether Minecraft is running and whether a world is loaded. With a world " +
       "loaded it enables the building tools (plus the survival toolkit in survival-family game modes); at " +
       "the title screen it instead enables the world-session tools (list_worlds/create_world/open_world/" +
       "connect_server) so the agent can enter a world by itself. Call it again whenever the game state " +
-      "changes.",
-  inputSchema: {},
+      "changes. Building tools stay registered after the first unlock; if they are missing from the client's " +
+      "tool list (for example after a pause or a bridge reconnect), pass resync:true to re-send " +
+      "notifications/tools/list_changed and make the client refetch tools/list.",
+  inputSchema: {
+    resync: z
+      .boolean()
+      .optional()
+      .describe(
+        "Re-send notifications/tools/list_changed so the MCP client refetches the tool list; use when build " +
+          "tools are unexpectedly missing",
+      ),
+  },
 },
-async () => {
+async (args) => {
   const status: Record<string, unknown> = {
     connected: false,
     inWorld: false,
@@ -59,6 +72,9 @@ async () => {
         "lists saves, create_world makes a new one (adjustable world type), open_world enters an existing save, " +
         "connect_server joins multiplayer. Once a world is joined, call get_status again to switch to the " +
         "building tools; leave_world returns here.";
+      if (args.resync) {
+        status.toolListResynced = resyncTools();
+      }
       return textResult(status);
     }
     status.menuToolkit = "hidden";
@@ -115,12 +131,20 @@ async () => {
         "inventory, digging) is hidden in this game mode; switch to survival (/gamemode survival) and call " +
         "get_status again to unlock it.";
     }
+    if (args.resync) {
+      status.toolListResynced = resyncTools();
+    }
     return textResult(status);
   } catch (error) {
     status.error = (error as Error).message;
     status.lastError = mod.error;
     status.reconnect = mod.reconnectInfo;
     status.hint = OFFLINE_HINT;
+    if (args.resync) {
+      // The game may be unreachable while the client still holds a stale tool list;
+      // re-sending the notification is harmless and lets it refetch.
+      status.toolListResynced = resyncTools();
+    }
     return textResult(status);
   }
 },

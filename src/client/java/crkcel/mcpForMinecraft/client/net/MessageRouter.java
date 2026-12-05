@@ -42,6 +42,7 @@ public final class MessageRouter {
     private final SessionService session;
     private final EventService events;
     private final ChatService chat;
+    private final ClientSyncService clientSync;
 
     public MessageRouter(
             Minecraft mc,
@@ -63,6 +64,7 @@ public final class MessageRouter {
         this.session = new SessionService(mc, server);
         this.events = new EventService(mc, server);
         this.chat = new ChatService(mc, server);
+        this.clientSync = new ClientSyncService(mc, server, pauseGuard);
     }
 
     /** Explicit service initialization (global Fabric event registrations). Called once from the client init. */
@@ -74,6 +76,7 @@ public final class MessageRouter {
     public void tick() {
         executor.tick();
         screenshots.tick();
+        clientSync.tick();
         commands.tick();
         survival.tick();
         ingestion.tick();
@@ -86,6 +89,7 @@ public final class MessageRouter {
             ingestion.clearAllPending();
             executor.abortForBridge();
             screenshots.abort();
+            clientSync.abort();
             commands.onBridgeDisconnect();
             survival.onBridgeDisconnect();
             events.onBridgeDisconnect();
@@ -104,6 +108,7 @@ public final class MessageRouter {
             ingestion.clearAllPending();
             executor.resetAll();
             screenshots.abort();
+            clientSync.abort();
             commands.onGameDisconnect();
             survival.onGameDisconnect();
             events.onGameDisconnect();
@@ -142,6 +147,7 @@ public final class MessageRouter {
                 }
             });
             case "paletteQuery" -> paletteQuery(connection, Responses.requestId(message));
+            case "clientSync" -> clientSync.handle(connection, Responses.requestId(message), message);
             case "screenshot" -> screenshots.request(connection, Responses.requestId(message), message);
             case "worldQuery" -> worldQuery.handle(connection, message);
             case "command" -> commands.handle(connection, message);

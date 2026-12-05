@@ -40,6 +40,8 @@ export interface PlayerState {
   reach?: number;
   singleplayer?: boolean;
   strategy?: string;
+  /** Effective chunk render/view distance in chunks; camera framing stays inside it. */
+  renderDistance?: number;
   paused?: boolean;
   windowActive?: boolean;
   serverPaused?: boolean;
@@ -544,6 +546,8 @@ export interface ScreenshotResult {
 
 export interface ScreenshotOptions {
   pos?: [number, number, number];
+  /** Target point; the mod derives yaw/pitch from pos (or the player's eye). Takes precedence over yaw/pitch. */
+  lookAt?: [number, number, number];
   yaw?: number;
   pitch?: number;
   settleTicks?: number;
@@ -551,6 +555,30 @@ export interface ScreenshotOptions {
   height?: number;
   maxWidth?: number;
   fov?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Client sync
+// ---------------------------------------------------------------------------
+
+export interface ClientSyncOptions {
+  /** Client ticks to wait after clearing the pause screen (default 10, 1-200). */
+  ticks?: number;
+  /** Optional block position whose chunk must be loaded before the sync completes. */
+  pos?: [number, number, number];
+}
+
+export interface ClientSyncResult {
+  clientSynced: boolean;
+  requestedTicks: number;
+  waitedTicks: number;
+  paused: boolean;
+  serverPaused: boolean;
+  windowActive: boolean;
+  pauseSuppressed: boolean;
+  /** null when no pos was requested. */
+  chunkLoaded: boolean | null;
+  note?: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -62,10 +62,46 @@ export function decorSummary(dataOps: DataOp[], entityOps: EntityOp[]) {
   };
 }
 
-export function filterPalette(palette: Palette, category?: string, tag?: string): PaletteEntry[] {
-  const normalizedTag = tag && !tag.includes(":") ? `minecraft:${tag}` : tag;
+export interface PaletteFilter {
+  category?: string;
+  tag?: string;
+  /** Exact block id, e.g. minecraft:oxidized_cut_copper. */
+  id?: string;
+  /** Id prefix, e.g. minecraft:waxed_oxidized (the whole copper family). */
+  idPrefix?: string;
+  /** Substring match, e.g. copper. */
+  idContains?: string;
+  /** JavaScript regular expression applied to the full id. */
+  idRegex?: string;
+}
+
+function normalizeBlockId(value: string): string {
+  return value.includes(":") ? value : `minecraft:${value}`;
+}
+
+export function filterPalette(palette: Palette, filter: PaletteFilter = {}): PaletteEntry[] {
+  const normalizedTag = filter.tag && !filter.tag.includes(":") ? `minecraft:${filter.tag}` : filter.tag;
+  const id = filter.id ? normalizeBlockId(filter.id) : undefined;
+  const idPrefix = filter.idPrefix ? normalizeBlockId(filter.idPrefix) : undefined;
+  // Substring matching is namespace-free: "copper" and "minecraft:copper" both
+  // match minecraft:copper_block and minecraft:waxed_oxidized_copper_grate.
+  const idContains = filter.idContains?.trim().replace(/^[^:]+:/, "") || undefined;
+  let idRegex: RegExp | null = null;
+  if (filter.idRegex) {
+    try {
+      idRegex = new RegExp(filter.idRegex);
+    } catch (error) {
+      throw new Error(`invalid idRegex: ${(error as Error).message}`);
+    }
+  }
   return palette.blocks.filter(
-    (entry) => (!category || entry.category === category) && (!normalizedTag || entry.tags.includes(normalizedTag)),
+    (entry) =>
+      (!filter.category || entry.category === filter.category) &&
+      (!normalizedTag || entry.tags.includes(normalizedTag)) &&
+      (!id || entry.id === id) &&
+      (!idPrefix || entry.id.startsWith(idPrefix)) &&
+      (!idContains || entry.id.includes(idContains)) &&
+      (!idRegex || idRegex.test(entry.id)),
   );
 }
 

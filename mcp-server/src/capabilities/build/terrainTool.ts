@@ -94,7 +94,16 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
         .optional()
         .describe('With mode:"export", file name for the .litematic (default derives from the job)'),
       previewSize: z.number().int().min(128).max(2048).optional().describe("Preview image size (default 768)"),
-      previewView: z.enum(["iso", "back", "top"]).optional().describe("Preview camera (default iso)"),
+      previewView: z
+        .enum(["iso", "front", "back", "east", "west", "top"])
+        .optional()
+        .describe("Preview camera: iso (default), front, back, east, west or top"),
+      previewYaw: z
+        .number()
+        .min(0)
+        .max(360)
+        .optional()
+        .describe("Custom preview azimuth in degrees (0 = front, 45 = iso); overrides previewView"),
       previewFocus: z
         .object({
           from: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
@@ -138,6 +147,10 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
         .boolean()
         .optional()
         .describe("Fill layout-dependent states after the terrain edit (default true)"),
+      verbose: z
+        .boolean()
+        .optional()
+        .describe("Return full job details (samples, logs, worldSample); default false keeps the response small"),
     },
     async handler(args) {
       try {
@@ -159,6 +172,9 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
         }
         if (args.previewContextRadius !== undefined && !wantsPreview) {
           return errorResult('previewContextRadius requires mode:"preview".');
+        }
+        if (args.previewYaw !== undefined && !wantsPreview) {
+          return errorResult('previewYaw requires mode:"preview".');
         }
         if (args.litematicName && !wantsExport) {
           return errorResult('litematicName requires mode:"export".');
@@ -354,12 +370,14 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
             ? {
                 size: args.previewSize,
                 view: args.previewView,
+                yaw: args.previewYaw,
                 html: Boolean(args.previewHtml),
                 focus: args.previewFocus,
                 context: args.previewContext ?? true,
                 contextRadius: args.previewContextRadius,
               }
             : undefined,
+          verbose: args.verbose ?? false,
           jobTimeoutSeconds: args.jobTimeoutSeconds ?? 180,
           exportLitematic: wantsExport,
           litematicName: args.litematicName,

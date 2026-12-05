@@ -46,25 +46,53 @@ export function jobControlToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "undo_last_job",
     title: "Undo last build",
-    summary: "Undo the most recent build (repeatable, up to 10 jobs).",
+    summary: "Undo the most recent build, or the last N builds (up to 10).",
     description:
       "Undo the most recent build. Each call pops one entry from the undo history (up to 10 jobs) and returns the " +
-      "undone job id, its bounding box, skip reasons, and the remaining depth. Refused while a job is running, when " +
-      "nothing is undoable, or when the recorded dimension differs from the current dimension. Best effort on servers.",
-    inputSchema: {},
-    async handler() {
+      "undone job id, its bounding box, skip reasons, and the remaining depth. Pass count to roll back several " +
+      "recent jobs (e.g. one pass of an iterative build) in a single call; it stops at the first partial undo. " +
+      "Refused while a job is running, when nothing is undoable, or when the recorded dimension differs from the " +
+      "current dimension. Best effort on servers.",
+    inputSchema: {
+      count: z.number().int().min(1).max(10).optional().describe("How many recent jobs to undo (default 1, max 10)"),
+    },
+    async handler(args) {
       try {
         const notReady = await ensureUsable(mod);
         if (notReady) {
           return errorResult(notReady);
         }
-        const result = await mod.undo(180000);
-        const response: Record<string, unknown> = { ...result };
-        if (result.partial) {
+        const count = args.count ?? 1;
+        const undos: Array<Record<string, unknown>> = [];
+        let stopError: string | null = null;
+        for (let index = 0; index < count; index++) {
+          try {
+            const result = await mod.undo(180000);
+            undos.push(result as unknown as Record<string, unknown>);
+            if (result.partial) {
+              break;
+            }
+          } catch (error) {
+            if (undos.length === 0) {
+              throw error;
+            }
+            // Partial batch: keep the successful undos and explain why the loop stopped.
+            stopError = (error as Error).message;
+            break;
+          }
+        }
+        const last = undos[undos.length - 1] as Record<string, unknown> | undefined;
+        const response: Record<string, unknown> =
+          count === 1 ? { ...undos[0] } : { undos, count: undos.length };
+        if (count === 1 && last?.partial) {
           response.hint =
             "Some restores were skipped or the undo was cancelled; the record is retained. Retry undo_last_job or inspect get_job_history.";
-        } else if (Object.keys(result.skipReasons ?? {}).length > 0) {
+        } else if (count === 1 && Object.keys((last?.skipReasons as Record<string, number>) ?? {}).length > 0) {
           response.hint = "No-op restores are counted as skipped and do not indicate a failure.";
+        } else if (count > 1 && undos.length < count) {
+          response.hint = stopError
+            ? `Stopped after ${undos.length} undo(s): ${stopError}`
+            : `Stopped after ${undos.length} undo(s): the last one was partial.`;
         }
         return textResult(response);
       } catch (error) {

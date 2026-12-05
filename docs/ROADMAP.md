@@ -13,7 +13,7 @@
 
 | 维度 | 现状 | 边界 |
 |---|---|---|
-| 架构 | Fabric 客户端 mod + 本地 MCP server（ws 127.0.0.1:25585，protocol 12） | 驱动玩家客户端，非 bot 集群 |
+| 架构 | Fabric 客户端 mod + 本地 MCP server（ws 127.0.0.1:25585，protocol 13） | 驱动玩家客户端，非 bot 集群 |
 | 交互模型 | 事件推送（每连接 streamId/seq）+ 工具游标读取/一次性等待；其余仍为请求-响应 | 断线期间事件丢失（at-most-once）；无 MCP resources/notifications |
 | 建造 | 沙盒 DSL 脚本、地形整备、预览/撤销/Litematica 导出；脚本可读世界（`worldSample`）并导入已有结构 | 仅导出无导入（无 `.nbt`/`.litematic` 导入） |
 | 生存 | 移动/战斗/挖掘/放置/背包/合成/容器/工作台/交易/装备/急停，一次一个持续动作 | 无复合任务、无生存状态机 |
@@ -23,7 +23,7 @@
 
 ### P1 — 交互与生存闭环
 
-合成、容器、村民交易、装备与铁砧/附魔台/砂轮已按 protocol 12 实现（工具细节见 [TECHNICAL.md](TECHNICAL.md#生存)）。剩余缺口：
+合成、容器、村民交易、装备与铁砧/附魔台/砂轮已按 protocol 13 实现（工具细节见 [TECHNICAL.md](TECHNICAL.md#生存)）。剩余缺口：
 
 - [ ] **复合任务原语**：`chop_tree`、`mine_to(y)`、`build_shelter` 等带前置条件检查与中断恢复的任务；任务队列替代「一次一个持续动作」的硬限制
 - [ ] **生存状态机**：饥饿自动进食、天黑睡觉、低血撤退等可选 autopilot 开关

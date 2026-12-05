@@ -238,6 +238,38 @@ test("get_palette with hex returns nearest-colour results", async () => {
   }
 });
 
+test("get_palette filters by id prefix, contains and regex", async () => {
+  const { handlers } = setup({});
+  const prefix = textPayload(await handlers.get("get_palette")!({ idPrefix: "minecraft:st" }));
+  assert.deepEqual(prefix.blocks.map((entry: { id: string }) => entry.id), ["minecraft:stone"]);
+
+  const contains = textPayload(await handlers.get("get_palette")!({ idContains: "grass" }));
+  assert.deepEqual(contains.blocks.map((entry: { id: string }) => entry.id), ["minecraft:grass_block"]);
+
+  const regex = textPayload(await handlers.get("get_palette")!({ idRegex: "^minecraft:(dirt|stone)$" }));
+  assert.deepEqual(
+    regex.blocks.map((entry: { id: string }) => entry.id).sort(),
+    ["minecraft:dirt", "minecraft:stone"],
+  );
+});
+
+test("validate_blocks flags unknown ids and invalid properties", async () => {
+  const { handlers } = setup({});
+  const payload = textPayload(
+    await handlers.get("validate_blocks")!({
+      blocks: ["minecraft:stone", "stone", "minecraft:stoen", "minecraft:stone[facing=north]"],
+    }),
+  );
+  assert.equal(payload.total, 4);
+  assert.equal(payload.valid, 2);
+  assert.equal(payload.invalid, 2);
+  assert.equal(payload.blocks[0].valid, true);
+  assert.equal(payload.blocks[1].valid, true, "namespace-less ids are normalized");
+  assert.equal(payload.blocks[2].valid, false);
+  assert.equal(payload.blocks[3].valid, false);
+  assert.deepEqual(payload.blocks[3].unknownProperties, ["facing"]);
+});
+
 test("get_heightmap with ground:true returns per-column ground", async () => {
   const { handlers } = setup({});
   const result = await handlers.get("get_heightmap")!({

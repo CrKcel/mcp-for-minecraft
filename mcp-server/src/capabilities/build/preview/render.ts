@@ -1,15 +1,22 @@
 import { parseHex } from "../color.js";
 import { baseBlockId, isAirBlock } from "../blockSpec.js";
 import type { Bounds, Op, Palette } from "../../../core/domain.js";
-import { boundsOf, previewBlockAlpha, previewBlockBoxes } from "./geometry.js";
+import { boundsOf, previewBlockAlpha, previewBlockBoxes, previewBlockTint } from "./geometry.js";
 import { encodePng } from "./png.js";
 
-export type PreviewView = "iso" | "back" | "top";
+/**
+ * Camera presets for the offline preview. `front` is a straight-on elevation of
+ * the south face; `east`/`west` are the other cardinals. `yaw` (degrees, 0 =
+ * front, 45 = iso, 90 = east, 180 = back, 270 = west) overrides the preset.
+ */
+export type PreviewView = "iso" | "front" | "back" | "east" | "west" | "top";
 
 export interface PreviewOptions {
   size?: number;
   background?: string;
   view?: PreviewView;
+  /** Custom azimuth in degrees; overrides `view` (except top). */
+  yaw?: number;
   focus?: Bounds;
   contextOps?: Op[];
   dimContext?: boolean;
@@ -24,7 +31,18 @@ export interface PreviewResult {
   totalBlocks: number;
   contextBlocks: number;
   bbox: Bounds | null;
+  view: PreviewView;
+  /** Azimuth actually used, or null for the top view. */
+  yawUsed: number | null;
 }
+
+const VIEW_YAW: Record<Exclude<PreviewView, "top">, number> = {
+  front: 0,
+  iso: 45,
+  east: 90,
+  back: 180,
+  west: 270,
+};
 
 type Rgb255 = [number, number, number];
 type Point = [number, number];
@@ -52,6 +70,17 @@ function shade(color: Rgb255, factor: number): Rgb255 {
     Math.min(255, Math.round(color[0] * factor)),
     Math.min(255, Math.round(color[1] * factor)),
     Math.min(255, Math.round(color[2] * factor)),
+  ];
+}
+
+/** Applies a biome tint to a grayscale texture colour while keeping its luminance variation. */
+function applyTint(color: Rgb255, tint: Rgb255): Rgb255 {
+  const luminance = (0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]) / 255;
+  const factor = 0.25 + luminance * 1.35;
+  return [
+    Math.min(255, Math.round(tint[0] * factor)),
+    Math.min(255, Math.round(tint[1] * factor)),
+    Math.min(255, Math.round(tint[2] * factor)),
   ];
 }
 
@@ -128,6 +157,14 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
   const width = Math.max(128, Math.min(2048, options.size ?? 768));
   const height = Math.max(128, Math.min(2048, options.size ?? 768));
   const view: PreviewView = options.view ?? "iso";
+  const requestedYaw = options.yaw !== undefined && Number.isFinite(options.yaw) ? options.yaw : null;
+  const yawUsed =
+    view === "top" ? null : (((requestedYaw ?? VIEW_YAW[view]) % 360) + 360) % 360;
+  // Iso (and custom yaw) use a 45-degree downward tilt; cardinal views are
+  // closer to a true elevation so the requested face is easy to inspect.
+  const elevation = view === "iso" || requestedYaw !== null ? Math.SQRT1_2 : 0.35;
+  const cosYaw = yawUsed === null ? 1 : Math.cos((yawUsed * Math.PI) / 180);
+  const sinYaw = yawUsed === null ? 0 : Math.sin((yawUsed * Math.PI) / 180);
   const background = toRgb255(options.background ?? "#151a21");
   const colors = new Map<string, Rgb255>();
   for (const entry of palette.blocks) {
@@ -186,6 +223,8 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
       totalBlocks,
       contextBlocks: 0,
       bbox,
+      view,
+      yawUsed,
     };
   }
 
@@ -235,7 +274,9 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
   function addOps(list: Op[], isContext: boolean): void {
     for (const op of list) {
       const raw = colors.get(baseBlockId(op.block)) ?? [150, 148, 145];
-      const color = isContext ? dim(raw as Rgb255) : (raw as Rgb255);
+      const tint = previewBlockTint(op.block);
+      const tinted = tint ? applyTint(raw as Rgb255, toRgb255(tint)) : (raw as Rgb255);
+      const color = isContext ? dim(tinted) : tinted;
       const alpha = isContext ? 1 : previewBlockAlpha(op.block);
       for (const b of previewBlockBoxes(op.block)) {
         paint.push({
@@ -259,9 +300,11 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
     if (view === "top") {
       return { px: x, py: z };
     }
-    const ax = view === "back" ? -x : x;
-    const az = view === "back" ? -z : z;
-    return { px: ax - az, py: (ax + az) * 0.5 - y + 0.5 };
+    // Camera azimuth: 0 = south/front (camera at +Z), 45 = iso (camera at +X,+Z).
+    return {
+      px: x * cosYaw - z * sinYaw,
+      py: elevation * (x * sinYaw + z * cosYaw) - y,
+    };
   }
 
   let minPx = Infinity;
@@ -295,9 +338,9 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
     if (view === "top") {
       return b.y1;
     }
-    const ax = view === "back" ? -(b.x0 + b.x1) / 2 : (b.x0 + b.x1) / 2;
-    const az = view === "back" ? -(b.z0 + b.z1) / 2 : (b.z0 + b.z1) / 2;
-    return ax + az + (b.y0 + b.y1) / 2;
+    const cx = (b.x0 + b.x1) / 2;
+    const cz = (b.z0 + b.z1) / 2;
+    return cx * sinYaw + cz * cosYaw;
   }
   paint.sort((a, b) => {
     const delta = depthOf(a) - depthOf(b);
@@ -326,28 +369,61 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
       fillPolygon(fb, width, height, square, shade(b.color, 1.05), b.alpha);
       continue;
     }
+    // Back-face culling for the current azimuth: paint only the faces the
+    // camera can actually see, so front/east/west views stay readable instead
+    // of showing the far side through the block.
+    const sides: Array<{ points: Point[]; factor: number }> = [];
+    if (cosYaw > 1e-6) {
+      sides.push({
+        points: [
+          screenPoint(b.x0, b.y0, b.z1),
+          screenPoint(b.x1, b.y0, b.z1),
+          screenPoint(b.x1, b.y1, b.z1),
+          screenPoint(b.x0, b.y1, b.z1),
+        ],
+        factor: 0.72,
+      });
+    } else if (cosYaw < -1e-6) {
+      sides.push({
+        points: [
+          screenPoint(b.x1, b.y0, b.z0),
+          screenPoint(b.x0, b.y0, b.z0),
+          screenPoint(b.x0, b.y1, b.z0),
+          screenPoint(b.x1, b.y1, b.z0),
+        ],
+        factor: 0.72,
+      });
+    }
+    if (sinYaw > 1e-6) {
+      sides.push({
+        points: [
+          screenPoint(b.x1, b.y0, b.z1),
+          screenPoint(b.x1, b.y0, b.z0),
+          screenPoint(b.x1, b.y1, b.z0),
+          screenPoint(b.x1, b.y1, b.z1),
+        ],
+        factor: 0.9,
+      });
+    } else if (sinYaw < -1e-6) {
+      sides.push({
+        points: [
+          screenPoint(b.x0, b.y0, b.z0),
+          screenPoint(b.x0, b.y0, b.z1),
+          screenPoint(b.x0, b.y1, b.z1),
+          screenPoint(b.x0, b.y1, b.z0),
+        ],
+        factor: 0.9,
+      });
+    }
+    for (const side of sides) {
+      fillPolygon(fb, width, height, side.points, shade(b.color, side.factor), b.alpha);
+    }
     const top: Point[] = [
       screenPoint(b.x0, b.y1, b.z0),
       screenPoint(b.x1, b.y1, b.z0),
       screenPoint(b.x1, b.y1, b.z1),
       screenPoint(b.x0, b.y1, b.z1),
     ];
-    const nearZ = view === "back" ? b.z0 : b.z1;
-    const nearX = view === "back" ? b.x0 : b.x1;
-    const sideZ: Point[] = [
-      screenPoint(b.x0, b.y0, nearZ),
-      screenPoint(b.x1, b.y0, nearZ),
-      screenPoint(b.x1, b.y1, nearZ),
-      screenPoint(b.x0, b.y1, nearZ),
-    ];
-    const sideX: Point[] = [
-      screenPoint(nearX, b.y0, b.z0),
-      screenPoint(nearX, b.y1, b.z0),
-      screenPoint(nearX, b.y1, b.z1),
-      screenPoint(nearX, b.y0, b.z1),
-    ];
-    fillPolygon(fb, width, height, sideZ, shade(b.color, 0.72), b.alpha);
-    fillPolygon(fb, width, height, sideX, shade(b.color, 0.9), b.alpha);
     fillPolygon(fb, width, height, top, shade(b.color, 1.14), b.alpha);
   }
 
@@ -360,5 +436,7 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
     totalBlocks,
     contextBlocks: visibleContext.length,
     bbox,
+    view,
+    yawUsed,
   };
 }

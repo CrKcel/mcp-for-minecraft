@@ -108,6 +108,19 @@ public final class ScreenshotService {
                 if (message.has("pitch")) {
                     pitch = message.get("pitch").getAsFloat();
                 }
+                if (message.has("lookAt") && !message.get("lookAt").isJsonNull()) {
+                    // Unified look-at path: derived from the final camera position, so
+                    // direct ModClient callers do not have to convert angles themselves.
+                    JsonArray lookAt = message.getAsJsonArray("lookAt");
+                    Vec3 target = new Vec3(
+                            lookAt.get(0).getAsDouble(),
+                            lookAt.get(1).getAsDouble(),
+                            lookAt.get(2).getAsDouble());
+                    Vec3 delta = target.subtract(position);
+                    yaw = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
+                    pitch = (float) (-Math.toDegrees(Math.atan2(delta.y,
+                            Math.sqrt(delta.x * delta.x + delta.z * delta.z))));
+                }
             } catch (RuntimeException e) {
                 server.send(connection, error(requestId, "invalid camera arguments: " + e.getMessage()));
                 return;

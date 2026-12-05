@@ -19,7 +19,8 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
       "banners, containers, item frames, armor stands and other decorations. Use query_blocks (includeData for block " +
       "entities) and query_entities for authoritative verification, and capture_view for visuals.\n" +
       "mode selects the delivery: \"place\" (default) places blocks; \"dryRun\" returns statistics only; \"preview\" " +
-      "renders an isometric PNG without placing (previewView iso/back/top, previewFocus, previewContext, previewHtml); " +
+      "renders an isometric PNG without placing (previewView iso/front/back/east/west/top or previewYaw, previewFocus, " +
+      "previewContext, previewHtml); " +
       "\"export\" writes a .litematic projection file for the Litematica (投影) mod instead of placing (litematicName " +
       "optional). dryRun/preview/export need no op permission; with mode \"place\" and no build permission the export " +
       "happens automatically so the player can preview or hand-build the design.\n" +
@@ -54,9 +55,25 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
         .optional()
         .describe("Preview image size in pixels (default 768)"),
       previewView: z
-        .enum(["iso", "back", "top"])
+        .enum(["iso", "front", "back", "east", "west", "top"])
         .optional()
-        .describe("Preview camera: iso (default), back (opposite side) or top (floor plan)"),
+        .describe(
+          "Preview camera: iso (default), front (straight-on south face), back, east, west or top (floor plan)",
+        ),
+      previewYaw: z
+        .number()
+        .min(0)
+        .max(360)
+        .optional()
+        .describe(
+          "Custom preview azimuth in degrees (0 = front/south face, 45 = iso, 90 = east, 180 = back, 270 = west); overrides previewView",
+        ),
+      verbose: z
+        .boolean()
+        .optional()
+        .describe(
+          "Return full job details (skip/invalid samples, logs, worldSample, op samples); default false keeps the response small",
+        ),
       previewHtml: z
         .boolean()
         .optional()
@@ -184,6 +201,9 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (args.previewContextRadius !== undefined && !wantsPreview) {
           return errorResult('previewContextRadius requires mode:"preview".');
         }
+        if (args.previewYaw !== undefined && !wantsPreview) {
+          return errorResult('previewYaw requires mode:"preview".');
+        }
         if (args.litematicName && !wantsExport) {
           return errorResult('litematicName requires mode:"export".');
         }
@@ -253,12 +273,14 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
             ? {
                 size: args.previewSize,
                 view: args.previewView,
+                yaw: args.previewYaw,
                 html: Boolean(args.previewHtml),
                 focus: args.previewFocus,
                 context: args.previewContext ?? true,
                 contextRadius: args.previewContextRadius,
               }
             : undefined,
+          verbose: args.verbose ?? false,
           jobTimeoutSeconds: args.jobTimeoutSeconds,
           exportLitematic: wantsExport,
           litematicName: args.litematicName,

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { previewBlockAlpha, previewBlockBoxes } from "../src/capabilities/build/preview/geometry.js";
+import { previewBlockAlpha, previewBlockBoxes, previewBlockTint } from "../src/capabilities/build/preview/geometry.js";
 import { renderIsometric } from "../src/capabilities/build/preview/render.js";
 import type { Op, Palette } from "../src/core/domain.js";
 
@@ -43,6 +43,28 @@ test("renders back and top views", () => {
     assert.equal(result.png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
     assert.ok(result.png.length > 200);
   }
+});
+
+test("front, cardinal and custom-yaw previews report the used azimuth", () => {
+  const ops = cube(2);
+  const front = renderIsometric(ops, palette, { size: 256, view: "front" });
+  assert.equal(front.view, "front");
+  assert.equal(front.yawUsed, 0);
+  const east = renderIsometric(ops, palette, { size: 256, view: "east" });
+  assert.equal(east.yawUsed, 90);
+  const custom = renderIsometric(ops, palette, { size: 256, view: "front", yaw: 135 });
+  assert.equal(custom.yawUsed, 135);
+  const top = renderIsometric(ops, palette, { size: 256, view: "top" });
+  assert.equal(top.yawUsed, null);
+  for (const result of [front, east, custom, top]) {
+    assert.equal(result.png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  }
+});
+
+test("tinted blocks get a biome tint (leaves are not grey)", () => {
+  assert.ok(previewBlockTint("minecraft:oak_leaves"));
+  assert.ok(previewBlockTint("minecraft:azalea_leaves"));
+  assert.equal(previewBlockTint("minecraft:stone"), null);
 });
 
 test("handles empty builds and air ops", () => {

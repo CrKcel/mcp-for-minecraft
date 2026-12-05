@@ -12,8 +12,37 @@ import type { ModClient } from "../../core/modClient.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult } from "../../shared/toolResults.js";
 import type { Bounds } from "../../core/domain.js";
-import type { ScreenshotResult } from "../../core/protocol.js";
+import type { ClientSyncResult, PlayerState, ScreenshotResult } from "../../core/protocol.js";
 import { boundsFromCorners, fitMultiViewSize } from "../build/helpers.js";
+
+/** Camera distance that stays comfortably inside the client's loaded chunk radius. */
+function maxCameraDistance(player: PlayerState): number {
+  const renderDistance = player.renderDistance ?? 12;
+  return Math.max(24, (renderDistance - 1) * 16);
+}
+
+/**
+ * Best-effort client sync before a capture: clears the pause screen and waits a
+ * few ticks so the client has processed recent block updates. A sync failure
+ * never aborts the capture; the screenshot result still reports camera state.
+ */
+async function syncClient(
+  mod: ModClient,
+  pos: [number, number, number],
+  ticks: number,
+): Promise<ClientSyncResult | null> {
+  if (ticks <= 0) {
+    return null;
+  }
+  try {
+    return await mod.clientSync({
+      pos: [Math.floor(pos[0]), Math.floor(pos[1]), Math.floor(pos[2])],
+      ticks,
+    });
+  } catch {
+    return null;
+  }
+}
 
 interface InsideRetryOptions {
   corner: InsideCorner;
@@ -66,8 +95,10 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
     description:
       "Takes a screenshot through a detached freecam (the player's position and view are NOT changed, " +
       "and the free camera view is not shown on screen). The frame is rendered offscreen at width x height, " +
-      "independent of the window size; maxWidth can optionally downscale the final image. The result reports FOV, " +
-      "camera safety and whether all chunk sections finished compiling.\n" +
+      "independent of the window size; maxWidth can optionally downscale the final image. Before rendering it " +
+      "clears the pause screen, waits syncTicks client ticks and verifies the camera chunk is loaded; a camera " +
+      "outside the render distance is rejected with an explicit error. The result reports FOV, camera safety, " +
+      "clientSynced and whether all chunk sections finished compiling.\n" +
       'mode selects how the camera is set up: "camera" (default) uses the player\'s eye position and view, or an ' +
       'explicit pos/lookAt/yaw/pitch; "framing" auto-frames a build from bbox + view (south/north/east/west/top/' +
       'iso/inside; "inside" places the camera at eye height just inside a bbox corner, looking across the room — ' +
@@ -127,8 +158,17 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         .optional()
         .describe('Pixel budget for multi (default 2,200,000); dimensions shrink to fit'),
       settleTicks: z.number().int().min(1).max(20).optional().describe("Minimum offscreen render passes before grabbing (default 4, or 8 when paused)"),
+      syncTicks: z
+        .number()
+        .int()
+        .min(0)
+        .max(100)
+        .optional()
+        .describe(
+          "Client ticks to wait (pause screen cleared, chunk at the camera loaded) before rendering (default 3; 0 disables the pre-capture sync)",
+        ),
       yaw: z.number().optional().describe('Camera yaw in degrees, 0 = +Z, 90 = -X (mode:"camera")'),
-      pitch: z.number().optional().describe('Camera pitch in degrees (mode:"camera")'),
+      pitch: z.number().optional().describe('Camera pitch in degrees (mode:"camera"; lookAt takes precedence when both are given)'),
     },
     async handler(args) {
       try {
@@ -176,6 +216,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           const content: CallToolResult["content"] = [];
           const viewMeta: Array<Record<string, unknown>> = [];
           const hints: string[] = [];
+          const maxDistance = maxCameraDistance(player);
           let anySuccess = false;
 
           for (const spec of viewSpecs) {
@@ -197,12 +238,15 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   spec.padding ?? args.padding ?? 1.15,
                   fov,
                   aspect,
+                  maxDistance,
                 );
             let shot: ScreenshotResult | null = null;
+            const syncState: { value: ClientSyncResult | null } = { value: null };
             let attempts = 0;
             try {
-              const takeShot = (f: FramingResult) =>
-                mod.screenshot({
+              const takeShot = async (f: FramingResult) => {
+                syncState.value = await syncClient(mod, f.pos, args.syncTicks ?? 3);
+                return mod.screenshot({
                   pos: f.pos,
                   yaw: f.yaw,
                   pitch: f.pitch,
@@ -212,6 +256,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   maxWidth: args.maxWidth ?? 0,
                   settleTicks: args.settleTicks,
                 });
+              };
               if (isInside) {
                 const retried = await captureInsideRetry(
                   bounds,
@@ -234,6 +279,22 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
             if (!shot) {
               continue;
             }
+            if (!shot.camera.chunkLoaded) {
+              const where = framing.pos.map((value) => value.toFixed(1)).join(", ");
+              viewMeta.push({
+                view: framing.view,
+                position: framing.pos,
+                yaw: framing.yaw,
+                pitch: framing.pitch,
+                error: `camera is in an unloaded chunk at (${where}); the client cannot render it`,
+                camera: shot.camera,
+                clientSynced: syncState.value?.clientSynced ?? null,
+              });
+              hints.push(
+                `${spec.view}: the camera chunk is not loaded at (${where}); move the player closer or reduce padding.`,
+              );
+              continue;
+            }
             anySuccess = true;
             content.push({ type: "image" as const, data: shot.pngBase64, mimeType: "image/png" });
             viewMeta.push({
@@ -248,11 +309,22 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
               height: shot.height,
               attempts,
               camera: shot.camera,
+              cameraChunkLoaded: shot.camera.chunkLoaded,
               cameraWarnings: shot.cameraWarnings,
               allSectionsRendered: shot.allSectionsRendered,
               stalePossible: shot.stalePossible,
+              clientSynced: syncState.value?.clientSynced ?? null,
               warning: shot.warning ?? null,
             });
+            if (framing.clamped) {
+              hints.push(
+                `${spec.view}: the camera was pulled inside the render distance (${maxDistance} blocks); ` +
+                  "the framing may crop the build — move the player closer for a wider shot.",
+              );
+            }
+            if (syncState.value && !syncState.value.clientSynced && syncState.value.note) {
+              hints.push(`${spec.view}: ${syncState.value.note}`);
+            }
             if (shot.allSectionsRendered === false) {
               hints.push(`${spec.view}: some chunk sections were still compiling; retry with a larger settleTicks.`);
             }
@@ -294,6 +366,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         const height = args.height ?? 720;
         const fov = args.fov ?? (isInside ? 75 : player.fov ?? 70);
         const aspect = width / height;
+        const maxDistance = maxCameraDistance(player);
         let bounds: Bounds | null = null;
         let framing: FramingResult | undefined;
         let eye: [number, number, number];
@@ -315,6 +388,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 args.padding ?? 1.15,
                 fov,
                 aspect,
+                maxDistance,
               );
           eye = framing.pos;
           yaw = framing.yaw;
@@ -334,10 +408,12 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         }
 
         let shot: ScreenshotResult | null = null;
+        let sync: ClientSyncResult | null = null;
         let attempts = 0;
         if (isInside && bounds && framing) {
-          const takeShot = (f: FramingResult) =>
-            mod.screenshot({
+          const takeShot = async (f: FramingResult) => {
+            sync = await syncClient(mod, f.pos, args.syncTicks ?? 3);
+            return mod.screenshot({
               pos: f.pos,
               yaw: f.yaw,
               pitch: f.pitch,
@@ -347,6 +423,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
               maxWidth: args.maxWidth ?? 0,
               settleTicks: args.settleTicks,
             });
+          };
           const retried = await captureInsideRetry(
             bounds,
             framing,
@@ -362,10 +439,12 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           attempts = retried.attempts;
           framing = retried.framing;
         } else {
+          sync = await syncClient(mod, eye, args.syncTicks ?? 3);
           shot = await mod.screenshot({
             pos: eye,
             yaw,
             pitch,
+            lookAt: args.lookAt,
             fov: framing ? fov : args.fov,
             width,
             height,
@@ -380,6 +459,14 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         }
         if (!shot) {
           return errorResult("Screenshot failed.");
+        }
+        if (!shot.camera.chunkLoaded) {
+          const where = eye.map((value) => value.toFixed(1)).join(", ");
+          return errorResult(
+            `The camera is in an unloaded chunk at (${where}), so the client cannot render it. ` +
+              `The render distance is ${player.renderDistance ?? "unknown"} chunk(s); ` +
+              "move the player closer to the build, reduce padding, or use a preview instead.",
+          );
         }
         const meta: Record<string, unknown> = {
           mode,
@@ -405,7 +492,10 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           repaused: shot.repaused,
           stalePossible: shot.stalePossible,
           camera: shot.camera,
+          cameraChunkLoaded: shot.camera.chunkLoaded,
           cameraWarnings: shot.cameraWarnings,
+          clientSynced: sync?.clientSynced ?? null,
+          lookAtApplied: Boolean(args.lookAt),
           warning: shot.warning ?? null,
           view: framing?.view ?? "camera",
           corner: framing?.corner ?? null,
@@ -429,8 +519,16 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (isInside && shot.camera.inSolid) {
           hints.push("The interior camera is still inside a solid block after retries; adjust inset or corner.");
         }
-        if (framing && framing.distance > 256) {
+        if (framing?.clamped) {
+          hints.push(
+            `The fitted camera was pulled inside the render distance (${maxDistance} blocks), so the framing may ` +
+              "crop the build; move the player closer for a wider shot.",
+          );
+        } else if (framing && framing.distance > 256) {
           hints.push("The fitted camera is far from the build; chunks may not be loaded around it.");
+        }
+        if (sync && !sync.clientSynced && sync.note) {
+          hints.push(sync.note);
         }
         if (hints.length > 0) {
           meta.hint = hints.join(" ");

@@ -20,7 +20,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 ## 架构
 
-**两端必须同步改、同步重建**：WebSocket 协议版本 12 同时钉在
+**两端必须同步改、同步重建**：WebSocket 协议版本 13 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/core/bridge/constants.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 docs/TECHNICAL.md 的协议说明也要更新。
@@ -36,7 +36,8 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - 推送型消息不占 `requestId`：`jobQueued/jobAccepted/progress/jobDone/jobError/undoDone` 交给 `JobTracker`，
   `event` 交给 `EventHub`。
 - 消息 type：`playerState|status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、
-  `worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
+  `clientSync`（清暂停界面并等待客户端 tick/区块加载）、`worldQuery`、`command`、`survival`、`session`、`events`、
+  `chat`、`jobHistory`、`ping`。
 - 连接健壮性：server 每 15s ping 探测半开连接，断线后 1s→30s 指数退避重连（只重连、不重放请求），请求默认
   15s 超时；mod 侧 `setConnectionLostTimeout(30)`。
 
@@ -48,7 +49,8 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - 入口 `McpForMinecraftClient`：起 WS server、装配 `MessageRouter`，注册 `END_CLIENT_TICK`（`router.tick()`）、
   `JOIN`（重建调色板）、`DISCONNECT`/`CLIENT_STOPPING`（全量复位）
 - `net/`：`McpWebSocketServer`（握手、已认证连接集合、send/broadcast）、`MessageRouter`（纯分发 + 各 service 的
-  构造与 tick/断线/离世界复位）、`Responses`（requestId 与错误信封）、`StatusResponder`（playerState/jobHistory 读模型）
+  构造与 tick/断线/离世界复位）、`Responses`（requestId 与错误信封）、`StatusResponder`（playerState/jobHistory 读模型）、
+  `ClientSyncService`（`clientSync`：关闭暂停界面、等待客户端 tick 与指定区块加载，返回 clientSynced）
 - `jobs/`：`JobIngestion`（分帧累积 → 上限校验 → `JobSafety` → 提交；导出走 `LitematicExporter`）、
   `JobExecutor`（排队/执行/撤销编排，按策略 `opsPerTick`/`decorPerTick` 节流，任务绑定维度）、
   `JobProtocol`（任务事件 JSON 广播）、`JobSafety`/`JobBounds`/`DecorAllowlist`、
@@ -89,8 +91,9 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - `shared/`：`toolkit.ts`（`defineTool`/`ToolDefinition`/audience 分组）/`toolResults.ts`——各能力域工具共用的叶子模块
   （无循环依赖；`ToolCallContext.signal` 把客户端取消传给 `watch_for`）
 - `capabilities/`：`disclosure.ts`（渐进式披露：工具在首次解锁时注册一次，之后按 menu/build/survival 三组
-  enable/disable；主界面启用会话组，在世界内启用建造组，生存组另需生存系游戏模式，`stop_actions` 始终启用；
-  `MCP_MC_EAGER=1` 全量注册且固定）、`register.ts`/`index.ts`（全域工具注册装配点）
+  enable/disable；主界面启用会话组，在世界内启用建造组且解锁后不再因断线/暂停隐藏（`get_status` 的 `resync`
+  可重发 tools/list_changed），生存组另需生存系游戏模式，`stop_actions` 始终启用；`MCP_MC_EAGER=1` 全量注册且固定）、
+  `register.ts`/`index.ts`（全域工具注册装配点）
   - `perception/`：statusTool/queryTools/paletteTool/playerTool（含 `run_command`）/captureTool
   - `build/`：buildTool/guide/delivery/jobTools/terrainTool/terraform/worldSample/helpers + 建造运行时
     （`dsl/` 由 esbuild 打成单 IIFE `vendor/dsl.iife.js`，入口 `dsl/index.js`；`sandbox.ts`/`sandboxCore.ts`/

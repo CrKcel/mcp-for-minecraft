@@ -82,6 +82,14 @@ public final class StatusResponder {
             result.addProperty("windowWidth", windowWidth);
             result.addProperty("windowHeight", windowHeight);
             result.addProperty("aspect", windowHeight <= 0 ? 16.0 / 9.0 : (double) windowWidth / windowHeight);
+            int renderDistance = mc.options.renderDistance().get();
+            if (mc.getSingleplayerServer() != null) {
+                int serverViewDistance = mc.getSingleplayerServer().getPlayerList().getViewDistance();
+                if (serverViewDistance > 0) {
+                    renderDistance = Math.min(renderDistance, serverViewDistance);
+                }
+            }
+            result.addProperty("renderDistance", renderDistance);
         }
         result.addProperty("paused", mc.isPaused());
         result.addProperty("litematica", LitematicaCompat.isLoaded());

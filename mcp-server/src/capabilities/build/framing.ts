@@ -13,6 +13,8 @@ export interface FramingResult {
   center: [number, number, number];
   view: ViewDirection;
   corner?: Exclude<InsideCorner, "auto">;
+  /** True when maxDistance pulled the camera closer than the fitted distance. */
+  clamped?: boolean;
 }
 
 export interface InsideOptions {
@@ -38,6 +40,7 @@ export function computeFraming(
   padding: number,
   fovDeg: number,
   aspect: number,
+  maxDistance?: number,
 ): FramingResult {
   if (!Number.isFinite(padding) || padding < 1) {
     throw new Error(`padding must be a finite number >= 1, got ${padding}`);
@@ -61,7 +64,14 @@ export function computeFraming(
   const vFov = (fovDeg * Math.PI) / 180;
   const hFov = 2 * Math.atan(Math.tan(vFov / 2) * Math.max(0.1, aspect));
   const minFov = Math.min(vFov, hFov);
-  const distance = Math.max(1.5, (padding * radius) / Math.max(0.01, Math.sin(minFov / 2)));
+  const fittedDistance = Math.max(1.5, (padding * radius) / Math.max(0.01, Math.sin(minFov / 2)));
+  // Never place the camera outside the client's loaded/render distance: an
+  // unloaded chunk renders as plain terrain and the capture is useless.
+  const distance =
+    maxDistance !== undefined && Number.isFinite(maxDistance) && maxDistance > 0
+      ? Math.min(fittedDistance, Math.max(1.5, maxDistance))
+      : fittedDistance;
+  const clamped = distance < fittedDistance - 1e-6;
 
   const direction = DIRECTIONS[view];
   const pos: [number, number, number] = [
@@ -84,6 +94,7 @@ export function computeFraming(
     radius: Number(radius.toFixed(3)),
     center: center.map((value) => Number(value.toFixed(3))) as [number, number, number],
     view,
+    clamped,
   };
 }
 

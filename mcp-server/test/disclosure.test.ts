@@ -17,6 +17,7 @@ interface FakeHandle {
 
 function fakeServer() {
   const registered = new Map<string, FakeHandle>();
+  let toolListChanges = 0;
   const server = {
     registerTool(name: string): FakeHandle {
       const handle: FakeHandle = {
@@ -32,8 +33,15 @@ function fakeServer() {
       registered.set(name, handle);
       return handle;
     },
+    sendToolListChanged() {
+      toolListChanges++;
+    },
   };
-  return { server: server as unknown as McpServer, registered };
+  return {
+    server: server as unknown as McpServer,
+    registered,
+    toolListChanges: () => toolListChanges,
+  };
 }
 
 const basePlayer: PlayerState = {
@@ -97,7 +105,11 @@ test("reconnect at the title screen restores the session toolkit", async () => {
 
   controller.onStatusUnlocked(player);
   controller.onDisconnect();
-  assert.deepEqual(stateEnabled(registered), [], "bridge loss must hide all tools");
+  assert.deepEqual(
+    stateEnabled(registered),
+    [],
+    "bridge loss hides the title-screen toolkit; build tools were never enabled without a world",
+  );
 
   controller.onReconnect();
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -148,7 +160,9 @@ test("disconnect disables everything; reconnect re-checks the game mode", async 
 
   controller.onStatusUnlocked(player);
   controller.onDisconnect();
-  assert.deepEqual(stateEnabled(registered), [], "bridge loss must hide all world tools");
+  const disconnected = stateEnabled(registered);
+  assert.ok(disconnected.includes("run_build_script"), "build tools stay registered after a bridge drop");
+  assert.ok(!disconnected.includes("get_survival_state"), "survival tools hide while the bridge is down");
 
   player = { ...basePlayer, gameMode: "creative" };
   controller.onReconnect();
@@ -169,6 +183,45 @@ test("eager mode registers the full fixed list and ignores disconnects", () => {
   assert.ok(all.includes("get_survival_state"), "eager clients cannot handle list changes, so everything stays on");
   controller.onDisconnect();
   assert.equal(stateEnabled(registered).length, all.length);
+});
+
+test("get_status resync re-sends the tool-list change notification", async () => {
+  const registered = new Map<string, FakeHandle>();
+  const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+  let toolListChanges = 0;
+  const server = {
+    registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
+      handlers.set(name, handler as (args: Record<string, unknown>) => Promise<unknown>);
+      const handle: FakeHandle = {
+        name,
+        enabled: true,
+        enable() {
+          handle.enabled = true;
+        },
+        disable() {
+          handle.enabled = false;
+        },
+      };
+      registered.set(name, handle);
+      return handle;
+    },
+    sendToolListChanged() {
+      toolListChanges++;
+    },
+  } as unknown as McpServer;
+  const mod = modWithPlayer(() => basePlayer);
+  const controller = new DisclosureController(server, mod);
+  registerStatusTool(server, mod, (player) => controller.onStatusUnlocked(player), false, () => controller.resync());
+
+  // Tools must be registered before resync can notify.
+  const first = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
+  assert.equal(JSON.parse(first.content[0].text).toolListResynced, undefined);
+
+  const result = (await handlers.get("get_status")!({ resync: true })) as { content: Array<{ text: string }> };
+  const status = JSON.parse(result.content[0].text);
+  assert.equal(status.toolListResynced, true);
+  assert.equal(toolListChanges, 1);
+  assert.ok(stateEnabled(registered).includes("run_build_script"));
 });
 
 test("get_status reports the game mode and a mode-filtered tool summary", async () => {

@@ -68,6 +68,24 @@ public final class GamePauseGuard {
         }
     }
 
+    /**
+     * Releases the hold without restoring a screen the guard had to close. Used by
+     * explicit client-sync requests: the caller wants the pause menu to stay closed
+     * so the game keeps ticking and the view refreshes; restoring it would re-pause
+     * the server immediately and make screenshots stale again. The pause-on-lost-focus
+     * option is still restored after the linger period.
+     */
+    public void releaseWithoutRestore() {
+        if (holds == 0) {
+            return;
+        }
+        holds--;
+        if (holds == 0) {
+            suppressedScreen = null;
+            releaseAt = ticks + LINGER_TICKS;
+        }
+    }
+
     public void tick() {
         ticks++;
         if (suppressed && holds == 0 && ticks >= releaseAt) {

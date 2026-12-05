@@ -80,6 +80,9 @@ export function playerOverlap(bbox: Bounds | null, player: PlayerState, ops: Op[
 
   let opsInBox = 0;
   let airOpsInBox = 0;
+  // Per-op test instead of the whole bbox: a player flying above a wide build
+  // shares the bbox columns but no actual block, and used to trigger the
+  // "overlaps the player" warning anyway.
   for (const op of ops) {
     const x1 = op.x;
     const y1 = op.y;
@@ -102,7 +105,7 @@ export function playerOverlap(bbox: Bounds | null, player: PlayerState, ops: Op[
       airOpsInBox++;
     }
   }
-  return { intersects, opsInBox, airOpsInBox };
+  return { intersects: opsInBox > 0, opsInBox, airOpsInBox };
 }
 
 export function dryRunWarnings(summary: OpSummary, overlap: PlayerOverlap): string[] {

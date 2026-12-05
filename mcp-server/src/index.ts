@@ -54,7 +54,13 @@ const server = new McpServer(
 );
 
 const disclosure = new DisclosureController(server, mod, eagerTools);
-registerStatusTool(server, mod, (player) => disclosure.onStatusUnlocked(player), eagerTools);
+registerStatusTool(
+  server,
+  mod,
+  (player) => disclosure.onStatusUnlocked(player),
+  eagerTools,
+  () => disclosure.resync(),
+);
 disclosure.startEager();
 mod.onDisconnect(() => disclosure.onDisconnect());
 mod.onReconnect(() => disclosure.onReconnect());
