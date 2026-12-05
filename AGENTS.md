@@ -20,7 +20,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 ## 架构
 
-**两端必须同步改、同步重建**：WebSocket 协议版本 15 同时钉在
+**两端必须同步改、同步重建**：WebSocket 协议版本 16 同时钉在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/core/bridge/constants.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 docs/TECHNICAL.md 的协议说明也要更新。

@@ -14,6 +14,7 @@ import { formatCuboidView, mergeCuboids } from "./spatial/cuboidMerge.js";
 import { renderAsciiSlices } from "./spatial/asciiSlices.js";
 import { renderTerrainAsciiMap } from "./spatial/terrainMap.js";
 import { formatSpaceCavities, formatSpaceRadar } from "./spatial/spaceFormat.js";
+import { analyzeStructure, formatStructureAnalysis } from "./spatial/structureAnalysis.js";
 
 const COMPACT_FETCH_LIMIT = 262_144;
 
@@ -51,12 +52,13 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
     summary: "Inspect blocks as 3D cuboid boxes, 2D ASCII slices, counts summary, or raw hits with SNBT.",
     description:
       'Inspect blocks in an inclusive cuboid region. Views: "boxes" (default, 3D cuboid primitives), ' +
-      '"slices" (2D ASCII plan/cross-sections), "summary" (block/state counts only), or "raw" (per-block hits + optional block entity SNBT).',
+      '"slices" (2D ASCII plan/cross-sections), "structure" (floors, facades, openings, part materials), ' +
+      '"summary" (block/state counts only), or "raw" (per-block hits + optional block entity SNBT).',
     inputSchema: {
       from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
       to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
       view: z
-        .enum(["boxes", "slices", "summary", "raw"])
+        .enum(["boxes", "slices", "structure", "summary", "raw"])
         .optional()
         .describe('Output representation (default "boxes", or "raw" when includeData:true)'),
       filter: z
@@ -134,7 +136,7 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
           });
         }
 
-        if (view === "boxes" || view === "slices") {
+        if (view === "boxes" || view === "slices" || view === "structure") {
           const result = (await mod.worldQuery({
             kind: "blocks",
             from: args.from,
@@ -147,6 +149,21 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
           const hints = collectBlockHints(result);
           const blockTable = result.blockTable ?? [];
           const cells = result.cells ?? [];
+
+          if (view === "structure") {
+            const analysis = analyzeStructure({
+              from: result.from,
+              to: result.to,
+              blockTable,
+              cells,
+            });
+            return textResult({
+              kind: "structureAnalysis",
+              summary: formatStructureAnalysis(analysis),
+              ...analysis,
+              ...(hints.length > 0 ? { hint: hints.join(" ") } : {}),
+            });
+          }
 
           let body: string;
           if (view === "boxes") {

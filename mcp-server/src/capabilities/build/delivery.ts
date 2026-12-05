@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { dryRunWarnings, playerOverlap, summarizeOps } from "./diagnostics.js";
 import { writeHtmlPreview } from "./htmlPreview.js";
 import type { ModClient } from "../../core/modClient.js";
-import { renderIsometric } from "./preview/render.js";
+import { renderIsometric, type PreviewClip, type PreviewDiffMode } from "./preview/render.js";
 import type { SandboxResult } from "./sandbox.js";
 import { errorResult, textResult } from "../../shared/toolResults.js";
 import type { Op, Palette } from "../../core/domain.js";
@@ -44,6 +44,8 @@ interface BuildDeliveryOptions {
     focus?: { from: [number, number, number]; to: [number, number, number] };
     context?: boolean;
     contextRadius?: number;
+    diff?: PreviewDiffMode;
+    clip?: PreviewClip;
   };
   jobTimeoutSeconds?: number;
   exportLitematic?: boolean;
@@ -232,6 +234,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       yaw: preview.yaw,
       focus: previewFocus,
       contextOps,
+      diffMode: preview.diff ?? "none",
+      clip: preview.clip,
     });
     const previewFile = writePreviewFile(rendered.png, String(rendered.view));
     const htmlPreview = preview.html
@@ -262,6 +266,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
         visibleBlocks: rendered.visibleBlocks,
         totalBlocks: rendered.totalBlocks,
         contextBlocks: rendered.contextBlocks,
+        ...(rendered.diff ? { diff: rendered.diff } : {}),
+        ...(preview.clip ? { clip: preview.clip } : {}),
         file: previewFile,
       },
       htmlPreview,

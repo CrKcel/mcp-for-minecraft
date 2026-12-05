@@ -28,6 +28,7 @@ export interface AutoStateStats {
   connections: number;
   blocksChanged: number;
   boundarySensitive: number;
+  boundaryRepaired?: number;
   warnings: string[];
 }
 
@@ -35,6 +36,7 @@ export interface StateSolverOptions {
   palette: Palette;
   world?: WorldSample | null;
   autoState?: boolean;
+  repairBoundary?: boolean;
   bbox?: Bounds | null;
 }
 
@@ -89,6 +91,8 @@ function keyOf(x: number, y: number, z: number): string {
 function buildSources(ops: Op[], world: WorldSample | null | undefined): {
   source: StateSource;
   contextSize: number;
+  opMap: Map<string, Op>;
+  context: Map<string, string>;
 } {
   const opMap = new Map<string, Op>();
   for (const op of ops) {
@@ -130,7 +134,7 @@ function buildSources(ops: Op[], world: WorldSample | null | undefined): {
       return parsed;
     },
   };
-  return { source, contextSize: context.size };
+  return { source, contextSize: context.size, opMap, context };
 }
 
 export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateStats {
@@ -149,7 +153,7 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
   for (const entry of options.palette.blocks) {
     paletteById.set(entry.id, entry);
   }
-  const { source, contextSize } = buildSources(ops, options.world);
+  const { source, contextSize, opMap, context } = buildSources(ops, options.world);
   const bbox = options.bbox ?? null;
 
   let shapeChanges = 0;
@@ -356,6 +360,27 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
   stats.connections = connectionChanges;
   stats.blocksChanged = shapeChanges + connectionChanges;
 
+  if (options.repairBoundary && contextSize > 0) {
+    const repaired = repairBoundaryNeighbors(ops, opMap, context, source, paletteById);
+    if (repaired > 0) {
+      stats.boundaryRepaired = repaired;
+      stats.blocksChanged += repaired;
+      if (bbox) {
+        for (let i = ops.length - repaired; i < ops.length; i++) {
+          const op = ops[i];
+          if (op.x < bbox.minX) bbox.minX = op.x;
+          if (op.x > bbox.maxX) bbox.maxX = op.x;
+          if (op.y < bbox.minY) bbox.minY = op.y;
+          if (op.y > bbox.maxY) bbox.maxY = op.y;
+          if (op.z < bbox.minZ) bbox.minZ = op.z;
+          if (op.z > bbox.maxZ) bbox.maxZ = op.z;
+        }
+      }
+    } else {
+      stats.boundaryRepaired = 0;
+    }
+  }
+
   if (stats.boundarySensitive > 0) {
     stats.warnings.push(
       `${stats.boundarySensitive} shape/connection-sensitive block(s) sit on the job boundary; ` +
@@ -364,6 +389,166 @@ export function solveStates(ops: Op[], options: StateSolverOptions): AutoStateSt
   }
 
   return stats;
+}
+
+const NEIGHBORS_6: ReadonlyArray<[number, number, number]> = [
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+];
+
+function repairBoundaryNeighbors(
+  ops: Op[],
+  opMap: Map<string, Op>,
+  context: Map<string, string>,
+  source: StateSource,
+  paletteById: Map<string, PaletteEntry>,
+): number {
+  const candidates = new Map<string, [number, number, number]>();
+  for (const op of ops) {
+    for (const [dx, dy, dz] of NEIGHBORS_6) {
+      const nx = op.x + dx;
+      const ny = op.y + dy;
+      const nz = op.z + dz;
+      const key = keyOf(nx, ny, nz);
+      if (opMap.has(key) || candidates.has(key)) continue;
+      if (context.has(key)) {
+        candidates.set(key, [nx, ny, nz]);
+      }
+    }
+  }
+
+  let repaired = 0;
+  for (const [key, [x, y, z]] of candidates) {
+    const origSpec = context.get(key);
+    if (!origSpec) continue;
+    const parsed = parseStateSpec(origSpec);
+    if (!parsed) continue;
+    const base = parsed.base;
+    const entry = paletteById.get(base);
+    if (!entry) continue;
+
+    const stairBlock = isStairs(entry, base);
+    const gateBlock = isFenceGate(entry, base);
+    const wallBlock = isWall(entry, base);
+    const fenceBlock = isFence(entry, base);
+    const paneBlock = isPane(base);
+    const barsBlock = isBars(base);
+    const kind = wallBlock ? "wall" : fenceBlock ? "fence" : paneBlock ? "pane" : barsBlock ? "bars" : null;
+    if (!stairBlock && !gateBlock && !kind) continue;
+
+    const nextProps: Record<string, string> = { ...parsed.props };
+
+    if (stairBlock) {
+      const facing = horizontalFacing(nextProps.facing);
+      const half = halfOf(parsed);
+      const shape = stairShape(source, paletteById, x, y, z, facing, half);
+      if (shape && schemaAllows(entry, "shape", shape)) {
+        nextProps.shape = shape;
+      }
+    }
+
+    if (gateBlock) {
+      const facing = horizontalFacing(nextProps.facing);
+      const axis = axisOf(facing);
+      const sides: Dir[] = axis === "x" ? ["north", "south"] : ["east", "west"];
+      let inWall = false;
+      for (const side of sides) {
+        const [dx, dz] = DELTA[side];
+        const neighbor = source.get(x + dx, y, z + dz);
+        if (neighbor && isWall(paletteById.get(neighbor.base), neighbor.base)) {
+          inWall = true;
+          break;
+        }
+      }
+      const val = inWall ? "true" : "false";
+      if (schemaAllows(entry, "in_wall", val)) {
+        nextProps.in_wall = val;
+      }
+    }
+
+    if (kind) {
+      const aboveSelf = source.get(x, y + 1, z);
+      const aboveSelfEntry = aboveSelf ? paletteById.get(aboveSelf.base) : undefined;
+      const coveredAbove = !!(
+        aboveSelf &&
+        (isFullBlock(aboveSelfEntry, aboveSelf.base) ||
+          isWall(aboveSelfEntry, aboveSelf.base) ||
+          isFence(aboveSelfEntry, aboveSelf.base) ||
+          isPane(aboveSelf.base) ||
+          isBars(aboveSelf.base))
+      );
+
+      for (const dir of DIRS) {
+        const [dx, dz] = DELTA[dir];
+        const neighbor = source.get(x + dx, y, z + dz);
+        const neighborEntry = neighbor ? paletteById.get(neighbor.base) : undefined;
+        let connect = false;
+        if (neighbor) {
+          if (kind === "fence") {
+            connect =
+              isFence(neighborEntry, neighbor.base) ||
+              (isFenceGate(neighborEntry, neighbor.base) &&
+                axisOf(horizontalFacing(neighbor.props.facing)) !== axisOf(dir)) ||
+              isFullBlock(neighborEntry, neighbor.base);
+          } else if (kind === "wall") {
+            connect =
+              isWall(neighborEntry, neighbor.base) ||
+              (isFenceGate(neighborEntry, neighbor.base) &&
+                axisOf(horizontalFacing(neighbor.props.facing)) !== axisOf(dir)) ||
+              isBars(neighbor.base) ||
+              isFullBlock(neighborEntry, neighbor.base);
+          } else {
+            connect =
+              isPane(neighbor.base) ||
+              isBars(neighbor.base) ||
+              neighbor.base === base ||
+              isGlassBlock(neighbor.base) ||
+              isFullBlock(neighborEntry, neighbor.base);
+          }
+        }
+        if (kind === "wall") {
+          const val = !connect ? "none" : coveredAbove ? "tall" : "low";
+          if (schemaAllows(entry, dir, val)) {
+            nextProps[dir] = val;
+          } else if (schemaAllows(entry, dir, connect ? "low" : "none")) {
+            nextProps[dir] = connect ? "low" : "none";
+          }
+        } else {
+          const val = connect ? "true" : "false";
+          if (schemaAllows(entry, dir, val)) {
+            nextProps[dir] = val;
+          }
+        }
+      }
+
+      if (kind === "wall") {
+        const above = source.get(x, y + 1, z);
+        const wallAbove = !!(above && isWall(paletteById.get(above.base), above.base));
+        const conn = (d: Dir) => nextProps[d] !== undefined && nextProps[d] !== "none" && nextProps[d] !== "false";
+        const straightLine =
+          (conn("north") && conn("south") && !conn("east") && !conn("west")) ||
+          (conn("east") && conn("west") && !conn("north") && !conn("south"));
+        const fourWay = conn("north") && conn("south") && conn("east") && conn("west");
+        const up = wallAbove || !(straightLine || fourWay);
+        const upVal = up ? "true" : "false";
+        if (schemaAllows(entry, "up", upVal)) {
+          nextProps.up = upVal;
+        }
+      }
+    }
+
+    const origCanon = formatState(base, parsed.props);
+    const nextCanon = formatState(base, nextProps);
+    if (nextCanon !== origCanon) {
+      ops.push({ x, y, z, block: nextCanon });
+      repaired++;
+    }
+  }
+  return repaired;
 }
 
 function stairShape(

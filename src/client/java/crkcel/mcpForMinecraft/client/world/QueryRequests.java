@@ -55,7 +55,8 @@ final class QueryRequests {
             boolean includeData,
             String entityType,
             boolean includeNbt,
-            boolean compact) {
+            boolean compact,
+            boolean includeBlockEntities) {
     }
 
     static final class QueryException extends RuntimeException {
@@ -120,8 +121,12 @@ final class QueryRequests {
         int maxScanDepth = message.has("maxScanDepth")
                 ? Math.clamp(message.get("maxScanDepth").getAsInt(), 16, 256)
                 : TerrainSampler.DEFAULT_SCAN_DEPTH;
+        boolean includeLayers = message.has("includeLayers") && message.get("includeLayers").getAsBoolean();
+        int maxLayers = message.has("maxLayers")
+                ? Math.clamp(message.get("maxLayers").getAsInt(), 1, TerrainSampler.MAX_LAYERS)
+                : TerrainSampler.DEFAULT_MAX_LAYERS;
         TerrainSampler.Request request = new TerrainSampler.Request(
-                x1, z1, x2, z2, step, maxSamples, includeBiome, maxScanDepth);
+                x1, z1, x2, z2, step, maxSamples, includeBiome, maxScanDepth, includeLayers, maxLayers);
         try {
             TerrainSampler.plan(request);
         } catch (IllegalArgumentException e) {
@@ -151,7 +156,7 @@ final class QueryRequests {
             boolean includeTopBlock = !message.has("includeTopBlock") || message.get("includeTopBlock").getAsBoolean();
             return new QuerySpec(
                     kind, x1, level.getMinY(), z1, x2, level.getMaxY(), z2, false,
-                    List.of(), true, 0, false, type, includeTopBlock, false, null, false, false);
+                    List.of(), true, 0, false, type, includeTopBlock, false, null, false, false, false);
         }
 
         if ("entities".equals(kind)) {
@@ -199,7 +204,7 @@ final class QueryRequests {
             return new QuerySpec(
                     kind, x1, y1, z1, x2, y2, z2, clampedY,
                     List.of(), true, limit, false,
-                    Heightmap.Types.WORLD_SURFACE, false, false, entityType, includeNbt, false);
+                    Heightmap.Types.WORLD_SURFACE, false, false, entityType, includeNbt, false, false);
         }
 
         int[] from = readInts(message, "from", 3);
@@ -236,6 +241,7 @@ final class QueryRequests {
         boolean summary = message.has("summary") && message.get("summary").getAsBoolean();
         boolean compact = message.has("compact") && message.get("compact").getAsBoolean();
         boolean includeData = !compact && message.has("includeData") && message.get("includeData").getAsBoolean();
+        boolean includeBlockEntities = message.has("includeBlockEntities") && message.get("includeBlockEntities").getAsBoolean();
         if (message.has("limit")) {
             int max = compact ? MAX_COMPACT_RETURNED : MAX_RETURNED;
             int min = summary ? 0 : 1;
@@ -247,7 +253,7 @@ final class QueryRequests {
         return new QuerySpec(
                 kind, x1, y1, z1, x2, y2, z2, clampedY,
                 filters, skipAir, limit, summary, Heightmap.Types.WORLD_SURFACE, false,
-                includeData, null, false, compact);
+                includeData, null, false, compact, includeBlockEntities);
     }
 
     static SpaceAnalyzer.RadarRequest parseRadarRequest(JsonObject message, int defaultX, int defaultY, int defaultZ, Level level) {

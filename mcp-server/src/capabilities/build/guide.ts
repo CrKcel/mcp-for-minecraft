@@ -198,7 +198,41 @@ Terrain example (with worldSample.terrain covering the region + edgeBlend):
     y: o.y, edgeBlend: 4, clearAbove: 6,
     layers: {top:"grass_block", filler:"dirt", deep:"stone"}
   });
-  b.log("levelled " + stats.modified + " columns");`;
+  b.log("levelled " + stats.modified + " columns");
+
+World Overlay, Masks & Minimal Diff (when worldSample.blocks is provided):
+  b.peek(pos) -> block spec | null   // reads script writes first, then worldSample.blocks
+  b.isAir(pos) / b.isSolid(pos) / b.isFluid(pos)
+  b.withMask(mask, fn)               // mask: "onlyAir" | "replace" | "keep" | {onlyAir?, replace?, keep?, inside?, predicate?, allowBlockEntities?} | (existing, pos)=>bool
+  b.diffOnly(bool)                   // auto-prune ops identical to worldSample.blocks (default true)
+  world.blockEntities() / world.isBlockEntity(pos)
+  b.allowOverwriteBlockEntities(bool) // default false: refuses accidental overwrite of chests/signs/etc.
+
+Composable Heightfield Pipeline:
+  const hf = b.heightfield({from?, to?, source?:"terrain"|"heightmap"|"flat", baseY?:64});
+  hf.raise(dy, opts?).lower(dy, opts?).set(y, opts?).noise({amplitude, scale?, octaves?, seed?})
+    .terrace({step, sharpness?, offset?}).smooth({iterations?, radius?}).clamp(minY, maxY)
+    .path(points, {width?, bankWidth?, depth?, targetY?}).map((y, x, z, initY)=>y);
+  hf.get(x,z) / hf.heightAt(x,z) / hf.slope(x,z) / hf.aspect(x,z)
+  hf.apply({top?, sub?, subDepth?, fill?, cliff?, cliffSlope?, snowY?, beachY?, waterY?, layers?, clearAbove?})
+
+3D SDF & Tunnel Carving:
+  b.sdf.sphere/box/cylinder/capsule/plane/torus(...)
+  b.sdf.union/intersect/subtract/smoothUnion/smoothSubtract/noiseWarp/shell/translate/scale(...)
+  b.sdf.sample(field, from, to, blockOrFn, {threshold?, shellOnly?, shellThickness?})
+  b.carveTunnel({points, radius?, height?, shape?:"arch"|"circle"|"box", smooth?, noise?, lining?, floor?, lights?})
+
+Terrain Coupling, Remodeling & Prefabs:
+  b.foundation({from, to, y?, style?:"solid"|"piers"|"skirt"|"retaining", material?, spacing?, heightfield?, maxDepth?, embed?})
+  b.onSurface(x, z, (pos, surfaceY)=>{}, {heightfield?, offsetY?:1})
+  b.drapePath(points, {width?, material?, border?, support?, clearHeight?, heightfield?})
+  b.retheme(from, to, mappingOrFamilyPairOrFn, {preserveState?:true})
+  b.cutOpening({at, width, height, depth?, facing?, shape?:"rect"|"arch", frame?, sill?, fill?:"air"})
+  world.selectConnected(seed, {mode?:"same"|"exact"|"nonAir"|"predicate", connectivity?:6|26, maxBlocks?, bounds?})
+  world.analyzeStructure(from?, to?) // floors, facade planes, bbox
+  world.terrainLayers(x, z)          // multi-layer surfaces when worldSample.terrain.includeLayers:true
+  b.prefabs() / b.prefab(name) / b.placePrefab(name, pos, {rotate?, mirror?, anchor?:"corner"|"center", replace?})
+  // run_build_script options: repairBoundary:true, previewDiff:"highlight"|"only", previewClip:{axis,min?,max?}, prefabs:{name:path}`;
 
 export function guideToolDefinitions(_mod: ModClient): ToolDefinition[] {
   return [

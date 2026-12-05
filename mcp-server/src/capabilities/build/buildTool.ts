@@ -5,6 +5,8 @@ import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { ensureUsable, errorResult, requireInWorld, requireWorld } from "../../shared/toolResults.js";
 import { deliverBuildResult } from "./delivery.js";
 import { fetchWorldSample } from "./worldSample.js";
+import { loadPrefabFile } from "./prefab.js";
+import type { PrefabData } from "../../core/domain.js";
 
 export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
   return [
@@ -64,6 +66,10 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
         .boolean()
         .optional()
         .describe("Auto-connect stairs/fences/walls/panes (default true)"),
+      repairBoundary: z
+        .boolean()
+        .optional()
+        .describe("Also repair existing neighbor stair/fence/wall/pane states 1 block outside edits (requires worldSample.blocks)"),
       previewFocus: z
         .object({
           from: z.tuple([z.number().int(), z.number().int(), z.number().int()]),
@@ -82,6 +88,18 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
         .max(32)
         .optional()
         .describe("Context padding in blocks (default 4)"),
+      previewDiff: z
+        .enum(["none", "highlight", "only"])
+        .optional()
+        .describe('Diff highlight mode in mode:"preview" (green=added, amber=replaced, red=removed)'),
+      previewClip: z
+        .object({
+          axis: z.enum(["x", "y", "z"]),
+          min: z.number().int().optional(),
+          max: z.number().int().optional(),
+        })
+        .optional()
+        .describe('Section cut clip plane in mode:"preview"'),
       worldSample: z
         .object({
           heightmap: z
@@ -101,6 +119,10 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
               from: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("Start [x,y,z]"),
               to: z.tuple([z.number().int(), z.number().int(), z.number().int()]).describe("End [x,y,z]"),
               includeAir: z.boolean().optional().describe("Default false"),
+              includeBlockEntities: z
+                .boolean()
+                .optional()
+                .describe("Track block entities for overwrite protection (default true)"),
               limit: z
                 .number()
                 .int()
@@ -141,12 +163,27 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
                 .max(256)
                 .optional()
                 .describe("Max scan depth below surface (default 96)"),
+              includeLayers: z
+                .boolean()
+                .optional()
+                .describe("Detect multi-layer surfaces (overhangs, caves, bridges; default false)"),
+              maxLayers: z
+                .number()
+                .int()
+                .min(1)
+                .max(8)
+                .optional()
+                .describe("Max surface layers per column when includeLayers:true (default 4)"),
             })
             .optional()
             .describe("Prefetch ground data as world.groundY/surface/waterDepth/biome and b.terrain.*"),
         })
         .optional()
         .describe("Prefetch world data for the script"),
+      prefabs: z
+        .record(z.string(), z.string())
+        .optional()
+        .describe("Import local .nbt / .litematic files as named prefabs for b.placePrefab(name, pos, opts)"),
     },
     async handler(args) {
       try {
@@ -169,6 +206,12 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
         }
         if (args.previewYaw !== undefined && !wantsPreview) {
           return errorResult('previewYaw requires mode:"preview".');
+        }
+        if (args.previewDiff !== undefined && !wantsPreview) {
+          return errorResult('previewDiff requires mode:"preview".');
+        }
+        if (args.previewClip !== undefined && !wantsPreview) {
+          return errorResult('previewClip requires mode:"preview".');
         }
         if (args.litematicName && !wantsExport) {
           return errorResult('litematicName requires mode:"export".');
@@ -198,6 +241,17 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
           return errorResult(fetched.error);
         }
         const { worldSample, sampleWarnings, blockSampleMeta, terrainSampleMeta } = fetched;
+        let loadedPrefabs: Record<string, PrefabData> | undefined;
+        if (args.prefabs && Object.keys(args.prefabs).length > 0) {
+          loadedPrefabs = {};
+          for (const [alias, filePath] of Object.entries(args.prefabs)) {
+            try {
+              loadedPrefabs[alias] = loadPrefabFile(filePath, alias);
+            } catch (error) {
+              return errorResult(`Failed to load prefab '${alias}' (${filePath}): ${(error as Error).message}`);
+            }
+          }
+        }
         let result;
         try {
           result = await runBuildScript(args.script, {
@@ -205,9 +259,11 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
             palette,
             anchor: args.anchor,
             world: worldSample,
+            prefabs: loadedPrefabs,
             timeoutMs: (args.scriptTimeoutSeconds ?? 20) * 1000,
             maxOps: args.maxOps ?? 500_000,
             autoState: args.autoState ?? true,
+            repairBoundary: args.repairBoundary ?? false,
           });
         } catch (error) {
           return errorResult(`Script failed: ${(error as Error).message}`);
@@ -244,6 +300,8 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
                 focus: args.previewFocus,
                 context: args.previewContext ?? true,
                 contextRadius: args.previewContextRadius,
+                diff: args.previewDiff,
+                clip: args.previewClip,
               }
             : undefined,
           verbose: args.verbose ?? false,

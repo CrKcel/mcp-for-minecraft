@@ -178,6 +178,7 @@ export function terrainSampleFromResult(result: TerrainQueryResult): TerrainSamp
     blockTable: result.blockTable,
     ...(result.biomeIdx ? { biomeIdx: result.biomeIdx } : {}),
     ...(result.biomeTable ? { biomeTable: result.biomeTable } : {}),
+    ...(result.layers ? { layers: result.layers } : {}),
     worldMinY: result.minY,
     worldMaxY: result.maxY,
     coverage: {

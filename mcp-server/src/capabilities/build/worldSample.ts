@@ -20,6 +20,7 @@ export interface WorldSampleRequest {
     from: [number, number, number];
     to: [number, number, number];
     includeAir?: boolean;
+    includeBlockEntities?: boolean;
     limit?: number;
     filter?: string | string[];
   };
@@ -30,6 +31,8 @@ export interface WorldSampleRequest {
     maxSamples?: number;
     includeBiome?: boolean;
     maxScanDepth?: number;
+    includeLayers?: boolean;
+    maxLayers?: number;
   };
 }
 
@@ -82,6 +85,7 @@ export async function fetchWorldSample(
         to: blockRequest.to,
         skipAir: !blockRequest.includeAir,
         compact: true,
+        includeBlockEntities: blockRequest.includeBlockEntities !== false,
         limit: blockRequest.limit ?? 65_536,
         filter: blockRequest.filter,
       })) as BlockQueryResult;

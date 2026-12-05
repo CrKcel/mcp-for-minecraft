@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { solveStates, type AutoStateStats } from "./stateSolver.js";
 import { validateTerrainSample } from "./terrain.js";
-import type { Bounds, DataOp, EntityOp, Op, Palette, WorldSample } from "../../core/domain.js";
+import type { Bounds, DataOp, EntityOp, Op, Palette, PrefabData, WorldSample } from "../../core/domain.js";
 import type { PlayerState } from "../../core/protocol.js";
 
 let threeSource: string | null | undefined;
@@ -42,14 +42,18 @@ export interface SandboxOptions {
   palette: Palette;
   anchor?: [number, number, number];
   world?: WorldSample | null;
+  prefabs?: Record<string, PrefabData> | null;
   timeoutMs?: number;
   maxOps?: number;
   autoState?: boolean;
+  repairBoundary?: boolean;
 }
 
 export interface SandboxStats {
   duplicateWrites: number;
   internalOverwrites: number;
+  unchangedSkipped?: number;
+  maskedSkips?: number;
   ops: number;
   maxOps: number;
   dataOps?: number;
@@ -109,6 +113,7 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   };
   const anchor = options.anchor ?? null;
   const world = options.world ?? null;
+  const prefabs = options.prefabs ?? null;
   if (world?.terrain) {
     validateTerrainSample(world.terrain);
   }
@@ -117,6 +122,7 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
       `globalThis.__palette = ${JSON.stringify(paletteData)};` +
       `globalThis.__anchor = ${JSON.stringify(anchor)};` +
       `globalThis.__world = ${JSON.stringify(world)};` +
+      `globalThis.__prefabs = ${JSON.stringify(prefabs)};` +
       `globalThis.__maxOps = ${maxOps};`,
     context,
     { timeout: 5000 },
@@ -237,6 +243,7 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
     palette: options.palette,
     world: options.world,
     autoState: options.autoState,
+    repairBoundary: options.repairBoundary,
     bbox: parsed.bbox,
   });
   if (scriptError) {

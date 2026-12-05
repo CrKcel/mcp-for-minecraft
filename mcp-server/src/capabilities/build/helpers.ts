@@ -146,6 +146,8 @@ export function compactToSample(result: BlockQueryResult): CompactBlockSample | 
     to: result.to,
     blockTable: result.blockTable,
     cells: result.cells,
+    ...(result.truncated !== undefined ? { truncated: result.truncated } : {}),
+    ...(result.blockEntities ? { blockEntities: result.blockEntities } : {}),
   };
 }
 

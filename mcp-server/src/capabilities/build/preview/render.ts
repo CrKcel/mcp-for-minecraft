@@ -10,6 +10,19 @@ import { encodePng } from "./png.js";
  * front, 45 = iso, 90 = east, 180 = back, 270 = west) overrides the preset.
  */
 export type PreviewView = "iso" | "front" | "back" | "east" | "west" | "top";
+export type PreviewDiffMode = "none" | "highlight" | "only";
+
+export interface PreviewClip {
+  axis: "x" | "y" | "z";
+  min?: number;
+  max?: number;
+}
+
+export interface PreviewDiffStats {
+  added: number;
+  replaced: number;
+  removed: number;
+}
 
 export interface PreviewOptions {
   size?: number;
@@ -20,6 +33,9 @@ export interface PreviewOptions {
   focus?: Bounds;
   contextOps?: Op[];
   dimContext?: boolean;
+  diffMode?: PreviewDiffMode;
+  beforeOps?: Op[];
+  clip?: PreviewClip;
 }
 
 export interface PreviewResult {
@@ -34,6 +50,7 @@ export interface PreviewResult {
   view: PreviewView;
   /** Azimuth actually used, or null for the top view. */
   yawUsed: number | null;
+  diff?: PreviewDiffStats;
 }
 
 const VIEW_YAW: Record<Exclude<PreviewView, "top">, number> = {
@@ -181,39 +198,81 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
   }
 
   const focus = options.focus;
+  const clip = options.clip;
+  const diffMode: PreviewDiffMode = options.diffMode ?? "none";
+  const inClip = (x: number, y: number, z: number): boolean => {
+    if (!clip) return true;
+    const v = clip.axis === "x" ? x : clip.axis === "y" ? y : z;
+    if (clip.min !== undefined && v < clip.min) return false;
+    if (clip.max !== undefined && v > clip.max) return false;
+    return true;
+  };
   const inFocus = (x: number, y: number, z: number): boolean =>
-    !focus ||
-    (x >= focus.minX && x <= focus.maxX && y >= focus.minY && y <= focus.maxY && z >= focus.minZ && z <= focus.maxZ);
+    inClip(x, y, z) &&
+    (!focus ||
+      (x >= focus.minX && x <= focus.maxX && y >= focus.minY && y <= focus.maxY && z >= focus.minZ && z <= focus.maxZ));
+
+  const beforeMap = new Map<string, string>();
+  if (diffMode !== "none") {
+    const refOps = options.beforeOps ?? options.contextOps ?? [];
+    for (const op of refOps) {
+      if (!isAirBlock(op.block)) {
+        beforeMap.set(`${op.x},${op.y},${op.z}`, op.block);
+      }
+    }
+  }
 
   const volume = new Map<string, Op>();
+  const removedVolume = new Map<string, Op>();
+  const diffKindByKey = new Map<string, "added" | "replaced" | "removed">();
+  const diffStats: PreviewDiffStats = { added: 0, replaced: 0, removed: 0 };
   const contextVolume = new Map<string, Op>();
   const occupiedKeys = new Set<string>();
   let totalBlocks = 0;
   for (const op of ops) {
     const key = `${op.x},${op.y},${op.z}`;
     occupiedKeys.add(key);
+    const prevBlock = beforeMap.get(key);
     if (isAirBlock(op.block)) {
+      if (diffMode !== "none" && prevBlock) {
+        diffStats.removed++;
+        diffKindByKey.set(key, "removed");
+        if (inFocus(op.x, op.y, op.z)) {
+          removedVolume.set(key, { x: op.x, y: op.y, z: op.z, block: prevBlock });
+        }
+      }
       continue;
     }
     totalBlocks++;
+    if (diffMode !== "none") {
+      if (!prevBlock) {
+        diffStats.added++;
+        diffKindByKey.set(key, "added");
+      } else if (prevBlock !== op.block) {
+        diffStats.replaced++;
+        diffKindByKey.set(key, "replaced");
+      }
+    }
     if (inFocus(op.x, op.y, op.z)) {
       volume.set(key, op);
     }
   }
-  for (const op of options.contextOps ?? []) {
-    if (isAirBlock(op.block) || !inFocus(op.x, op.y, op.z)) {
-      continue;
-    }
-    const key = `${op.x},${op.y},${op.z}`;
-    if (!occupiedKeys.has(key) && !contextVolume.has(key)) {
-      contextVolume.set(key, op);
+  if (diffMode !== "only") {
+    for (const op of options.contextOps ?? []) {
+      if (isAirBlock(op.block) || !inFocus(op.x, op.y, op.z)) {
+        continue;
+      }
+      const key = `${op.x},${op.y},${op.z}`;
+      if (!occupiedKeys.has(key) && !contextVolume.has(key)) {
+        contextVolume.set(key, op);
+      }
     }
   }
 
   const fb = new Uint8Array(width * height * 4);
   fillBackground(fb, width, height, background);
   const bbox = boundsOf(ops.filter((op) => !isAirBlock(op.block)));
-  if (volume.size === 0 && contextVolume.size === 0) {
+  if (volume.size === 0 && contextVolume.size === 0 && removedVolume.size === 0) {
     return {
       png: encodePng(width, height, fb),
       width,
@@ -225,6 +284,7 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
       bbox,
       view,
       yawUsed,
+      ...(diffMode !== "none" ? { diff: diffStats } : {}),
     };
   }
 
@@ -248,6 +308,7 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
 
   const visible = chooseVisible(volume);
   const visibleContext = chooseVisible(contextVolume);
+  const visibleRemoved = chooseVisible(removedVolume);
 
   function dim(color: Rgb255): Rgb255 {
     const amount = options.dimContext === false ? 0.35 : 0.62;
@@ -257,6 +318,18 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
       Math.round(color[2] * (1 - amount) + background[2] * amount),
     ];
   }
+
+  function blendColor(base: Rgb255, accent: Rgb255, weight: number): Rgb255 {
+    return [
+      Math.round(base[0] * (1 - weight) + accent[0] * weight),
+      Math.round(base[1] * (1 - weight) + accent[1] * weight),
+      Math.round(base[2] * (1 - weight) + accent[2] * weight),
+    ];
+  }
+
+  const DIFF_ADDED: Rgb255 = [72, 214, 118];
+  const DIFF_REPLACED: Rgb255 = [245, 178, 52];
+  const DIFF_REMOVED: Rgb255 = [232, 72, 72];
 
   interface PaintBox {
     x0: number;
@@ -271,13 +344,21 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
   }
 
   const paint: PaintBox[] = [];
-  function addOps(list: Op[], isContext: boolean): void {
+  function addOps(list: Op[], isContext: boolean, forceRemoved = false): void {
     for (const op of list) {
       const raw = colors.get(baseBlockId(op.block)) ?? [150, 148, 145];
       const tint = previewBlockTint(op.block);
       const tinted = tint ? applyTint(raw as Rgb255, toRgb255(tint)) : (raw as Rgb255);
-      const color = isContext ? dim(tinted) : tinted;
-      const alpha = isContext ? 1 : previewBlockAlpha(op.block);
+      let color = isContext ? dim(tinted) : tinted;
+      let alpha = isContext ? 1 : previewBlockAlpha(op.block);
+      if (forceRemoved) {
+        color = DIFF_REMOVED;
+        alpha = 0.55;
+      } else if (!isContext && diffMode !== "none") {
+        const dk = diffKindByKey.get(`${op.x},${op.y},${op.z}`);
+        if (dk === "added") color = blendColor(color, DIFF_ADDED, 0.55);
+        else if (dk === "replaced") color = blendColor(color, DIFF_REPLACED, 0.55);
+      }
       for (const b of previewBlockBoxes(op.block)) {
         paint.push({
           x0: op.x + b.x0,
@@ -295,6 +376,7 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
   }
   addOps(visibleContext, true);
   addOps(visible, false);
+  addOps(visibleRemoved, false, true);
 
   function projectPoint(x: number, y: number, z: number): { px: number; py: number } {
     if (view === "top") {
@@ -432,11 +514,12 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
     width,
     height,
     scale: Number(scale.toFixed(2)),
-    visibleBlocks: visible.length,
+    visibleBlocks: visible.length + visibleRemoved.length,
     totalBlocks,
     contextBlocks: visibleContext.length,
     bbox,
     view,
     yawUsed,
+    ...(diffMode !== "none" ? { diff: diffStats } : {}),
   };
 }

@@ -41,6 +41,7 @@ public final class WorldQueryService {
     private static final int MAX_UNLOADED_REPORTED = 64;
     private static final int MAX_SUMMARY = 100;
     private static final int MAX_BE_DATA = 64;
+    private static final int MAX_BE_LIST = 4096;
     private static final int MAX_NBT_CHARS = 4096;
 
     private final Minecraft mc;
@@ -215,6 +216,8 @@ public final class WorldQueryService {
         long matched = 0;
         int beDataIncluded = 0;
         boolean beDataSkipped = false;
+        JsonArray blockEntities = spec.includeBlockEntities() ? new JsonArray() : null;
+        boolean blockEntitiesTruncated = false;
         int returnedCount = 0;
 
         // Iterate y -> z -> x (with chunk caching) so truncation preserves complete horizontal layers
@@ -253,6 +256,18 @@ public final class WorldQueryService {
                     matched++;
                     String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
                     counts.merge(id, 1, Integer::sum);
+                    if (blockEntities != null && state.hasBlockEntity()) {
+                        if (blockEntities.size() < MAX_BE_LIST) {
+                            JsonArray be = new JsonArray();
+                            be.add(x);
+                            be.add(y);
+                            be.add(z);
+                            be.add(id);
+                            blockEntities.add(be);
+                        } else {
+                            blockEntitiesTruncated = true;
+                        }
+                    }
                     if (stateCounts != null) {
                         stateCounts.merge(Blocks.stringify(state), 1, Integer::sum);
                     }
@@ -337,6 +352,10 @@ public final class WorldQueryService {
         }
         result.add("blockTable", tableArray);
         result.add("cells", cells == null ? new JsonArray() : cells);
+        if (blockEntities != null) {
+            result.add("blockEntities", blockEntities);
+            result.addProperty("blockEntitiesTruncated", blockEntitiesTruncated);
+        }
 
         List<Map.Entry<String, Integer>> summary = new ArrayList<>(counts.entrySet());
         summary.sort((a, b) -> {
@@ -576,6 +595,31 @@ public final class WorldQueryService {
         if (request.includeBiome()) {
             result.add("biomeIdx", nullableIntArray(scan.biomeIndex(), -1));
             result.add("biomeTable", stringArray(scan.biomeTable()));
+        }
+        if (request.includeLayers() && scan.layers() != null) {
+            result.addProperty("includeLayers", true);
+            JsonArray layersArr = new JsonArray();
+            for (List<TerrainSampler.SurfaceLayer> colLayers : scan.layers()) {
+                if (colLayers == null) {
+                    layersArr.add(JsonNull.INSTANCE);
+                    continue;
+                }
+                JsonArray col = new JsonArray();
+                for (TerrainSampler.SurfaceLayer layer : colLayers) {
+                    JsonArray entry = new JsonArray();
+                    entry.add(layer.groundY());
+                    if (layer.ceilingY() == TerrainSampler.NO_VALUE) {
+                        entry.add(JsonNull.INSTANCE);
+                    } else {
+                        entry.add(layer.ceilingY());
+                    }
+                    entry.add(layer.surfaceIndex());
+                    entry.add(layer.gapHeight());
+                    col.add(entry);
+                }
+                layersArr.add(col);
+            }
+            result.add("layers", layersArr);
         }
         String warning = buildWarning(scan.loadedChunks().size(), scan.unloadedChunks().size(), meta.jobActive());
         if (warning != null) {

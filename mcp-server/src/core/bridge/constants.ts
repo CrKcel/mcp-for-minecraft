@@ -4,7 +4,7 @@
  * README's protocol note.
  */
 
-export const PROTOCOL = 15;
+export const PROTOCOL = 16;
 
 /** Max ops per streamed job frame. */
 export const CHUNK_SIZE = 4000;

@@ -19,7 +19,7 @@
 
 ## 通信与协议
 
-两端使用 **protocol 15**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
+两端使用 **protocol 16**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
 
 - **角色**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。
 - **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`；未握手的连接只接受

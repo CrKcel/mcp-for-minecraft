@@ -73,6 +73,9 @@ export interface CompactBlockSample {
   to: [number, number, number];
   blockTable: string[];
   cells: Array<[number, number, number, number]>;
+  truncated?: boolean;
+  /** Optional list of block entity positions [x, y, z, blockId] in the sampled region. */
+  blockEntities?: Array<[number, number, number, string]>;
 }
 
 export interface TerrainSample {
@@ -89,6 +92,8 @@ export interface TerrainSample {
   blockTable: string[];
   biomeIdx?: Array<number | null>;
   biomeTable?: string[];
+  /** Multi-layer surfaces per column: [groundY, ceilingY | null, surfaceIdx, gapHeight][]. */
+  layers?: Array<Array<[number, number | null, number, number]> | null>;
   worldMinY?: number;
   worldMaxY?: number;
   coverage?: {
@@ -97,6 +102,13 @@ export interface TerrainSample {
     emptyColumns: number;
     noGroundColumns: number;
   };
+}
+
+export interface PrefabData {
+  name: string;
+  size: [number, number, number];
+  blockTable: string[];
+  cells: Array<[number, number, number, number]>;
 }
 
 export interface WorldSample {

@@ -590,6 +590,8 @@ export interface BlockQueryResult extends WorldQueryBase {
   compact?: boolean;
   blockTable?: string[];
   cells?: Array<[number, number, number, number]>;
+  blockEntities?: Array<[number, number, number, string]>;
+  blockEntitiesTruncated?: boolean;
 }
 
 export interface EntityHit {
@@ -626,6 +628,7 @@ export interface TerrainQueryResult extends WorldQueryBase, TerrainSample {
   maxSamples: number;
   maxScanDepth: number;
   includeBiome: boolean;
+  includeLayers?: boolean;
   loadedSamples: number;
   unloadedSamples: number;
   emptyColumns: number;
