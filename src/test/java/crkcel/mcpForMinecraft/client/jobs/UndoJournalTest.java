@@ -9,7 +9,6 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class UndoJournalTest {
@@ -31,7 +30,7 @@ class UndoJournalTest {
         journal.record(mutable, null);
         mutable.set(9, 9, 9);
 
-        BlockPos recorded = journal.entries().get(0).pos();
+        BlockPos recorded = journal.entries().getFirst().pos();
         assertEquals(new BlockPos(1, 2, 3), recorded);
         assertNotEquals(mutable, recorded);
     }
@@ -48,7 +47,7 @@ class UndoJournalTest {
         tag.putInt("count", 2);
 
         assertEquals(1, journal.beEntries().size());
-        assertEquals(1, journal.beEntries().get(0).nbt().getIntOr("count", 0));
+        assertEquals(1, journal.beEntries().getFirst().nbt().getIntOr("count", 0));
     }
 
     @Test
@@ -58,7 +57,7 @@ class UndoJournalTest {
         journal.recordEntity(null);
         journal.recordEntity(uuid);
         assertEquals(1, journal.entityUuids().size());
-        assertEquals(uuid, journal.entityUuids().get(0));
+        assertEquals(uuid, journal.entityUuids().getFirst());
     }
 
     @Test
@@ -74,7 +73,8 @@ class UndoJournalTest {
         UndoJournal journal = new UndoJournal();
         journal.record(new BlockPos(0, 0, 0), null);
         var entries = journal.entries();
-        assertThrows(UnsupportedOperationException.class,
-                () -> entries.add(new UndoJournal.Entry(new BlockPos(1, 1, 1), null)));
+        journal.record(new BlockPos(1, 1, 1), null);
+        assertEquals(1, entries.size());
+        assertEquals(2, journal.entries().size());
     }
 }

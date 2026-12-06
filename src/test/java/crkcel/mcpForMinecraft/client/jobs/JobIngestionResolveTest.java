@@ -105,7 +105,7 @@ class JobIngestionResolveTest {
                 List.of(), List.of(valid, badSyntax, tooLong), List.of());
 
         assertEquals(1, job.dataOps().size());
-        assertEquals(1, job.dataOps().get(0).nbt().getIntOr("a", 0));
+        assertEquals(1, job.dataOps().getFirst().nbt().getIntOr("a", 0));
         assertEquals(2, job.invalidData());
         assertEquals(2, job.invalidDataSamples().size());
     }
@@ -122,7 +122,7 @@ class JobIngestionResolveTest {
 
         assertEquals(2, job.entityOps().size());
         assertEquals(0, job.invalidEntities());
-        ResolvedEntityOp resolvedFrame = job.entityOps().get(0);
+        ResolvedEntityOp resolvedFrame = job.entityOps().getFirst();
         assertEquals(Direction.NORTH, resolvedFrame.facing());
         assertEquals(90f, resolvedFrame.yaw());
         assertEquals(0f, resolvedFrame.pitch());

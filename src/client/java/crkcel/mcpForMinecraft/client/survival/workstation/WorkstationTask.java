@@ -34,6 +34,7 @@ import java.util.List;
  * enchantment selection and result pickup all run through the shared
  * {@link MenuSession}; every tick performs at most one container click.
  */
+@SuppressWarnings("resource")
 public final class WorkstationTask extends Task {
     public static final int DEFAULT_TICKS = 200;
 
@@ -67,7 +68,6 @@ public final class WorkstationTask extends Task {
     private int closeWait;
     private boolean renamed;
     private JsonObject pending;
-    private boolean pendingOk;
     private boolean openedByTool;
     private ItemStack lastResult = ItemStack.EMPTY;
     private JsonArray lastEnchanted = new JsonArray();
@@ -131,6 +131,7 @@ public final class WorkstationTask extends Task {
 
     private boolean ensureMenu() {
         Minecraft mc = ctx.mc();
+        LocalPlayer player = requirePlayer(mc);
         MenuSession session = ctx.menu();
         if (session.isOpen()) {
             AbstractContainerMenu current = session.current(mc);
@@ -140,7 +141,7 @@ public final class WorkstationTask extends Task {
                 stage = Stage.SETUP;
                 return false;
             }
-            finish("wrong_menu", false, hint("the open screen is not the requested workstation"));
+            finish("wrong_menu", hint("the open screen is not the requested workstation"));
             return true;
         }
         if (session.isOpening()) {
@@ -150,22 +151,22 @@ public final class WorkstationTask extends Task {
             String code = session.failureCode();
             String failureHint = session.failureHint();
             session.reset();
-            finish(code, false, hint(failureHint));
+            finish(code, hint(failureHint));
             return true;
         }
-        if (mc.player.containerMenu != mc.player.inventoryMenu) {
-            if (expected(mc.player.containerMenu)) {
+        if (player.containerMenu != player.inventoryMenu) {
+            if (expected(player.containerMenu)) {
                 session.adopt(mc);
-                this.menu = mc.player.containerMenu;
+                this.menu = player.containerMenu;
                 this.openedByTool = false;
                 stage = Stage.SETUP;
                 return false;
             }
-            finish("wrong_menu", false, hint("another container screen is open; close it first"));
+            finish("wrong_menu", hint("another container screen is open; close it first"));
             return true;
         }
         if (pos == null) {
-            finish("no_menu", false,
+            finish("no_menu",
                     hint("no workstation screen is open; pass pos to open the anvil/enchanting table/grindstone"));
             return true;
         }
@@ -175,6 +176,7 @@ public final class WorkstationTask extends Task {
 
     private boolean setup() {
         Minecraft mc = ctx.mc();
+        LocalPlayer player = requirePlayer(mc);
         boolean missing;
         switch (station) {
             case "anvil" -> {
@@ -184,11 +186,11 @@ public final class WorkstationTask extends Task {
             case "enchanting_table" -> {
                 missing = false;
                 if (itemId != null) {
-                    missing = !queueMove(menu, 0, itemId, 1);
+                    missing = queueMoveMissing(menu, 0, itemId, 1);
                 }
-                int lapisAvailable = countItem(mc.player, "minecraft:lapis_lazuli");
+                int lapisAvailable = countItem(player);
                 if (lapisAvailable > 0) {
-                    missing |= !queueMove(menu, 1, "minecraft:lapis_lazuli",
+                    missing |= queueMoveMissing(menu, 1, "minecraft:lapis_lazuli",
                             Math.min(lapis, lapisAvailable));
                 }
                 stage = Stage.CLICKS;
@@ -200,7 +202,7 @@ public final class WorkstationTask extends Task {
                     for (int i = 0; i < items.size() && i < 2; i++) {
                         JsonElement element = items.get(i);
                         if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
-                            missing |= !queueMove(menu, i,
+                            missing |= queueMoveMissing(menu, i,
                                     InventoryAdapter.normalizeId(element.getAsString()), 1);
                         }
                     }
@@ -208,12 +210,12 @@ public final class WorkstationTask extends Task {
                 stage = Stage.CLICKS;
             }
             default -> {
-                finish("failed", false, hint("unsupported station"));
+                finish("failed", hint("unsupported station"));
                 return true;
             }
         }
         if (missing) {
-            finish("missing_materials", false, hint("the requested item is not in the inventory"));
+            finish("missing_materials", hint("the requested item is not in the inventory"));
             return true;
         }
         if (clicks.isEmpty()) {
@@ -229,12 +231,12 @@ public final class WorkstationTask extends Task {
         if (arg == null || arg.isJsonNull() || !arg.isJsonPrimitive() || !arg.getAsJsonPrimitive().isString()) {
             return false;
         }
-        return !queueMove(menu, target, InventoryAdapter.normalizeId(arg.getAsString()), 1);
+        return queueMoveMissing(menu, target, InventoryAdapter.normalizeId(arg.getAsString()), 1);
     }
 
     private boolean runClicks() {
         if (menuGone()) {
-            finish("menu_closed", false, hint("the workstation screen closed during the operation"));
+            finish("menu_closed", hint("the workstation screen closed during the operation"));
             return true;
         }
         if (!clicks.isEmpty()) {
@@ -252,12 +254,12 @@ public final class WorkstationTask extends Task {
     private boolean prepare() {
         Minecraft mc = ctx.mc();
         if (menuGone()) {
-            finish("menu_closed", false, hint("the workstation screen closed before the result was ready"));
+            finish("menu_closed", hint("the workstation screen closed before the result was ready"));
             return true;
         }
         if (!renamed && name != null && menu instanceof AnvilMenu anvil) {
             anvil.setItemName(name);
-            mc.player.connection.send(new ServerboundRenameItemPacket(name));
+            requirePlayer(mc).connection.send(new ServerboundRenameItemPacket(name));
             renamed = true;
             waitTicks = 2;
             return false;
@@ -270,9 +272,8 @@ public final class WorkstationTask extends Task {
     }
 
     private boolean resultStage() {
-        Minecraft mc = ctx.mc();
         if (menuGone()) {
-            finish("menu_closed", false, hint("the workstation screen closed before the result was read"));
+            finish("menu_closed", hint("the workstation screen closed before the result was read"));
             return true;
         }
         if (menu instanceof AnvilMenu anvil) {
@@ -284,16 +285,17 @@ public final class WorkstationTask extends Task {
         if (menu instanceof GrindstoneMenu) {
             return grindstoneResult();
         }
-        finish("wrong_menu", false, hint("unexpected workstation menu"));
+        finish("wrong_menu", hint("unexpected workstation menu"));
         return true;
     }
 
     private boolean anvilResult(AnvilMenu anvil) {
+        LocalPlayer player = requirePlayer(ctx.mc());
         ItemStack result = menu.getSlot(AnvilMenu.RESULT_SLOT).getItem();
         int cost = anvil.getCost();
         JsonObject data = baseData();
         data.addProperty("levelCost", cost);
-        data.addProperty("playerLevels", ctx.mc().player.experienceLevel);
+        data.addProperty("playerLevels", player.experienceLevel);
         data.add("result", resultJson(result));
         data.add("slots", roles());
         if (result.isEmpty()) {
@@ -302,7 +304,7 @@ public final class WorkstationTask extends Task {
             return true;
         }
         if (take) {
-            if (cost > ctx.mc().player.experienceLevel && !ctx.mc().player.isCreative()) {
+            if (cost > player.experienceLevel && !player.isCreative()) {
                 finish("insufficient_levels", false, data,
                         "not enough XP levels to take the anvil result");
                 return true;
@@ -321,9 +323,10 @@ public final class WorkstationTask extends Task {
     }
 
     private boolean enchantResult(EnchantmentMenu enchantment) {
-        LocalPlayer player = ctx.mc().player;
+        Minecraft mc = ctx.mc();
+        LocalPlayer player = requirePlayer(mc);
         int[] costs = enchantment.costs;
-        int lapisAvailable = countItem(player, "minecraft:lapis_lazuli");
+        int lapisAvailable = countItem(player);
         ItemStack lapisSlot = menu.getSlot(1).getItem();
         if (InventoryAdapter.matchesItem(lapisSlot, "minecraft:lapis_lazuli")) {
             lapisAvailable += lapisSlot.getCount();
@@ -375,7 +378,11 @@ public final class WorkstationTask extends Task {
             return true;
         }
         beforeEnchantSignature = enchantSignature(menu.getSlot(0).getItem());
-        ctx.mc().gameMode.handleInventoryButtonClick(menu.containerId, index);
+        var gameMode = mc.gameMode;
+        if (gameMode == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        gameMode.handleInventoryButtonClick(menu.containerId, index);
         waitTicks = 3;
         takeClicked = false;
         stage = Stage.TAKE;
@@ -409,7 +416,7 @@ public final class WorkstationTask extends Task {
     private boolean takeStage() {
         Minecraft mc = ctx.mc();
         if (menuGone()) {
-            finish("menu_closed", false, hint("the workstation screen closed while taking the result"));
+            finish("menu_closed", hint("the workstation screen closed while taking the result"));
             return true;
         }
         if (waitTicks-- > 0) {
@@ -454,7 +461,8 @@ public final class WorkstationTask extends Task {
     }
 
     private boolean closeStage() {
-        if (ctx.mc().player.containerMenu == ctx.mc().player.inventoryMenu || closeWait-- <= 0) {
+        LocalPlayer player = requirePlayer(ctx.mc());
+        if (player.containerMenu == player.inventoryMenu || closeWait-- <= 0) {
             sendPending();
             return true;
         }
@@ -473,7 +481,6 @@ public final class WorkstationTask extends Task {
                 && !"offers".equals(status) && !"no_result".equals(status);
         if (close) {
             this.pending = data;
-            this.pendingOk = ok;
             this.pendingStatus = status;
             ctx.menu().close(ctx.mc());
             closeWait = 60;
@@ -487,16 +494,12 @@ public final class WorkstationTask extends Task {
     private String pendingStatus;
 
     private void sendPending() {
-        sendResult(pendingStatus, pendingOk, pending);
+        sendResult(pendingStatus, true, pending);
         stage = Stage.DONE;
     }
 
-    private void finish(String status, boolean ok, String hint) {
-        finish(status, ok, baseData(), hint);
-    }
-
-    private void finish(String status, boolean ok, JsonObject data) {
-        finish(status, ok, data, null);
+    private void finish(String status, JsonObject data) {
+        finish(status, false, data, null);
     }
 
     private JsonObject baseData() {
@@ -523,7 +526,8 @@ public final class WorkstationTask extends Task {
         };
     }
 
-    private boolean queueMove(AbstractContainerMenu menu, int target, String item, int count) {
+    /** Queues moves for the missing amount; returns true when the item is not available at all. */
+    private boolean queueMoveMissing(AbstractContainerMenu menu, int target, String item, int count) {
         ItemStack current = menu.getSlot(target).getItem();
         boolean targetEmpty = current.isEmpty();
         int needed = count;
@@ -534,7 +538,7 @@ public final class WorkstationTask extends Task {
             }
             needed = count - current.getCount();
             if (needed <= 0) {
-                return true;
+                return false;
             }
         }
         int source = -1;
@@ -549,7 +553,7 @@ public final class WorkstationTask extends Task {
             }
         }
         if (source < 0) {
-            return false;
+            return true;
         }
         int sourceCount = menu.getSlot(source).getItem().getCount();
         int move = Math.min(needed, sourceCount);
@@ -564,11 +568,12 @@ public final class WorkstationTask extends Task {
                 clicks.add(SlotPlan.pickup(source));
             }
         }
-        return true;
+        return false;
     }
 
     private boolean menuGone() {
-        return menu == null || ctx.mc().player == null || ctx.mc().player.containerMenu != menu;
+        LocalPlayer player = ctx.mc().player;
+        return menu == null || player == null || player.containerMenu != menu;
     }
 
     private JsonObject roles() {
@@ -624,19 +629,31 @@ public final class WorkstationTask extends Task {
         if (clue < 0) {
             return null;
         }
-        var registry = ctx.mc().level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+        var level = ctx.mc().level;
+        if (level == null) {
+            return null;
+        }
+        var registry = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
         return registry.get(clue)
                 .map(reference -> reference.key().identifier().toString())
                 .orElse(null);
     }
 
-    private static int countItem(LocalPlayer player, String item) {
+    private static int countItem(LocalPlayer player) {
         int count = 0;
         for (Slot slot : player.inventoryMenu.slots) {
-            if (InventoryAdapter.matchesItem(slot.getItem(), item)) {
+            if (InventoryAdapter.matchesItem(slot.getItem(), "minecraft:lapis_lazuli")) {
                 count += slot.getItem().getCount();
             }
         }
         return count;
+    }
+
+    private static LocalPlayer requirePlayer(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        return player;
     }
 }

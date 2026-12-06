@@ -5,6 +5,7 @@ import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuReport;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuSession;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 
 /** Immediate container ops: read the open menu and close it. */
@@ -20,8 +21,15 @@ public final class ContainerService {
     /** Reads the current menu snapshot; never clicks. */
     public JsonObject read(String requestId) {
         JsonObject result = SurvivalActions.actionResult(requestId, "containerRead");
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            result.addProperty("status", "no_menu");
+            result.addProperty("ok", false);
+            result.addProperty("hint", "no world is loaded");
+            return result;
+        }
         if (!menu.isOpen()) {
-            if (mc.player.containerMenu != mc.player.inventoryMenu) {
+            if (player.containerMenu != player.inventoryMenu) {
                 menu.adopt(mc);
             } else {
                 result.addProperty("status", "no_menu");
@@ -50,13 +58,14 @@ public final class ContainerService {
     /** Closes whatever menu is open, including player-opened ones. */
     public JsonObject close(String requestId) {
         JsonObject result = SurvivalActions.actionResult(requestId, "containerClose");
-        if (mc.player.containerMenu == mc.player.inventoryMenu) {
+        LocalPlayer player = mc.player;
+        if (player == null || player.containerMenu == player.inventoryMenu) {
             result.addProperty("status", "no_menu");
             result.addProperty("ok", false);
             result.addProperty("closed", false);
             return result;
         }
-        mc.player.closeContainer();
+        player.closeContainer();
         menu.reset();
         result.addProperty("status", "closed");
         result.addProperty("ok", true);

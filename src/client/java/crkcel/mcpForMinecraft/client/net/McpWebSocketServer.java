@@ -79,17 +79,7 @@ public final class McpWebSocketServer extends WebSocketServer {
             ack.addProperty("mod", "mcp-for-minecraft");
             ack.addProperty("mc", SharedConstants.getCurrentVersion().name());
             ack.addProperty("port", DEFAULT_PORT);
-            JsonObject capabilities = new JsonObject();
-            capabilities.addProperty("dataOps", true);
-            capabilities.addProperty("entityOps", true);
-            capabilities.addProperty("multiView", true);
-            capabilities.addProperty("terrainQuery", true);
-            capabilities.addProperty("spaceQuery", true);
-            capabilities.addProperty("survival", true);
-            capabilities.addProperty("session", true);
-            capabilities.addProperty("events", true);
-            capabilities.addProperty("chat", true);
-            ack.add("capabilities", capabilities);
+            ack.add("capabilities", capabilities());
             send(connection, ack);
             MessageRouter current = router;
             if (current != null) {
@@ -114,6 +104,20 @@ public final class McpWebSocketServer extends WebSocketServer {
     @Override
     public void onError(WebSocket connection, Exception exception) {
         LOGGER.error("websocket error", exception);
+    }
+
+    private static JsonObject capabilities() {
+        JsonObject capabilities = new JsonObject();
+        capabilities.addProperty("dataOps", true);
+        capabilities.addProperty("entityOps", true);
+        capabilities.addProperty("multiView", true);
+        capabilities.addProperty("terrainQuery", true);
+        capabilities.addProperty("spaceQuery", true);
+        capabilities.addProperty("survival", true);
+        capabilities.addProperty("session", true);
+        capabilities.addProperty("events", true);
+        capabilities.addProperty("chat", true);
+        return capabilities;
     }
 
     public void send(WebSocket connection, JsonObject message) {

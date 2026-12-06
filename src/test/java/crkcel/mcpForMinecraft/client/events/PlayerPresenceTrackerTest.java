@@ -30,7 +30,7 @@ class PlayerPresenceTrackerTest {
         tracker.update(online("u1", "Alice"));
         List<PlayerPresenceTracker.Event> events = tracker.update(online("u1", "Alice", "u2", "Bob"));
         assertEquals(1, events.size());
-        assertEquals(new PlayerPresenceTracker.Event("join", "Bob", "u2"), events.get(0));
+        assertEquals(new PlayerPresenceTracker.Event("join", "Bob", "u2"), events.getFirst());
     }
 
     @Test
@@ -39,7 +39,7 @@ class PlayerPresenceTrackerTest {
         tracker.update(online("u1", "Alice", "u2", "Bob"));
         List<PlayerPresenceTracker.Event> events = tracker.update(online("u1", "Alice"));
         assertEquals(1, events.size());
-        assertEquals(new PlayerPresenceTracker.Event("leave", "Bob", "u2"), events.get(0));
+        assertEquals(new PlayerPresenceTracker.Event("leave", "Bob", "u2"), events.getFirst());
     }
 
     @Test
@@ -49,7 +49,7 @@ class PlayerPresenceTrackerTest {
         assertTrue(tracker.update(online("u1", "Alice2")).isEmpty());
         // The renamed entry leaves with its updated name.
         List<PlayerPresenceTracker.Event> events = tracker.update(online());
-        assertEquals(new PlayerPresenceTracker.Event("leave", "Alice2", "u1"), events.get(0));
+        assertEquals(new PlayerPresenceTracker.Event("leave", "Alice2", "u1"), events.getFirst());
     }
 
     @Test

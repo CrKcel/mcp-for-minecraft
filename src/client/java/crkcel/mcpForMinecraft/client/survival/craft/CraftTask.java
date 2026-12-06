@@ -12,12 +12,10 @@ import crkcel.mcpForMinecraft.client.survival.task.TaskContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractCraftingMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.CraftingMenu;
-import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import org.java_websocket.WebSocket;
@@ -34,6 +32,7 @@ import java.util.Set;
  * 2×2 grid or a nearby crafting table, quick-move the result until the target
  * count is reached, then return leftover grid items and restore the menu state.
  */
+@SuppressWarnings("resource")
 public final class CraftTask extends Task {
     public static final int DEFAULT_TICKS = 400;
     private static final int TABLE_RADIUS = 4;
@@ -50,7 +49,6 @@ public final class CraftTask extends Task {
 
     private final RecipeCatalog.ResolvedRecipe recipe;
     private final int requested;
-    private final String stationMode;
     private final BlockPos tablePos;
     private final boolean dryRun;
     private final boolean keepOpen;
@@ -61,7 +59,7 @@ public final class CraftTask extends Task {
     private final JsonArray initialMissing;
 
     private Stage stage = Stage.PREFLIGHT;
-    private boolean needsTable;
+    private final boolean needsTable;
     private boolean openedStation;
     private boolean usingInventory;
     private int crafted;
@@ -79,7 +77,7 @@ public final class CraftTask extends Task {
         super(ctx, connection, requestId, "craft",
                 ctx.ticks() + JsonArgs.bounded(message, "timeoutTicks", DEFAULT_TICKS, 1200));
         this.requested = Math.clamp(JsonArgs.intOr(message, "count", 1), 1, 1024);
-        this.stationMode = message.has("station") && !message.get("station").isJsonNull()
+        String stationMode = message.has("station") && !message.get("station").isJsonNull()
                 ? message.get("station").getAsString()
                 : "auto";
         if (!Set.of("auto", "inventory", "table").contains(stationMode)) {
@@ -164,6 +162,10 @@ public final class CraftTask extends Task {
     private boolean ensureMenu() {
         Minecraft mc = ctx.mc();
         LocalPlayer player = mc.player;
+        if (player == null) {
+            sendResult("no_world", false, null);
+            return true;
+        }
         MenuSession session = ctx.menu();
         if (session.isOpen()) {
             AbstractContainerMenu menu = session.current(mc);
@@ -228,7 +230,7 @@ public final class CraftTask extends Task {
         }
         this.resultSlot = menu.slots.indexOf(crafting.getResultSlot());
         this.gridSlots = crafting.getInputGridSlots().stream()
-                .map(slot -> menu.slots.indexOf(slot))
+                .map(menu.slots::indexOf)
                 .filter(index -> index >= 0)
                 .toList();
         if (gridSlots.isEmpty() || resultSlot < 0) {
@@ -243,13 +245,18 @@ public final class CraftTask extends Task {
 
     private boolean place() {
         Minecraft mc = ctx.mc();
-        if (!menuStillUsable()) {
+        if (menuUnusable()) {
             JsonObject data = baseData();
             data.addProperty("hint", "the crafting screen closed before the recipe could be placed");
             sendResult("menu_closed", false, data);
             return true;
         }
-        mc.gameMode.handlePlaceRecipe(activeMenu.containerId, recipe.displayId(), true);
+        var gameMode = mc.gameMode;
+        if (gameMode == null) {
+            sendResult("no_world", false, null);
+            return true;
+        }
+        gameMode.handlePlaceRecipe(activeMenu.containerId, recipe.displayId(), true);
         waitTicks = 1;
         stage = Stage.COLLECT;
         return false;
@@ -257,7 +264,7 @@ public final class CraftTask extends Task {
 
     private boolean collect() {
         Minecraft mc = ctx.mc();
-        if (!menuStillUsable()) {
+        if (menuUnusable()) {
             JsonObject data = baseData();
             data.addProperty("hint", "the crafting screen closed during crafting; leftover items stay in the grid");
             sendResult("menu_closed", false, data);
@@ -310,7 +317,7 @@ public final class CraftTask extends Task {
 
     private boolean cleanup() {
         Minecraft mc = ctx.mc();
-        if (!menuStillUsable()) {
+        if (menuUnusable()) {
             finishWithStatus("menu_closed");
             return true;
         }
@@ -344,7 +351,8 @@ public final class CraftTask extends Task {
     }
 
     private boolean closeStage() {
-        if (ctx.mc().player.containerMenu == ctx.mc().player.inventoryMenu || closeWait-- <= 0) {
+        LocalPlayer player = ctx.mc().player;
+        if (player == null || player.containerMenu == player.inventoryMenu || closeWait-- <= 0) {
             finishWithStatus(crafted >= requested ? "done" : "partial");
             return true;
         }
@@ -409,28 +417,31 @@ public final class CraftTask extends Task {
         return false;
     }
 
-    private boolean menuStillUsable() {
-        if (activeMenu == null || ctx.mc().player == null) {
-            return false;
-        }
-        return ctx.mc().player.containerMenu == activeMenu;
+    private boolean menuUnusable() {
+        LocalPlayer player = ctx.mc().player;
+        return activeMenu == null || player == null || player.containerMenu != activeMenu;
     }
 
     private BlockPos findTable(Minecraft mc) {
-        BlockPos center = mc.player.blockPosition();
+        LocalPlayer player = mc.player;
+        var level = mc.level;
+        if (player == null || level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        BlockPos center = player.blockPosition();
         BlockPos best = null;
         double bestDistance = Double.POSITIVE_INFINITY;
         for (int dx = -TABLE_RADIUS; dx <= TABLE_RADIUS; dx++) {
             for (int dy = -3; dy <= 3; dy++) {
                 for (int dz = -TABLE_RADIUS; dz <= TABLE_RADIUS; dz++) {
                     BlockPos pos = center.offset(dx, dy, dz);
-                    if (!mc.level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)) {
+                    if (!level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)) {
                         continue;
                     }
-                    if (!mc.player.isWithinBlockInteractionRange(pos, 0.0)) {
+                    if (!player.isWithinBlockInteractionRange(pos, 0.0)) {
                         continue;
                     }
-                    double distance = mc.player.distanceToSqr(
+                    double distance = player.distanceToSqr(
                             pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
                     if (distance < bestDistance) {
                         bestDistance = distance;

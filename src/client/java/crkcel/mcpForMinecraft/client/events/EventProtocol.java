@@ -87,11 +87,4 @@ public final class EventProtocol {
         return array;
     }
 
-    public static JsonObject regionJson(String id, int minX, int minY, int minZ, int maxX, int maxY, int maxZ) {
-        JsonObject json = new JsonObject();
-        json.addProperty("id", id);
-        json.add("from", position(minX, minY, minZ));
-        json.add("to", position(maxX, maxY, maxZ));
-        return json;
-    }
 }

@@ -51,7 +51,12 @@ public final class WalkTask extends Task {
 
     @Override
     public boolean tick() {
-        LocalPlayer player = ctx.mc().player;
+        var mc = ctx.mc();
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            sendResult("left_world", false, null);
+            return true;
+        }
         double dx = targetX - player.getX();
         double dy = targetY - player.getY();
         double dz = targetZ - player.getZ();
@@ -98,7 +103,7 @@ public final class WalkTask extends Task {
                 && (ctx.ticks() < jumpAssistUntil
                         || (collided && player.onGround())
                         || (player.isInWater() && player.isUnderWater()));
-        ctx.keys().apply(ctx.mc(), true, false, false, false, wantJump, sneak,
+        ctx.keys().apply(mc, true, false, false, false, wantJump, sneak,
                 sprint && horizontal > 3 && !collided && !sneak);
         return false;
     }

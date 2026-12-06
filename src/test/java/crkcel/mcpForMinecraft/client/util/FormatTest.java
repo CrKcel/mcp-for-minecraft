@@ -4,7 +4,6 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class FormatTest {
     @Test
@@ -34,7 +33,6 @@ class FormatTest {
 
     @Test
     void chunkKeyIsInjectiveForExtremeValues() {
-        assertEquals(Format.chunkKey(Integer.MIN_VALUE, 0), Format.chunkKey(Integer.MIN_VALUE, 0));
         assertNotEquals(Format.chunkKey(Integer.MIN_VALUE, 0), Format.chunkKey(Integer.MAX_VALUE, 0));
         assertNotEquals(Format.chunkKey(0, Integer.MIN_VALUE), Format.chunkKey(0, Integer.MAX_VALUE));
     }

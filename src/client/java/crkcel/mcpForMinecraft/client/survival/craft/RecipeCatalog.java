@@ -6,7 +6,6 @@ import crkcel.mcpForMinecraft.client.survival.InventoryAdapter;
 import crkcel.mcpForMinecraft.client.survival.SurvivalError;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.recipebook.RecipeCollection;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.util.context.ContextMap;
@@ -140,7 +139,7 @@ public final class RecipeCatalog {
     public static ResolvedRecipe resolve(Minecraft mc, JsonObject args) {
         Set<Integer> unlocked = unlockedIds(mc);
         StackedItemContents contents = playerContents(mc);
-        Candidate found = null;
+        Candidate found;
         if (args.has("displayId") && args.get("displayId").isJsonPrimitive()) {
             int displayId = args.get("displayId").getAsInt();
             found = byDisplayId(mc, displayId);
@@ -165,6 +164,9 @@ public final class RecipeCatalog {
             throw new IllegalArgumentException("provide one of 'recipe', 'displayId' or 'item'");
         }
 
+        if (found == null) {
+            throw new SurvivalError("no_recipe", "the requested recipe is not available");
+        }
         RecipeDisplayEntry entry = found.entry();
         RecipeDisplayId displayId = entry.id();
         if (!unlocked.contains(displayId.index())) {
@@ -310,7 +312,7 @@ public final class RecipeCatalog {
                 List<Candidate> list = new ArrayList<>();
                 manager.listDisplaysForRecipe(found, display ->
                         list.add(new Candidate(display, recipeId, holder.value())));
-                return list.isEmpty() ? null : list.get(0);
+                return list.isEmpty() ? null : list.getFirst();
             }
         }
         return null;
@@ -329,8 +331,8 @@ public final class RecipeCatalog {
             boolean isUnlocked = json.get("unlocked").getAsBoolean();
             boolean inventoryStation = "inventory".equals(json.get("station").getAsString());
             int score = (isUnlocked ? 4 : 0) + (craftable ? 2 : 0) + (inventoryStation ? 1 : 0);
-            if (score > bestScore || (score == bestScore && best != null
-                    && candidate.entry().id().index() < best.entry().id().index())) {
+            if (best == null || score > bestScore
+                    || (score == bestScore && candidate.entry().id().index() < best.entry().id().index())) {
                 best = candidate;
                 bestScore = score;
             }
@@ -346,7 +348,7 @@ public final class RecipeCatalog {
         RecipeDisplay display = entry.display();
         ContextMap context = context(mc);
         List<ItemStack> outputs = entry.resultItems(context);
-        ItemStack output = outputs.isEmpty() ? ItemStack.EMPTY : outputs.get(0);
+        ItemStack output = outputs.isEmpty() ? ItemStack.EMPTY : outputs.getFirst();
 
         JsonObject json = new JsonObject();
         json.addProperty("displayId", entry.id().index());
@@ -383,20 +385,7 @@ public final class RecipeCatalog {
         }
         JsonArray ingredients = new JsonArray();
         for (Requirement requirement : requirements(display, context)) {
-            JsonObject ingredient = new JsonObject();
-            ingredient.addProperty("count", requirement.count());
-            JsonArray options = new JsonArray();
-            for (IngredientOption option : requirement.options()) {
-                JsonObject element = new JsonObject();
-                element.addProperty("item", option.item());
-                element.addProperty("tag", (String) null);
-                options.add(element);
-            }
-            ingredient.add("options", options);
-            if (requirement.truncated()) {
-                ingredient.addProperty("truncatedOptions", true);
-            }
-            ingredients.add(ingredient);
+            ingredients.add(ingredientJson(requirement));
         }
         json.add("ingredients", ingredients);
 
@@ -500,13 +489,34 @@ public final class RecipeCatalog {
         return requirements;
     }
 
+    private static JsonObject ingredientJson(Requirement requirement) {
+        JsonObject ingredient = new JsonObject();
+        ingredient.addProperty("count", requirement.count());
+        JsonArray options = new JsonArray();
+        for (IngredientOption option : requirement.options()) {
+            JsonObject element = new JsonObject();
+            element.addProperty("item", option.item());
+            element.addProperty("tag", (String) null);
+            options.add(element);
+        }
+        ingredient.add("options", options);
+        if (requirement.truncated()) {
+            ingredient.addProperty("truncatedOptions", true);
+        }
+        return ingredient;
+    }
+
     private static ItemStack firstOutput(RecipeDisplayEntry entry, Minecraft mc) {
         List<ItemStack> outputs = entry.resultItems(context(mc));
-        return outputs.isEmpty() ? ItemStack.EMPTY : outputs.get(0);
+        return outputs.isEmpty() ? ItemStack.EMPTY : outputs.getFirst();
     }
 
     private static ContextMap context(Minecraft mc) {
-        return SlotDisplayContext.fromLevel(mc.level);
+        var level = mc.level;
+        if (level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        return SlotDisplayContext.fromLevel(level);
     }
 
     // ---------------------------------------------------------------- helpers

@@ -4,7 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.survival.InventoryAdapter;
 import crkcel.mcpForMinecraft.client.survival.JsonArgs;
-import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
 import crkcel.mcpForMinecraft.client.survival.SurvivalError;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuKind;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuReport;
@@ -12,6 +11,7 @@ import crkcel.mcpForMinecraft.client.survival.menu.SlotPlan;
 import crkcel.mcpForMinecraft.client.survival.task.Task;
 import crkcel.mcpForMinecraft.client.survival.task.TaskContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
@@ -31,6 +31,7 @@ import java.util.Map;
  * re-validates the menu every tick and turns allocations into vanilla pickup /
  * right-click sequences.
  */
+@SuppressWarnings("resource")
 public final class TransferTask extends Task {
     public static final int DEFAULT_TICKS = 200;
     private static final int SETTLE_TICKS = 2;
@@ -50,14 +51,7 @@ public final class TransferTask extends Task {
     public TransferTask(TaskContext ctx, WebSocket connection, String requestId, JsonObject message) {
         super(ctx, connection, requestId, "containerTransfer",
                 ctx.ticks() + JsonArgs.bounded(message, "timeoutTicks", DEFAULT_TICKS, 600));
-        Minecraft mc = ctx.mc();
-        AbstractContainerMenu menu = mc.player.containerMenu;
-        if (menu == mc.player.inventoryMenu) {
-            throw new SurvivalError("no_menu", "open a container first (manage_container action 'open')");
-        }
-        if (!menu.getCarried().isEmpty()) {
-            throw new SurvivalError("cursor_not_empty", "the cursor already holds an item; place it first");
-        }
+        AbstractContainerMenu menu = requireOpenMenu(ctx);
         this.menuId = menu.containerId;
         this.item = message.has("item") && !message.get("item").isJsonNull()
                 ? InventoryAdapter.normalizeId(message.get("item").getAsString())
@@ -126,6 +120,22 @@ public final class TransferTask extends Task {
         }
     }
 
+    private static AbstractContainerMenu requireOpenMenu(TaskContext ctx) {
+        Minecraft mc = ctx.mc();
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        AbstractContainerMenu menu = player.containerMenu;
+        if (menu == player.inventoryMenu) {
+            throw new SurvivalError("no_menu", "open a container first (manage_container action 'open')");
+        }
+        if (!menu.getCarried().isEmpty()) {
+            throw new SurvivalError("cursor_not_empty", "the cursor already holds an item; place it first");
+        }
+        return menu;
+    }
+
     @Override
     public String describe() {
         return "transferring " + (item == null ? "items" : item) + " (" + direction.name().toLowerCase() + ")";
@@ -142,8 +152,13 @@ public final class TransferTask extends Task {
             return true;
         }
         Minecraft mc = ctx.mc();
-        if (mc.player.containerMenu == mc.player.inventoryMenu
-                || mc.player.containerMenu.containerId != menuId) {
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            sendResult("menu_closed", false, null);
+            return true;
+        }
+        AbstractContainerMenu menu = player.containerMenu;
+        if (menu == player.inventoryMenu || menu.containerId != menuId) {
             JsonObject data = baseData();
             data.addProperty("hint", "the container closed during the transfer");
             sendResult("menu_closed", false, data);
@@ -151,8 +166,8 @@ public final class TransferTask extends Task {
         }
         if (!clicks.isEmpty()) {
             SlotPlan step = clicks.poll();
-            if (step.slot() >= 0 && step.slot() < mc.player.containerMenu.slots.size()) {
-                InventoryAdapter.click(mc, mc.player.containerMenu, step.slot(), step.button(), step.input());
+            if (step.slot() >= 0 && step.slot() < menu.slots.size()) {
+                InventoryAdapter.click(mc, menu, step.slot(), step.button(), step.input());
             }
             return false;
         }
@@ -166,12 +181,10 @@ public final class TransferTask extends Task {
         data.addProperty("ok", !partial);
         data.add("moved", describeMoves());
         data.add("skipped", skippedJson());
-        String cursorHint = null;
-        boolean cursorEmpty = mc.player.containerMenu.getCarried().isEmpty();
+        boolean cursorEmpty = menu.getCarried().isEmpty();
         data.addProperty("cursorEmpty", cursorEmpty);
         if (!cursorEmpty) {
-            cursorHint = "the cursor still holds items; place them manually before closing the screen";
-            data.addProperty("hint", cursorHint);
+            data.addProperty("hint", "the cursor still holds items; place them manually before closing the screen");
         } else if (partial) {
             data.addProperty("hint", plan.noSpace()
                     ? "not enough target space; free some slots and retry"
@@ -183,11 +196,11 @@ public final class TransferTask extends Task {
     }
 
     private JsonObject baseData() {
+        int requested = originalCount != null ? originalCount : plan.requested();
         JsonObject data = new JsonObject();
-        data.addProperty("requested", originalCount != null ? originalCount : plan.requested());
+        data.addProperty("requested", requested);
         data.addProperty("movedCount", plan.planned());
-        data.addProperty("remaining", Math.max(0,
-                (originalCount != null ? originalCount : plan.requested()) - plan.planned()));
+        data.addProperty("remaining", Math.max(0, requested - plan.planned()));
         return data;
     }
 
@@ -196,7 +209,7 @@ public final class TransferTask extends Task {
             clicks.add(SlotPlan.pickup(move.sourceSlot()));
             boolean wholeStack = move.amount() == menu.getSlot(move.sourceSlot()).getItem().getCount();
             boolean singleTarget = move.allocations().size() == 1
-                    && move.allocations().get(0).amount() == move.amount();
+                    && move.allocations().getFirst().amount() == move.amount();
             for (TransferPlanner.Allocation allocation : move.allocations()) {
                 if (wholeStack && singleTarget) {
                     clicks.add(SlotPlan.pickup(allocation.slot()));

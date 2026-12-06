@@ -1,7 +1,6 @@
 package crkcel.mcpForMinecraft.client.jobs;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.jobs.placement.PlacementStrategy;
 import crkcel.mcpForMinecraft.client.jobs.placement.StrategyDetector;

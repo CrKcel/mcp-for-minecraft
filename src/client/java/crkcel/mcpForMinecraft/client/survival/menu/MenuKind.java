@@ -116,8 +116,4 @@ public enum MenuKind {
             case UNKNOWN -> "Container";
         };
     }
-
-    public boolean isFurnace() {
-        return this == FURNACE || this == BLAST_FURNACE || this == SMOKER;
-    }
 }

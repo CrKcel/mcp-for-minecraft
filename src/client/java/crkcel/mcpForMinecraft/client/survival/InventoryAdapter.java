@@ -17,7 +17,6 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -41,18 +40,20 @@ public final class InventoryAdapter {
 
     public static JsonObject describeInventory(Minecraft mc) {
         LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         JsonObject json = new JsonObject();
         json.addProperty("selected", player.getInventory().getSelectedSlot());
         json.add("held", itemJson(player.getInventory().getSelectedItem()));
-        json.add("hotbar", section(mc, player.inventoryMenu,
+        json.add("hotbar", section(player.inventoryMenu,
                 InventoryMenu.USE_ROW_SLOT_START, InventoryMenu.USE_ROW_SLOT_END));
-        json.add("main", section(mc, player.inventoryMenu,
+        json.add("main", section(player.inventoryMenu,
                 InventoryMenu.INV_SLOT_START, InventoryMenu.INV_SLOT_END));
         JsonObject armor = new JsonObject();
         for (int slotId = InventoryMenu.ARMOR_SLOT_START; slotId < InventoryMenu.ARMOR_SLOT_END; slotId++) {
             var equipment = Inventory.EQUIPMENT_SLOT_MAPPING.get(slotId);
-            String name = equipment == null ? "slot" + slotId : equipment.getName();
-            armor.add(name, itemJson(player.inventoryMenu.getSlot(slotId).getItem()));
+            armor.add(equipment.getName(), itemJson(player.inventoryMenu.getSlot(slotId).getItem()));
         }
         json.add("armor", armor);
         json.add("offhand", itemJson(player.inventoryMenu.getSlot(InventoryMenu.SHIELD_SLOT).getItem()));
@@ -101,6 +102,9 @@ public final class InventoryAdapter {
      */
     public static JsonObject runAction(Minecraft mc, JsonObject args) {
         LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         String action = stringArg(args, "action");
         switch (action) {
             case "select" -> {
@@ -121,7 +125,7 @@ public final class InventoryAdapter {
                 return result;
             }
             case "swap" -> {
-                int fromSlot = resolveSlot(mc, args, "slot");
+                int fromSlot = resolveSlot(mc, args);
                 int button = intArg(args, "to");
                 if (button < 0 || button > 8) {
                     throw new IllegalArgumentException("swap target must be a hotbar index 0-8");
@@ -130,12 +134,12 @@ public final class InventoryAdapter {
                 return confirm("swap", mc, fromSlot);
             }
             case "move" -> {
-                int slot = resolveSlot(mc, args, "slot");
+                int slot = resolveSlot(mc, args);
                 click(mc, activeMenu(mc), slot, 0, ContainerInput.QUICK_MOVE);
                 return confirm("move", mc, slot);
             }
             case "drop" -> {
-                int slot = resolveSlot(mc, args, "slot");
+                int slot = resolveSlot(mc, args);
                 boolean all = !args.has("count") || args.get("count").getAsInt() != 1;
                 click(mc, activeMenu(mc), slot, all ? 1 : 0, ContainerInput.THROW);
                 return confirm("drop", mc, slot);
@@ -169,15 +173,24 @@ public final class InventoryAdapter {
         }
     }
 
-    private static net.minecraft.world.inventory.AbstractContainerMenu activeMenu(Minecraft mc) {
-        return containerScreenOpen(mc) ? mc.player.containerMenu : mc.player.inventoryMenu;
+    private static AbstractContainerMenu activeMenu(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        return containerScreenOpen(mc) ? player.containerMenu : player.inventoryMenu;
     }
 
     // ------------------------------------------------------- shared click helpers
 
     /** Sends one vanilla container click for an arbitrary menu. */
     public static void click(Minecraft mc, AbstractContainerMenu menu, int slot, int button, ContainerInput input) {
-        mc.gameMode.handleContainerInput(menu.containerId, slot, button, input, mc.player);
+        var gameMode = mc.gameMode;
+        LocalPlayer player = mc.player;
+        if (gameMode == null || player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        gameMode.handleContainerInput(menu.containerId, slot, button, input, player);
     }
 
     public static String itemId(ItemStack stack) {
@@ -198,23 +211,6 @@ public final class InventoryAdapter {
         return id != null && id.equals(actual);
     }
 
-    /** First player storage slot (main inventory + hotbar, not armor/offhand) holding the item. */
-    public static int findPlayerItem(Minecraft mc, String itemId) {
-        return findPlayerItem(mc.player.inventoryMenu, itemId);
-    }
-
-    public static int findPlayerItem(AbstractContainerMenu menu, String itemId) {
-        for (int slot = InventoryMenu.INV_SLOT_START; slot < InventoryMenu.USE_ROW_SLOT_END; slot++) {
-            if (slot >= menu.slots.size()) {
-                break;
-            }
-            if (matchesItem(menu.getSlot(slot).getItem(), itemId)) {
-                return slot;
-            }
-        }
-        return -1;
-    }
-
     /** First empty player storage slot, or -1 when the inventory is full. */
     public static int findEmptyPlayerSlot(AbstractContainerMenu menu) {
         for (int slot = InventoryMenu.INV_SLOT_START; slot < InventoryMenu.USE_ROW_SLOT_END; slot++) {
@@ -228,10 +224,6 @@ public final class InventoryAdapter {
         return -1;
     }
 
-    public static boolean isPlayerStorageSlot(int slot) {
-        return slot >= InventoryMenu.INV_SLOT_START && slot < InventoryMenu.USE_ROW_SLOT_END;
-    }
-
     /** Hotbar index 0-8 for a player storage slot, or -1 for main-inventory slots. */
     public static int hotbarIndex(int menuSlot) {
         return menuSlot >= InventoryMenu.USE_ROW_SLOT_START && menuSlot < InventoryMenu.USE_ROW_SLOT_END
@@ -239,16 +231,15 @@ public final class InventoryAdapter {
                 : -1;
     }
 
-    public static List<Integer> playerStorageSlots() {
-        return java.util.stream.IntStream.range(InventoryMenu.INV_SLOT_START, InventoryMenu.USE_ROW_SLOT_END)
-                .boxed().toList();
-    }
-
     private static JsonObject confirm(String action, Minecraft mc, int slot) {
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         JsonObject result = new JsonObject();
         result.addProperty("action", action);
         result.addProperty("slot", slot);
-        result.add("held", itemJson(mc.player.getInventory().getSelectedItem()));
+        result.add("held", itemJson(player.getInventory().getSelectedItem()));
         return result;
     }
 
@@ -257,10 +248,10 @@ public final class InventoryAdapter {
      * {"container":"hotbar"|"main"|"armor"|"offhand"|"craft","index":n} semantic
      * references into the player inventory menu.
      */
-    private static int resolveSlot(Minecraft mc, JsonObject args, String key) {
-        JsonElement raw = args.get(key);
+    private static int resolveSlot(Minecraft mc, JsonObject args) {
+        JsonElement raw = args.get("slot");
         if (raw == null || raw.isJsonNull()) {
-            throw new IllegalArgumentException("missing '" + key + "' slot reference");
+            throw new IllegalArgumentException("missing 'slot' reference");
         }
         if (raw.isJsonPrimitive() && raw.getAsJsonPrimitive().isNumber()) {
             int slot = raw.getAsInt();
@@ -273,7 +264,7 @@ public final class InventoryAdapter {
         }
         if (!raw.isJsonObject()) {
             throw new IllegalArgumentException(
-                    "'" + key + "' must be a raw slot number or {container,index}");
+                    "'slot' must be a raw slot number or {container,index}");
         }
         JsonObject reference = raw.getAsJsonObject();
         String container = stringArg(reference, "container");
@@ -283,12 +274,9 @@ public final class InventoryAdapter {
             index = intArg(reference, "index");
         }
         return switch (container) {
-            case "hotbar" -> semantic(mc, open, InventoryMenu.USE_ROW_SLOT_START,
-                    InventoryMenu.USE_ROW_SLOT_END, index, 9);
-            case "main" -> semantic(mc, open, InventoryMenu.INV_SLOT_START,
-                    InventoryMenu.INV_SLOT_END, index, 27);
-            case "armor" -> semantic(mc, open, InventoryMenu.ARMOR_SLOT_START,
-                    InventoryMenu.ARMOR_SLOT_END, index, 4);
+            case "hotbar" -> semantic(mc, open, InventoryMenu.USE_ROW_SLOT_START, index, 9);
+            case "main" -> semantic(mc, open, InventoryMenu.INV_SLOT_START, index, 27);
+            case "armor" -> semantic(mc, open, InventoryMenu.ARMOR_SLOT_START, index, 4);
             case "offhand" -> {
                 if (open) {
                     throw new IllegalArgumentException(
@@ -296,14 +284,13 @@ public final class InventoryAdapter {
                 }
                 yield InventoryMenu.SHIELD_SLOT;
             }
-            case "craft" -> semantic(mc, open, InventoryMenu.CRAFT_SLOT_START,
-                    InventoryMenu.CRAFT_SLOT_END, index, 4);
+            case "craft" -> semantic(mc, open, InventoryMenu.CRAFT_SLOT_START, index, 4);
             default -> throw new IllegalArgumentException(
                     "unknown container '" + container + "' (hotbar/main/armor/offhand/craft)");
         };
     }
 
-    private static int semantic(Minecraft mc, boolean open, int start, int end, int index, int span) {
+    private static int semantic(Minecraft mc, boolean open, int start, int index, int span) {
         if (open) {
             throw new IllegalArgumentException(
                     "semantic slot references need the inventory view; use raw {slot:n} while a container is open");
@@ -312,15 +299,18 @@ public final class InventoryAdapter {
             throw new IllegalArgumentException("index " + index + " out of range for " + span + " slots");
         }
         int slot = start + index;
-        int size = mc.player.inventoryMenu.slots.size();
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        int size = player.inventoryMenu.slots.size();
         if (slot >= size) {
             throw new IllegalArgumentException("resolved slot " + slot + " exceeds the inventory menu");
         }
         return slot;
     }
 
-    private static JsonArray section(Minecraft mc, net.minecraft.world.inventory.AbstractContainerMenu menu,
-            int start, int end) {
+    private static JsonArray section(AbstractContainerMenu menu, int start, int end) {
         JsonArray array = new JsonArray();
         for (int slotId = start; slotId < end; slotId++) {
             array.add(itemJson(menu.getSlot(slotId).getItem()));

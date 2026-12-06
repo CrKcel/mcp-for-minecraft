@@ -9,6 +9,7 @@ import net.minecraft.client.player.LocalPlayer;
 import org.java_websocket.WebSocket;
 
 /** Baritone-driven walk for long or obstacle-heavy distances; arrival by distance. */
+@SuppressWarnings("resource")
 public final class BaritoneTask extends Task {
     final int targetX;
     final int targetY;
@@ -37,6 +38,10 @@ public final class BaritoneTask extends Task {
     @Override
     public boolean tick() {
         LocalPlayer player = ctx.mc().player;
+        if (player == null) {
+            sendResult("left_world", false, null);
+            return true;
+        }
         double dx = targetX - player.getX();
         double dz = targetZ - player.getZ();
         double horizontal = Math.sqrt(dx * dx + dz * dz);

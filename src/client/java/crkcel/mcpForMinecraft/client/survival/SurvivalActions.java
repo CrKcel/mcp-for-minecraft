@@ -15,6 +15,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import org.java_websocket.WebSocket;
@@ -41,6 +42,9 @@ public final class SurvivalActions {
 
     public void look(WebSocket connection, String requestId, JsonObject message) {
         LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         if (message.has("pos") && message.get("pos").isJsonArray()) {
             JsonArray pos = message.getAsJsonArray("pos");
             lookAt(player, pos.get(0).getAsDouble(), pos.get(1).getAsDouble(), pos.get(2).getAsDouble());
@@ -60,8 +64,14 @@ public final class SurvivalActions {
     }
 
     public void place(WebSocket connection, String requestId, JsonObject message) {
+        LocalPlayer player = mc.player;
+        var level = mc.level;
+        var gameMode = mc.gameMode;
+        if (player == null || level == null || gameMode == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         BlockPos pos = blockPos(message);
-        if (!mc.level.getBlockState(pos).isAir()) {
+        if (!level.getBlockState(pos).isAir()) {
             JsonObject json = actionResult(requestId, "place");
             json.addProperty("position", pos.toString());
             json.addProperty("placed", false);
@@ -86,26 +96,26 @@ public final class SurvivalActions {
         boolean sneak = JsonArgs.flag(message, "sneak", false);
         Vec3 hitVec = Vec3.atCenterOf(support).add(vec(attachFace).scale(0.49));
         BlockHitResult hit = new BlockHitResult(hitVec, attachFace, support, false);
-        lookAt(mc.player, hitVec.x, hitVec.y, hitVec.z);
+        lookAt(player, hitVec.x, hitVec.y, hitVec.z);
         InteractionResult interaction;
         if (sneak) {
             mc.options.keyShift.setDown(true);
         }
         try {
-            interaction = mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit);
-            mc.player.swing(InteractionHand.MAIN_HAND);
+            interaction = gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+            player.swing(InteractionHand.MAIN_HAND);
         } finally {
             if (sneak) {
                 mc.options.keyShift.setDown(false);
             }
         }
-        boolean placed = !mc.level.getBlockState(pos).isAir();
+        boolean placed = !level.getBlockState(pos).isAir();
         JsonObject json = actionResult(requestId, "place");
         json.addProperty("position", pos.toString());
         json.addProperty("attachFace", attachFace.getName());
         json.addProperty("placed", placed);
         json.addProperty("interaction", resultString(interaction));
-        json.add("held", InventoryAdapter.itemJson(mc.player.getInventory().getSelectedItem()));
+        json.add("held", InventoryAdapter.itemJson(player.getInventory().getSelectedItem()));
         if (!placed) {
             json.addProperty("hint",
                     "The block was not placed. Check that the held item is a placeable block, the attach face is "
@@ -115,6 +125,11 @@ public final class SurvivalActions {
     }
 
     public void interactBlock(WebSocket connection, String requestId, JsonObject message) {
+        LocalPlayer player = mc.player;
+        var gameMode = mc.gameMode;
+        if (player == null || gameMode == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         BlockPos pos = blockPos(message);
         boolean sneak = JsonArgs.flag(message, "sneak", false);
         Direction face = parseDirection(mc, JsonArgs.string(message, "face"), pos, false);
@@ -123,14 +138,14 @@ public final class SurvivalActions {
         }
         Vec3 hitVec = Vec3.atCenterOf(pos).add(vec(face).scale(0.49));
         BlockHitResult hit = new BlockHitResult(hitVec, face, pos, false);
-        lookAt(mc.player, hitVec.x, hitVec.y, hitVec.z);
+        lookAt(player, hitVec.x, hitVec.y, hitVec.z);
         InteractionResult interaction;
         if (sneak) {
             mc.options.keyShift.setDown(true);
         }
         try {
-            interaction = mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit);
-            mc.player.swing(InteractionHand.MAIN_HAND);
+            interaction = gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+            player.swing(InteractionHand.MAIN_HAND);
         } finally {
             if (sneak) {
                 mc.options.keyShift.setDown(false);
@@ -147,8 +162,12 @@ public final class SurvivalActions {
 
     /** Selects a hotbar slot on the client and tells the server about it. */
     public static void selectHotbarSlot(Minecraft mc, int slot) {
-        mc.player.getInventory().setSelectedSlot(slot);
-        mc.player.connection.send(new ServerboundSetCarriedItemPacket(slot));
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            return;
+        }
+        player.getInventory().setSelectedSlot(slot);
+        player.connection.send(new ServerboundSetCarriedItemPacket(slot));
     }
 
     /** Builds the standard survival action result envelope. */
@@ -208,7 +227,11 @@ public final class SurvivalActions {
 
     /** Face of the block that points back toward the player's eyes. */
     public static Direction faceTowardPlayer(Minecraft mc, BlockPos pos) {
-        Vec3 delta = mc.player.getEyePosition().subtract(Vec3.atCenterOf(pos));
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        Vec3 delta = player.getEyePosition().subtract(Vec3.atCenterOf(pos));
         Direction best = Direction.UP;
         double bestDot = Double.NEGATIVE_INFINITY;
         for (Direction direction : Direction.values()) {
@@ -226,14 +249,19 @@ public final class SurvivalActions {
      * neighbouring block, whose face the new block will attach to.
      */
     public static Direction autoAttachFace(Minecraft mc, BlockPos pos) {
+        var level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         Direction best = null;
         double bestDistance = Double.POSITIVE_INFINITY;
         for (Direction direction : Direction.values()) {
             BlockPos neighbor = pos.relative(direction);
-            if (!mc.level.getBlockState(neighbor).blocksMotion()) {
+            if (!Block.canSupportRigidBlock(level, neighbor)) {
                 continue;
             }
-            double distance = mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(neighbor));
+            double distance = player.getEyePosition().distanceTo(Vec3.atCenterOf(neighbor));
             if (distance < bestDistance) {
                 bestDistance = distance;
                 best = direction;
@@ -256,11 +284,16 @@ public final class SurvivalActions {
 
     /** Resolves the entity from a uuid ("entity") or the nearest match of a type/name filter. */
     public static Entity resolveEntity(Minecraft mc, JsonObject message) {
+        var level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         String uuid = JsonArgs.string(message, "entity");
         if (uuid != null) {
-            Entity entity = null;
+            Entity entity;
             try {
-                entity = mc.level.getEntity(UUID.fromString(uuid));
+                entity = level.getEntity(UUID.fromString(uuid));
             } catch (IllegalArgumentException ignored) {
                 entity = null;
             }
@@ -275,17 +308,16 @@ public final class SurvivalActions {
         }
         Entity best = null;
         double bestDistance = Double.POSITIVE_INFINITY;
-        for (Entity candidate : mc.level.entitiesForRendering()) {
-            if (!(candidate instanceof LivingEntity) || candidate == mc.player) {
+        for (Entity candidate : level.entitiesForRendering()) {
+            if (!(candidate instanceof LivingEntity) || candidate == player) {
                 continue;
             }
-            if (!matchesFilter(candidate, typeFilter)) {
-                continue;
-            }
-            double distance = mc.player.distanceTo(candidate);
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = candidate;
+            if (matchesFilter(candidate, typeFilter)) {
+                double distance = player.distanceTo(candidate);
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    best = candidate;
+                }
             }
         }
         if (best == null) {
@@ -302,7 +334,11 @@ public final class SurvivalActions {
         if (direction == null) {
             throw new IllegalArgumentException("unknown face '" + name + "' (north/east/south/west/up/down)");
         }
-        if (forPlacement && !mc.level.getBlockState(pos.relative(direction.getOpposite())).blocksMotion()) {
+        var level = mc.level;
+        if (level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        if (forPlacement && !Block.canSupportRigidBlock(level, pos.relative(direction.getOpposite()))) {
             throw new IllegalArgumentException(
                     "face '" + name + "' has no solid support block at "
                             + pos.relative(direction.getOpposite()).toShortString());

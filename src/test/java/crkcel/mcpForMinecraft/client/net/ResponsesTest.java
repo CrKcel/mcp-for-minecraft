@@ -5,8 +5,8 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ResponsesTest {
     @Test
@@ -46,7 +46,7 @@ class ResponsesTest {
     void envelopesAreIndependent() {
         JsonObject first = Responses.error("a", "x");
         JsonObject second = Responses.error("b", "y");
-        assertTrue(first != second);
+        assertNotSame(first, second);
         assertEquals("a", first.get("requestId").getAsString());
         assertEquals("b", second.get("requestId").getAsString());
     }

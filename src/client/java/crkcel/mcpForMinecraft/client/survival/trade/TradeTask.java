@@ -30,6 +30,7 @@ import java.util.Map;
  * offer (including pages beyond the screen) and executes selected trades one
  * server-confirmed step per tick.
  */
+@SuppressWarnings("resource")
 public final class TradeTask extends Task {
     public static final int DEFAULT_TICKS = 400;
 
@@ -70,13 +71,14 @@ public final class TradeTask extends Task {
         super(ctx, connection, requestId, "villager",
                 ctx.ticks() + JsonArgs.bounded(message, "timeoutTicks", DEFAULT_TICKS, 600));
         this.merchantEntity = ctx.resolveEntity(message);
-        if (!(merchantEntity instanceof Merchant) && !(merchantEntity instanceof Villager)) {
+        if (!(merchantEntity instanceof Merchant)) {
             throw new SurvivalError("no_merchant",
                     merchantEntity.getName().getString() + " has no trading interface");
         }
-        if (ctx.mc().player.distanceTo(merchantEntity) > ctx.mc().player.entityInteractionRange()) {
+        var player = requirePlayer(ctx.mc());
+        if (player.distanceTo(merchantEntity) > player.entityInteractionRange()) {
             throw new SurvivalError("target_too_far",
-                    "the merchant is " + Math.round(ctx.mc().player.distanceTo(merchantEntity))
+                    "the merchant is " + Math.round(player.distanceTo(merchantEntity))
                             + " blocks away; use walk_to to approach first");
         }
         this.action = message.has("action") && !message.get("action").isJsonNull()
@@ -114,6 +116,7 @@ public final class TradeTask extends Task {
 
     private boolean ensureMenu() {
         Minecraft mc = ctx.mc();
+        var player = requirePlayer(mc);
         MenuSession session = ctx.menu();
         if (session.isOpen()) {
             var current = session.current(mc);
@@ -123,7 +126,7 @@ public final class TradeTask extends Task {
                 stage = Stage.READ;
                 return false;
             }
-            finish("wrong_menu", false, hint("the open screen is not a merchant menu"));
+            finish("wrong_menu", hint("the open screen is not a merchant menu"));
             return true;
         }
         if (session.isOpening()) {
@@ -133,22 +136,22 @@ public final class TradeTask extends Task {
             String code = session.failureCode();
             String failureHint = session.failureHint();
             session.reset();
-            finish(code, false, hint(failureHint));
+            finish(code, hint(failureHint));
             return true;
         }
-        if (mc.player.containerMenu != mc.player.inventoryMenu) {
-            if (mc.player.containerMenu instanceof MerchantMenu merchantMenu) {
+        if (player.containerMenu != player.inventoryMenu) {
+            if (player.containerMenu instanceof MerchantMenu merchantMenu) {
                 session.adopt(mc);
                 this.menu = merchantMenu;
                 this.openedByTool = false;
                 stage = Stage.READ;
                 return false;
             }
-            finish("no_merchant", false, hint("another container screen is open; close it first"));
+            finish("no_merchant", hint("another container screen is open; close it first"));
             return true;
         }
         if (merchantEntity.isRemoved()) {
-            finish("no_merchant", false, hint("the merchant entity is gone"));
+            finish("no_merchant", hint("the merchant entity is gone"));
             return true;
         }
         session.beginEntity(mc, merchantEntity, ctx.ticks(), 100);
@@ -157,7 +160,7 @@ public final class TradeTask extends Task {
 
     private boolean read() {
         if (menuGone()) {
-            finish("no_merchant", false, hint("the merchant screen closed before its offers were read"));
+            finish("no_merchant", hint("the merchant screen closed before its offers were read"));
             return true;
         }
         if (settleTicks-- > 0) {
@@ -165,7 +168,7 @@ public final class TradeTask extends Task {
         }
         MerchantOffers offers = menu.getOffers();
         if (offers.isEmpty()) {
-            finish("no_merchant", false, hint("the merchant has no offers"));
+            finish("no_merchant", hint("the merchant has no offers"));
             return true;
         }
         if ("offers".equals(action)) {
@@ -180,7 +183,7 @@ public final class TradeTask extends Task {
             return true;
         }
         if (index >= offers.size()) {
-            finish("offer_changed", false, hint("offer index " + index + " no longer exists; "
+            finish("offer_changed", hint("offer index " + index + " no longer exists; "
                     + "read the offers again"));
             return true;
         }
@@ -225,12 +228,12 @@ public final class TradeTask extends Task {
 
     private boolean selectTrade() {
         if (menuGone()) {
-            finish("menu_closed", false, hint("the merchant screen closed during the trade"));
+            finish("menu_closed", hint("the merchant screen closed during the trade"));
             return true;
         }
         MerchantOffers offers = menu.getOffers();
         if (index >= offers.size()) {
-            finish("offer_changed", false, hint("the offer list changed; read the offers again"));
+            finish("offer_changed", hint("the offer list changed; read the offers again"));
             return true;
         }
         MerchantOffer offer = offers.get(index);
@@ -250,7 +253,7 @@ public final class TradeTask extends Task {
         }
         menu.setSelectionHint(index);
         menu.tryMoveItems(index);
-        ctx.mc().player.connection.send(new ServerboundSelectTradePacket(index));
+        requirePlayer(ctx.mc()).connection.send(new ServerboundSelectTradePacket(index));
         waitTicks = 1;
         stage = Stage.TRADE_RESULT;
         return false;
@@ -261,7 +264,7 @@ public final class TradeTask extends Task {
             return false;
         }
         if (menuGone()) {
-            finish("menu_closed", false, hint("the merchant screen closed during the trade"));
+            finish("menu_closed", hint("the merchant screen closed during the trade"));
             return true;
         }
         ItemStack result = menu.getSlot(2).getItem();
@@ -292,7 +295,7 @@ public final class TradeTask extends Task {
             return false;
         }
         if (menuGone()) {
-            finish("menu_closed", false, hint("the merchant screen closed during the trade"));
+            finish("menu_closed", hint("the merchant screen closed during the trade"));
             return true;
         }
         tradesDone++;
@@ -350,7 +353,8 @@ public final class TradeTask extends Task {
     }
 
     private boolean closeStage() {
-        if (ctx.mc().player.containerMenu == ctx.mc().player.inventoryMenu || closeWait-- <= 0) {
+        var player = requirePlayer(ctx.mc());
+        if (player.containerMenu == player.inventoryMenu || closeWait-- <= 0) {
             sendResult(pendingStatus, pendingOk, pending);
             stage = Stage.DONE;
             return true;
@@ -358,12 +362,8 @@ public final class TradeTask extends Task {
         return false;
     }
 
-    private void finish(String status, boolean ok, JsonObject data) {
-        finishWith(status, ok, data, null);
-    }
-
-    private void finish(String status, boolean ok, String hint) {
-        finishWith(status, ok, baseData(), hint);
+    private void finish(String status, JsonObject data) {
+        finishWith(status, false, data, null);
     }
 
     private JsonObject hint(String hint) {
@@ -449,8 +449,9 @@ public final class TradeTask extends Task {
     }
 
     private Map<String, Integer> inventory() {
+        var player = requirePlayer(ctx.mc());
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (var slot : ctx.mc().player.inventoryMenu.slots) {
+        for (var slot : player.inventoryMenu.slots) {
             ItemStack stack = slot.getItem();
             if (!stack.isEmpty()) {
                 counts.merge(InventoryAdapter.itemId(stack), stack.getCount(), Integer::sum);
@@ -487,6 +488,15 @@ public final class TradeTask extends Task {
     }
 
     private boolean menuGone() {
-        return menu == null || ctx.mc().player == null || ctx.mc().player.containerMenu != menu;
+        var player = ctx.mc().player;
+        return menu == null || player == null || player.containerMenu != menu;
+    }
+
+    private static net.minecraft.client.player.LocalPlayer requirePlayer(Minecraft mc) {
+        var player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        return player;
     }
 }

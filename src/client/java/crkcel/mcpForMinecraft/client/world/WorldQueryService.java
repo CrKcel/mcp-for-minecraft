@@ -17,10 +17,8 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.entity.EntityTypeTest;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.phys.AABB;
 import org.java_websocket.WebSocket;
@@ -33,7 +31,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import crkcel.mcpForMinecraft.client.util.ClientState;
 import crkcel.mcpForMinecraft.client.util.Format;
 
 /** Read-only block and heightmap queries. Prefers the integrated server for authoritative data. */
@@ -198,10 +195,6 @@ public final class WorldQueryService {
 
     private JsonObject queryBlocks(Level level, QueryContext context, String source) {
         QueryRequests.QuerySpec spec = context.spec;
-        int chunkX1 = spec.x1() >> 4;
-        int chunkX2 = spec.x2() >> 4;
-        int chunkZ1 = spec.z1() >> 4;
-        int chunkZ2 = spec.z2() >> 4;
 
         List<JsonObject> blocks = new ArrayList<>();
         List<String> blockTable = spec.compact() ? new ArrayList<>() : null;

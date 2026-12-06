@@ -170,11 +170,12 @@ public final class LitematicExporter {
         Path file = uniqueFile(directory, name);
         NbtIo.writeCompressed(root, file);
 
+        BlockPos origin = new BlockPos(bounds.minX(), bounds.minY(), bounds.minZ());
         boolean projectionLoaded = false;
         String projectionNote = null;
         if (litematicaLoaded && autoLoad) {
             LitematicaCompat.LoadOutcome outcome =
-                    LitematicaCompat.loadProjection(file, name, new BlockPos(bounds.minX(), bounds.minY(), bounds.minZ()));
+                    LitematicaCompat.loadProjection(file, name, origin);
             projectionLoaded = outcome.loaded();
             if (!outcome.loaded() && outcome.error() != null) {
                 projectionNote = outcome.error();
@@ -197,7 +198,7 @@ public final class LitematicExporter {
                 dataOps.size(),
                 entityOps.size(),
                 palette.size(),
-                new BlockPos(bounds.minX(), bounds.minY(), bounds.minZ()),
+                origin,
                 bounds,
                 sizeX,
                 sizeY,

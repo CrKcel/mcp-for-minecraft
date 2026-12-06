@@ -248,10 +248,9 @@ public final class TerrainSampler {
             int y = minY + i;
             if (solid[i]) {
                 if (!inSolid) {
-                    int ceilingY = lastSolidBottomY;
-                    int gap = ceilingY == NO_VALUE ? 0 : Math.max(0, ceilingY - y - 1);
+                    int gap = lastSolidBottomY == NO_VALUE ? 0 : Math.max(0, lastSolidBottomY - y - 1);
                     int sIdx = surfaceIds != null && i < surfaceIds.length ? surfaceIds[i] : 0;
-                    out.add(new SurfaceLayer(y, ceilingY, sIdx, gap));
+                    out.add(new SurfaceLayer(y, lastSolidBottomY, sIdx, gap));
                     if (out.size() >= cap) {
                         break;
                     }
@@ -332,9 +331,8 @@ public final class TerrainSampler {
                     break;
                 }
                 if (!inSolid) {
-                    int ceilingY = lastSolidBottomY;
-                    int gap = ceilingY == NO_VALUE ? 0 : Math.max(0, ceilingY - y - 1);
-                    rawLayers.add(new RawLayer(y, ceilingY, state, gap));
+                    int gap = lastSolidBottomY == NO_VALUE ? 0 : Math.max(0, lastSolidBottomY - y - 1);
+                    rawLayers.add(new RawLayer(y, lastSolidBottomY, state, gap));
                     if (rawLayers.size() >= maxLayers) {
                         break;
                     }

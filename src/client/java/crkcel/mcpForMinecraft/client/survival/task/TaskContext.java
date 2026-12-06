@@ -3,7 +3,6 @@ package crkcel.mcpForMinecraft.client.survival.task;
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuSession;
-import crkcel.mcpForMinecraft.client.survival.task.MovementKeys;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;

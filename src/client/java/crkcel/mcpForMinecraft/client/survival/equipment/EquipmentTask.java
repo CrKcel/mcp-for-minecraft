@@ -10,11 +10,11 @@ import crkcel.mcpForMinecraft.client.survival.menu.SlotPlan;
 import crkcel.mcpForMinecraft.client.survival.task.Task;
 import crkcel.mcpForMinecraft.client.survival.task.TaskContext;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EquipmentSlot;
-import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
@@ -34,6 +34,7 @@ import java.util.Map;
  * the best weapon. At most two clicks per tick, then the resulting state and
  * changes are reported.
  */
+@SuppressWarnings("resource")
 public final class EquipmentTask extends Task {
     public static final int DEFAULT_TICKS = 200;
 
@@ -64,7 +65,8 @@ public final class EquipmentTask extends Task {
         super(ctx, connection, requestId, "equipmentAction",
                 ctx.ticks() + JsonArgs.bounded(message, "timeoutTicks", DEFAULT_TICKS, 300));
         Minecraft mc = ctx.mc();
-        if (mc.player.containerMenu != mc.player.inventoryMenu) {
+        LocalPlayer player = requirePlayer(mc);
+        if (player.containerMenu != player.inventoryMenu) {
             throw new SurvivalError("menu_open", "close the container screen before changing equipment");
         }
         this.action = message.has("action") && !message.get("action").isJsonNull()
@@ -106,13 +108,14 @@ public final class EquipmentTask extends Task {
 
     private boolean clicksStage() {
         Minecraft mc = ctx.mc();
-        if (mc.player.containerMenu != mc.player.inventoryMenu) {
+        LocalPlayer player = requirePlayer(mc);
+        if (player.containerMenu != player.inventoryMenu) {
             finishWith("menu_closed", false, "a container screen opened during the equipment change");
             return true;
         }
         if (!clicks.isEmpty()) {
             SlotPlan step = clicks.poll();
-            InventoryAdapter.click(mc, mc.player.inventoryMenu, step.slot(), step.button(), step.input());
+            InventoryAdapter.click(mc, player.inventoryMenu, step.slot(), step.button(), step.input());
             return false;
         }
         if (pendingSelect >= 0) {
@@ -132,12 +135,14 @@ public final class EquipmentTask extends Task {
     }
 
     private void finishWith(String status, boolean ok, String hint) {
+        Minecraft mc = ctx.mc();
+        LocalPlayer player = requirePlayer(mc);
         JsonObject data = new JsonObject();
         data.addProperty("status", status);
         data.addProperty("ok", ok);
-        data.add("state", EquipmentService.snapshot(ctx.mc()));
+        data.add("state", EquipmentService.snapshot(mc));
         data.add("changes", dryRun ? changes : actualChanges());
-        data.addProperty("selectedSlot", ctx.mc().player.getInventory().getSelectedSlot());
+        data.addProperty("selectedSlot", player.getInventory().getSelectedSlot());
         data.add("candidates", candidates);
         if (hint != null) {
             data.addProperty("hint", hint);
@@ -151,6 +156,7 @@ public final class EquipmentTask extends Task {
     // ---------------------------------------------------------------- plans
 
     private void planEquip(Minecraft mc) {
+        LocalPlayer player = requirePlayer(mc);
         EquipmentSlot target = null;
         if (slotName != null) {
             target = EquipmentService.parseSlot(slotName);
@@ -164,8 +170,8 @@ public final class EquipmentTask extends Task {
             if (target != null && target.isArmor()) {
                 List<EquipmentService.Candidate> armor = EquipmentService.armorCandidates(mc, target);
                 if (!armor.isEmpty()) {
-                    source = armor.get(0).menuSlot();
-                    addCandidate(armor.get(0), EquipmentService.slotName(target));
+                    source = armor.getFirst().menuSlot();
+                    addCandidate(armor.getFirst(), EquipmentService.slotName(target));
                 }
             } else if (target == null) {
                 businessFailure = true;
@@ -180,9 +186,9 @@ public final class EquipmentTask extends Task {
             hint = "no matching item found in the inventory";
             return;
         }
-        ItemStack stack = mc.player.inventoryMenu.getSlot(source).getItem();
+        ItemStack stack = player.inventoryMenu.getSlot(source).getItem();
         if (target == null) {
-            target = mc.player.getEquipmentSlotForItem(stack);
+            target = player.getEquipmentSlotForItem(stack);
         }
         if (target == EquipmentSlot.MAINHAND) {
             planSelect(source);
@@ -194,7 +200,7 @@ public final class EquipmentTask extends Task {
         int targetSlot = target == EquipmentSlot.OFFHAND
                 ? InventoryMenu.SHIELD_SLOT
                 : EquipmentService.armorMenuSlot(target);
-        if (targetSlot < 0 || !mc.player.inventoryMenu.getSlot(targetSlot).mayPlace(stack)) {
+        if (targetSlot < 0 || !player.inventoryMenu.getSlot(targetSlot).mayPlace(stack)) {
             throw new SurvivalError("wrong_slot",
                     "the item cannot be placed in the " + EquipmentService.slotName(target) + " slot");
         }
@@ -205,10 +211,11 @@ public final class EquipmentTask extends Task {
         if (!dryRun) {
             queueSwap(source, targetSlot);
         }
-        addChange(EquipmentService.slotName(target), mc.player.inventoryMenu.getSlot(targetSlot).getItem(), stack);
+        addChange(EquipmentService.slotName(target), player.inventoryMenu.getSlot(targetSlot).getItem(), stack);
     }
 
     private void planUnequip(Minecraft mc) {
+        LocalPlayer player = requirePlayer(mc);
         EquipmentSlot target = slotName != null ? EquipmentService.parseSlot(slotName) : null;
         if (slotName != null && target == null) {
             throw new SurvivalError("invalid_args", "slot must be head, chest, legs, feet or offhand");
@@ -216,7 +223,7 @@ public final class EquipmentTask extends Task {
         if (target == null) {
             for (EquipmentSlot candidate : List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST,
                     EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND)) {
-                if (!mc.player.getItemBySlot(candidate).isEmpty()) {
+                if (!player.getItemBySlot(candidate).isEmpty()) {
                     target = candidate;
                     break;
                 }
@@ -228,7 +235,7 @@ public final class EquipmentTask extends Task {
             hint = "no equipped armor or offhand item to remove";
             return;
         }
-        ItemStack equipped = mc.player.getItemBySlot(target);
+        ItemStack equipped = player.getItemBySlot(target);
         if (equipped.isEmpty()) {
             businessFailure = true;
             status = "no_candidate";
@@ -238,7 +245,7 @@ public final class EquipmentTask extends Task {
         int sourceSlot = target == EquipmentSlot.OFFHAND
                 ? InventoryMenu.SHIELD_SLOT
                 : EquipmentService.armorMenuSlot(target);
-        int empty = InventoryAdapter.findEmptyPlayerSlot(mc.player.inventoryMenu);
+        int empty = InventoryAdapter.findEmptyPlayerSlot(player.inventoryMenu);
         if (empty < 0) {
             businessFailure = true;
             status = "inventory_full";
@@ -264,9 +271,10 @@ public final class EquipmentTask extends Task {
     }
 
     private void planBestArmor(Minecraft mc) {
+        LocalPlayer player = requirePlayer(mc);
         for (EquipmentSlot slot : List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST,
                 EquipmentSlot.LEGS, EquipmentSlot.FEET)) {
-            ItemStack current = mc.player.getItemBySlot(slot);
+            ItemStack current = player.getItemBySlot(slot);
             double currentScore = current.isEmpty() ? 0 : EquipmentScoring.armorScore(current, slot);
             List<EquipmentService.Candidate> armor = EquipmentService.armorCandidates(mc, slot);
             for (EquipmentService.Candidate candidate : armor) {
@@ -275,7 +283,7 @@ public final class EquipmentTask extends Task {
             if (armor.isEmpty()) {
                 continue;
             }
-            EquipmentService.Candidate best = armor.get(0);
+            EquipmentService.Candidate best = armor.getFirst();
             if (best.score() <= currentScore) {
                 continue;
             }
@@ -294,9 +302,10 @@ public final class EquipmentTask extends Task {
         if (targetState == null) {
             throw new SurvivalError("invalid_args", "best tool needs targetBlock or targetPos");
         }
+        LocalPlayer player = requirePlayer(mc);
         List<EquipmentService.Candidate> tools = new ArrayList<>();
         for (int i = InventoryMenu.INV_SLOT_START; i < InventoryMenu.USE_ROW_SLOT_END; i++) {
-            ItemStack stack = mc.player.inventoryMenu.getSlot(i).getItem();
+            ItemStack stack = player.inventoryMenu.getSlot(i).getItem();
             if (!stack.isEmpty()) {
                 tools.add(new EquipmentService.Candidate(i, stack.copy(),
                         EquipmentScoring.toolScore(stack, targetState)));
@@ -306,20 +315,21 @@ public final class EquipmentTask extends Task {
         for (int i = 0; i < Math.min(5, tools.size()); i++) {
             addCandidate(tools.get(i), "tool");
         }
-        if (tools.isEmpty() || tools.get(0).score() <= 0) {
+        if (tools.isEmpty() || tools.getFirst().score() <= 0) {
             businessFailure = true;
             status = "no_candidate";
             hint = "no tool in the inventory";
             return;
         }
-        planSelect(tools.get(0).menuSlot());
+        planSelect(tools.getFirst().menuSlot());
     }
 
     private void planBestWeapon(Minecraft mc) {
         EquipmentService.Candidate best = EquipmentService.bestWeapon(mc);
+        LocalPlayer player = requirePlayer(mc);
         List<EquipmentService.Candidate> weapons = new ArrayList<>();
         for (int i = InventoryMenu.INV_SLOT_START; i < InventoryMenu.USE_ROW_SLOT_END; i++) {
-            ItemStack stack = mc.player.inventoryMenu.getSlot(i).getItem();
+            ItemStack stack = player.inventoryMenu.getSlot(i).getItem();
             if (!stack.isEmpty()) {
                 double score = EquipmentScoring.weaponScore(stack);
                 if (score > Double.NEGATIVE_INFINITY) {
@@ -341,9 +351,9 @@ public final class EquipmentTask extends Task {
     }
 
     private void planSelect(int sourceSlot) {
-        Minecraft mc = ctx.mc();
-        ItemStack chosen = mc.player.inventoryMenu.getSlot(sourceSlot).getItem();
-        ItemStack held = mc.player.getInventory().getSelectedItem();
+        LocalPlayer player = requirePlayer(ctx.mc());
+        ItemStack chosen = player.inventoryMenu.getSlot(sourceSlot).getItem();
+        ItemStack held = player.getInventory().getSelectedItem();
         if (!java.util.Objects.equals(InventoryAdapter.itemId(chosen), InventoryAdapter.itemId(held))) {
             addChange("held", held, chosen);
         }
@@ -354,7 +364,7 @@ public final class EquipmentTask extends Task {
             }
             return;
         }
-        int selected = mc.player.getInventory().getSelectedSlot();
+        int selected = player.getInventory().getSelectedSlot();
         if (!dryRun) {
             clicks.add(SlotPlan.swap(sourceSlot, selected));
             pendingSelect = selected;
@@ -370,26 +380,27 @@ public final class EquipmentTask extends Task {
     }
 
     private void captureBefore(Minecraft mc) {
+        LocalPlayer player = requirePlayer(mc);
         for (EquipmentSlot slot : List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST,
                 EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND)) {
-            ItemStack stack = mc.player.getItemBySlot(slot);
+            ItemStack stack = player.getItemBySlot(slot);
             before.put(EquipmentService.slotName(slot), InventoryAdapter.itemId(stack));
         }
-        before.put("held", InventoryAdapter.itemId(mc.player.getInventory().getSelectedItem()));
+        before.put("held", InventoryAdapter.itemId(player.getInventory().getSelectedItem()));
     }
 
     private JsonArray actualChanges() {
-        Minecraft mc = ctx.mc();
+        LocalPlayer player = requirePlayer(ctx.mc());
         JsonArray result = new JsonArray();
         for (EquipmentSlot slot : List.of(EquipmentSlot.HEAD, EquipmentSlot.CHEST,
                 EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.OFFHAND)) {
             String name = EquipmentService.slotName(slot);
-            String afterId = InventoryAdapter.itemId(mc.player.getItemBySlot(slot));
-            addActual(result, name, before.get(name), afterId, mc.player.getItemBySlot(slot));
+            String afterId = InventoryAdapter.itemId(player.getItemBySlot(slot));
+            addActual(result, name, before.get(name), afterId, player.getItemBySlot(slot));
         }
-        String heldAfter = InventoryAdapter.itemId(mc.player.getInventory().getSelectedItem());
+        String heldAfter = InventoryAdapter.itemId(player.getInventory().getSelectedItem());
         addActual(result, "held", before.get("held"), heldAfter,
-                mc.player.getInventory().getSelectedItem());
+                player.getInventory().getSelectedItem());
         return result;
     }
 
@@ -431,12 +442,24 @@ public final class EquipmentTask extends Task {
             }
             BlockPos blockPos = new BlockPos(pos.get(0).getAsInt(), pos.get(1).getAsInt(),
                     pos.get(2).getAsInt());
-            return ctx.mc().level.getBlockState(blockPos);
+            var level = ctx.mc().level;
+            if (level == null) {
+                throw new SurvivalError("no_world", "no world is loaded");
+            }
+            return level.getBlockState(blockPos);
         }
         if (message.has("targetBlock") && !message.get("targetBlock").isJsonNull()) {
             return blockState(message.get("targetBlock").getAsString());
         }
         return null;
+    }
+
+    private static LocalPlayer requirePlayer(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        return player;
     }
 
     private static BlockState blockState(String itemId) {

@@ -35,7 +35,7 @@ class UndoPlannerTest {
     void removalsRunBeforeRestores() {
         List<ResolvedOp> plan = UndoPlanner.plan(
                 List.of(entry(0, 0, 0, STONE), entry(0, 5, 0, AIR), entry(0, 10, 0, STONE)),
-                pos -> false);
+                _ -> false);
         assertEquals(List.of(
                 new BlockPos(0, 5, 0),
                 new BlockPos(0, 0, 0),
@@ -46,7 +46,7 @@ class UndoPlannerTest {
     void removalsGoTopDown() {
         List<ResolvedOp> plan = UndoPlanner.plan(
                 List.of(entry(0, 1, 0, AIR), entry(0, 7, 0, AIR), entry(0, 4, 0, AIR)),
-                pos -> false);
+                _ -> false);
         assertEquals(List.of(
                 new BlockPos(0, 7, 0),
                 new BlockPos(0, 4, 0),
@@ -69,7 +69,7 @@ class UndoPlannerTest {
     void restoresGoBottomUp() {
         List<ResolvedOp> plan = UndoPlanner.plan(
                 List.of(entry(0, 7, 0, STONE), entry(0, 1, 0, STONE), entry(0, 4, 0, STONE)),
-                pos -> false);
+                _ -> false);
         assertEquals(List.of(
                 new BlockPos(0, 1, 0),
                 new BlockPos(0, 4, 0),
@@ -80,7 +80,7 @@ class UndoPlannerTest {
     void equalHeightFallsBackToXThenZ() {
         List<ResolvedOp> plan = UndoPlanner.plan(
                 List.of(entry(1, 0, 2, STONE), entry(0, 0, 2, STONE), entry(0, 0, 1, STONE)),
-                pos -> false);
+                _ -> false);
         assertEquals(List.of(
                 new BlockPos(0, 0, 1),
                 new BlockPos(0, 0, 2),
@@ -89,13 +89,13 @@ class UndoPlannerTest {
 
     @Test
     void planPreservesStates() {
-        List<ResolvedOp> plan = UndoPlanner.plan(List.of(entry(0, 0, 0, AIR)), pos -> false);
-        assertSame(AIR, plan.get(0).state());
+        List<ResolvedOp> plan = UndoPlanner.plan(List.of(entry(0, 0, 0, AIR)), _ -> false);
+        assertSame(AIR, plan.getFirst().state());
         assertEquals(1, plan.size());
     }
 
     @Test
     void emptyPlanStaysEmpty() {
-        assertEquals(List.of(), UndoPlanner.plan(List.of(), pos -> false));
+        assertEquals(List.of(), UndoPlanner.plan(List.of(), _ -> false));
     }
 }

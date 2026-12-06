@@ -11,10 +11,13 @@ import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Survival read-models: the player vitals report (state) and the nearby-entity
@@ -41,6 +44,10 @@ public final class SurvivalStatus {
 
     public JsonObject stateResult(String requestId, ActiveAction action, long ticks, JsonObject openMenu) {
         LocalPlayer player = mc.player;
+        var gameMode = mc.gameMode;
+        if (player == null || gameMode == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         JsonObject json = new JsonObject();
         json.addProperty("type", "survivalStateResult");
         if (requestId != null) {
@@ -54,7 +61,7 @@ public final class SurvivalStatus {
         json.addProperty("maxAir", player.getMaxAirSupply());
         json.addProperty("xpLevel", player.experienceLevel);
         json.addProperty("xpProgress", Format.round(player.experienceProgress, 2));
-        json.addProperty("gameMode", mc.gameMode.getPlayerMode().getName());
+        json.addProperty("gameMode", gameMode.getPlayerMode().getName());
         json.addProperty("armor", player.getArmorValue());
         json.addProperty("selectedSlot", player.getInventory().getSelectedSlot());
         json.add("held", InventoryAdapter.itemJson(player.getInventory().getSelectedItem()));
@@ -95,15 +102,16 @@ public final class SurvivalStatus {
             baritone.addProperty("pathing", BaritoneCompat.pathing());
         }
         json.add("baritone", baritone);
-        if (openMenu != null) {
-            json.add("openMenu", openMenu);
-        } else {
-            json.add("openMenu", JsonNull.INSTANCE);
-        }
+        json.add("openMenu", Objects.requireNonNullElse(openMenu, JsonNull.INSTANCE));
         return json;
     }
 
     public JsonObject scanResult(String requestId, JsonObject message) {
+        LocalPlayer player = mc.player;
+        var level = mc.level;
+        if (player == null || level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
         int radius = JsonArgs.intOr(message, "radius", 32);
         if (radius < 4 || radius > MAX_SCAN_RADIUS) {
             throw new IllegalArgumentException("radius must be 4-" + MAX_SCAN_RADIUS);
@@ -116,17 +124,17 @@ public final class SurvivalStatus {
                 || message.get("includePlayers").getAsBoolean();
         String typeFilter = JsonArgs.string(message, "type");
         List<Entity> matches = new ArrayList<>();
-        for (Entity entity : mc.level.entitiesForRendering()) {
-            if (entity == mc.player) {
-                if (!includePlayers) {
-                    continue;
-                }
+        for (Entity entity : level.entitiesForRendering()) {
+            if (entity == player) {
+                continue;
+            }
+            if (entity instanceof Player && !includePlayers) {
                 continue;
             }
             if (!(entity instanceof LivingEntity)) {
                 continue;
             }
-            if (mc.player.distanceTo(entity) > radius) {
+            if (player.distanceTo(entity) > radius) {
                 continue;
             }
             if (typeFilter != null && !SurvivalActions.matchesFilter(entity, typeFilter)) {
@@ -134,7 +142,7 @@ public final class SurvivalStatus {
             }
             matches.add(entity);
         }
-        matches.sort((a, b) -> Double.compare(mc.player.distanceTo(a), mc.player.distanceTo(b)));
+        matches.sort(Comparator.comparingDouble(player::distanceTo));
         JsonObject json = new JsonObject();
         json.addProperty("type", "survivalScanResult");
         if (requestId != null) {
@@ -153,7 +161,7 @@ public final class SurvivalStatus {
             entry.addProperty("x", Format.round(entity.getX(), 2));
             entry.addProperty("y", Format.round(entity.getY(), 2));
             entry.addProperty("z", Format.round(entity.getZ(), 2));
-            entry.addProperty("distance", Format.round(mc.player.distanceTo(entity), 2));
+            entry.addProperty("distance", Format.round(player.distanceTo(entity), 2));
             entry.addProperty("health", Format.round(living.getHealth(), 2));
             entry.addProperty("maxHealth", Format.round(living.getMaxHealth(), 2));
             entry.addProperty("hostile", living instanceof Enemy);

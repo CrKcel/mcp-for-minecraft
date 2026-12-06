@@ -49,7 +49,7 @@ public final class ProximityTracker {
         sorted.sort(Comparator.comparingDouble(Candidate::distance));
         List<String> announced = new ArrayList<>();
         for (Candidate candidate : sorted) {
-            State state = states.computeIfAbsent(candidate.uuid(), key -> new State());
+            State state = states.computeIfAbsent(candidate.uuid(), _ -> new State());
             boolean newlyInside = !state.inside;
             state.inside = true;
             if (!newlyInside) {
@@ -72,7 +72,7 @@ public final class ProximityTracker {
     /** Marks the given UUIDs as already-inside so a snapshot does not re-announce them. */
     public void markSnapshot(Collection<String> uuids, long tick) {
         for (String uuid : uuids) {
-            State state = states.computeIfAbsent(uuid, key -> new State());
+            State state = states.computeIfAbsent(uuid, _ -> new State());
             state.inside = true;
             state.lastEventTick = tick;
         }

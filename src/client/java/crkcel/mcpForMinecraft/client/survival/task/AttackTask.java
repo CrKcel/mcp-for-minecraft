@@ -4,7 +4,6 @@ import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.survival.JsonArgs;
 import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
 import crkcel.mcpForMinecraft.client.util.Format;
-import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -13,6 +12,7 @@ import org.java_websocket.WebSocket;
 import java.util.UUID;
 
 /** Melee combat: approach on demand, attack when the cooldown bar is charged. */
+@SuppressWarnings("resource")
 public final class AttackTask extends Task {
     public static final int DEFAULT_TICKS = 200;
     public static final int MAX_TICKS = 600;
@@ -50,8 +50,16 @@ public final class AttackTask extends Task {
 
     @Override
     public boolean tick() {
-        if (target == null || !target.isAlive() || target.level() != ctx.mc().level) {
-            target = ctx.mc().level.getEntity(targetId);
+        var mc = ctx.mc();
+        var player = mc.player;
+        var level = mc.level;
+        var gameMode = mc.gameMode;
+        if (player == null || level == null || gameMode == null) {
+            sendResult("left_world", false, null);
+            return true;
+        }
+        if (target == null || !target.isAlive() || target.level() != level) {
+            target = level.getEntity(targetId);
             if (target == null) {
                 JsonObject data = new JsonObject();
                 data.addProperty("swings", swings);
@@ -80,18 +88,17 @@ public final class AttackTask extends Task {
             sendResult("timeout", false, data);
             return true;
         }
-        LocalPlayer player = ctx.mc().player;
         double distance = player.distanceTo(living);
         if (approach && distance > ATTACK_REACH) {
             double dx = living.getX() - player.getX();
             double dz = living.getZ() - player.getZ();
             SurvivalActions.faceYaw(player, Math.toDegrees(Math.atan2(-dx, dz)));
             player.setXRot(0);
-            ctx.keys().apply(ctx.mc(), true, false, false, false,
+            ctx.keys().apply(mc, true, false, false, false,
                     player.horizontalCollision && player.onGround(), false, sprint);
             return false;
         }
-        ctx.keys().apply(ctx.mc(), false, false, false, false, false, false, false);
+        ctx.keys().apply(mc, false, false, false, false, false, false, false);
         SurvivalActions.lookAt(player, living.getX(), living.getEyeY(), living.getZ());
         if (player.getAttackStrengthScale(0.5f) < 0.9f || ctx.ticks() - lastSwingTick < 10) {
             return false;
@@ -100,14 +107,14 @@ public final class AttackTask extends Task {
             if (!waitingForFall) {
                 if (player.onGround()) {
                     waitingForFall = true;
-                    ctx.keys().apply(ctx.mc(), false, false, false, false, true, false, false);
+                    ctx.keys().apply(mc, false, false, false, false, true, false, false);
                     return false;
                 }
             } else if (player.onGround() || player.fallDistance <= 0) {
                 return false;
             }
         }
-        ctx.mc().gameMode.attack(player, living);
+        gameMode.attack(player, living);
         player.swing(InteractionHand.MAIN_HAND);
         swings++;
         lastSwingTick = ctx.ticks();

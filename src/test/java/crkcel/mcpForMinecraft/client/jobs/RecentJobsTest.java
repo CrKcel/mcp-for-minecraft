@@ -25,8 +25,8 @@ class RecentJobsTest {
         }
         assertEquals(RecentJobs.MAX_ENTRIES, jobs.size());
         List<RecentJobs.Entry> recent = jobs.recent(RecentJobs.MAX_ENTRIES);
-        assertEquals("job-" + (RecentJobs.MAX_ENTRIES + 4), recent.get(0).jobId());
-        assertEquals("job-5", recent.get(recent.size() - 1).jobId());
+        assertEquals("job-" + (RecentJobs.MAX_ENTRIES + 4), recent.getFirst().jobId());
+        assertEquals("job-5", recent.getLast().jobId());
     }
 
     @Test

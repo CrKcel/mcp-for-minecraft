@@ -29,33 +29,25 @@ public final class BaritoneCompat {
         return FabricLoader.getInstance().isModLoaded("baritone") && resolve();
     }
 
-    /** Paths to a block position via GoalBlock; false when Baritone is unusable. */
-    public static boolean pathTo(int x, int y, int z) {
-        return setGoal("baritone.api.pathing.goals.GoalBlock",
-                new Class<?>[]{int.class, int.class, int.class}, x, y, z);
-    }
-
     /** Paths near a position via GoalNear; tries both constructor shapes. */
     public static boolean pathNear(int x, int y, int z, int range) {
-        return setGoal("baritone.api.pathing.goals.GoalNear",
+        return setGoalNearGoal(
                         new Class<?>[]{int.class, int.class, int.class, int.class}, x, y, z, range)
-                || setGoal("baritone.api.pathing.goals.GoalNear",
+                || setGoalNearGoal(
                         new Class<?>[]{BlockPos.class, int.class}, new BlockPos(x, y, z), range);
     }
 
-    /** Cancels every Baritone process; reports whether anything was actually invoked. */
-    public static boolean stop() {
+    /** Cancels every Baritone process (best effort). */
+    public static void stop() {
         Object baritone = primaryBaritone();
         if (baritone == null) {
-            return false;
+            return;
         }
-        boolean acted = false;
-        acted |= cancelQuietly(baritone, "getPathingBehavior", "cancelEverything");
-        acted |= cancelQuietly(baritone, "getCustomGoalProcess", "setGoal", new Object[]{null});
-        acted |= cancelQuietly(baritone, "getCustomGoalProcess", "cancel");
-        acted |= cancelQuietly(baritone, "getBuilderProcess", "clearAll");
-        acted |= cancelQuietly(baritone, "getFollowProcess", "cancel");
-        return acted;
+        cancelQuietly(baritone, "getPathingBehavior", "cancelEverything");
+        cancelQuietly(baritone, "getCustomGoalProcess", "setGoal", new Object[]{null});
+        cancelQuietly(baritone, "getCustomGoalProcess", "cancel");
+        cancelQuietly(baritone, "getBuilderProcess", "clearAll");
+        cancelQuietly(baritone, "getFollowProcess", "cancel");
     }
 
     /** Whether Baritone currently has an active pathing process (best effort). */
@@ -72,7 +64,7 @@ public final class BaritoneCompat {
         return process != null && Boolean.TRUE.equals(invoke(process, "isActive"));
     }
 
-    private static boolean setGoal(String goalClassName, Class<?>[] parameterTypes, Object... args) {
+    private static boolean setGoalNearGoal(Class<?>[] parameterTypes, Object... args) {
         Object baritone = primaryBaritone();
         if (baritone == null) {
             return false;
@@ -81,7 +73,7 @@ public final class BaritoneCompat {
         if (process == null) {
             return false;
         }
-        Object goal = constructGoal(goalClassName, parameterTypes, args);
+        Object goal = constructGoal(parameterTypes, args);
         if (goal == null) {
             return false;
         }
@@ -89,7 +81,8 @@ public final class BaritoneCompat {
                 || invoke(process, "setAndAdjustGoal", goal) != null;
     }
 
-    private static Object constructGoal(String goalClassName, Class<?>[] parameterTypes, Object... args) {
+    private static Object constructGoal(Class<?>[] parameterTypes, Object... args) {
+        String goalClassName = "baritone.api.pathing.goals.GoalNear";
         try {
             Class<?> goalClass = Class.forName(goalClassName);
             Constructor<?> ctor = goalClass.getDeclaredConstructor(parameterTypes);
@@ -100,9 +93,11 @@ public final class BaritoneCompat {
         }
     }
 
-    private static boolean cancelQuietly(Object baritone, String getterName, String method, Object... args) {
+    private static void cancelQuietly(Object baritone, String getterName, String method, Object... args) {
         Object target = getter(baritone, getterName);
-        return target != null && invoke(target, method, args) != null;
+        if (target != null) {
+            invoke(target, method, args);
+        }
     }
 
     /** Finds and calls a no-arg getter regardless of the declaring interface. */

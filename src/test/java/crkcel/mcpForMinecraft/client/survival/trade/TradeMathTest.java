@@ -32,7 +32,7 @@ class TradeMathTest {
     void missingPaymentReportsTheShortfall() {
         List<TradeMath.Cost> costs = List.of(new TradeMath.Cost("minecraft:emerald", 2));
         Map<String, Integer> inventory = Map.of("minecraft:emerald", 3);
-        assertEquals(1, TradeMath.missing(costs, 2, inventory).get(0).count());
+        assertEquals(1, TradeMath.missing(costs, 2, inventory).getFirst().count());
         assertTrue(TradeMath.affordable(costs, 1, inventory));
         assertFalse(TradeMath.affordable(costs, 2, inventory));
     }

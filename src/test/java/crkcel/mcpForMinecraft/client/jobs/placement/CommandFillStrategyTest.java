@@ -38,7 +38,7 @@ class CommandFillStrategyTest {
         List<CommandFillStrategy.Box> boxes =
                 CommandFillStrategy.planBoxes(List.of(op(1, 2, 3, STONE)));
         assertEquals(1, boxes.size());
-        CommandFillStrategy.Box box = boxes.get(0);
+        CommandFillStrategy.Box box = boxes.getFirst();
         assertEquals(1, box.x1());
         assertEquals(2, box.y1());
         assertEquals(3, box.z1());
@@ -54,15 +54,15 @@ class CommandFillStrategyTest {
         List<CommandFillStrategy.Box> xRun = CommandFillStrategy.planBoxes(List.of(
                 op(0, 0, 0, STONE), op(1, 0, 0, STONE), op(2, 0, 0, STONE)));
         assertEquals(1, xRun.size());
-        assertEquals(0, xRun.get(0).x1());
-        assertEquals(2, xRun.get(0).x2());
-        assertEquals(3, volume(xRun.get(0)));
+        assertEquals(0, xRun.getFirst().x1());
+        assertEquals(2, xRun.getFirst().x2());
+        assertEquals(3, volume(xRun.getFirst()));
 
         List<CommandFillStrategy.Box> zRun = CommandFillStrategy.planBoxes(List.of(
                 op(4, 1, 0, STONE), op(4, 1, 1, STONE)));
         assertEquals(1, zRun.size());
-        assertEquals(0, zRun.get(0).z1());
-        assertEquals(1, zRun.get(0).z2());
+        assertEquals(0, zRun.getFirst().z1());
+        assertEquals(1, zRun.getFirst().z2());
     }
 
     @Test
@@ -75,9 +75,9 @@ class CommandFillStrategyTest {
         }
         List<CommandFillStrategy.Box> planeBoxes = CommandFillStrategy.planBoxes(plane);
         assertEquals(1, planeBoxes.size());
-        assertEquals(6, volume(planeBoxes.get(0)));
-        assertEquals(2, planeBoxes.get(0).x2());
-        assertEquals(1, planeBoxes.get(0).z2());
+        assertEquals(6, volume(planeBoxes.getFirst()));
+        assertEquals(2, planeBoxes.getFirst().x2());
+        assertEquals(1, planeBoxes.getFirst().z2());
 
         List<ResolvedOp> cube = new ArrayList<>();
         for (int y = 0; y < 2; y++) {
@@ -89,7 +89,7 @@ class CommandFillStrategyTest {
         }
         List<CommandFillStrategy.Box> cubeBoxes = CommandFillStrategy.planBoxes(cube);
         assertEquals(1, cubeBoxes.size());
-        assertEquals(8, volume(cubeBoxes.get(0)));
+        assertEquals(8, volume(cubeBoxes.getFirst()));
     }
 
     @Test

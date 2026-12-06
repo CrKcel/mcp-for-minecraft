@@ -20,7 +20,7 @@ public final class TradeMath {
     /** How many trades are possible with the remaining stock and the requested count. */
     public static int availableTrades(int uses, int maxUses, int requested) {
         int stock = Math.max(0, maxUses - uses);
-        return Math.max(0, Math.min(stock, Math.max(0, requested)));
+        return Math.clamp(requested, 0, stock);
     }
 
     /** Total items required for {@code trades} repetitions of the given per-trade costs. */

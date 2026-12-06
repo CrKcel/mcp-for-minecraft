@@ -2,7 +2,7 @@ package crkcel.mcpForMinecraft.client.survival.container;
 
 import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.survival.JsonArgs;
-import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
+import crkcel.mcpForMinecraft.client.survival.SurvivalError;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuReport;
 import crkcel.mcpForMinecraft.client.survival.task.Task;
 import crkcel.mcpForMinecraft.client.survival.task.TaskContext;
@@ -16,6 +16,7 @@ import org.java_websocket.WebSocket;
  * success so transfer_items / workstation tools can use it; stop_actions closes
  * it because the toolkit opened it.
  */
+@SuppressWarnings("resource")
 public final class ContainerOpenTask extends Task {
     public static final int DEFAULT_TICKS = 100;
 
@@ -25,7 +26,11 @@ public final class ContainerOpenTask extends Task {
         super(ctx, connection, requestId, "containerOpen",
                 ctx.ticks() + JsonArgs.bounded(message, "timeoutTicks", DEFAULT_TICKS, 400));
         this.pos = ctx.blockPos(message);
-        if (ctx.mc().level.getBlockState(pos).isAir()) {
+        var level = ctx.mc().level;
+        if (level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        if (level.getBlockState(pos).isAir()) {
             throw new IllegalArgumentException("target position has no block");
         }
         String faceName = JsonArgs.string(message, "face");

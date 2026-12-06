@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HealthTrackerTest {
+    @SuppressWarnings("SameParameterValue")
     private static HealthTracker.Snapshot snapshot(float health, float maxHealth, float absorption, int hurtTime, boolean dead) {
         return new HealthTracker.Snapshot(health, maxHealth, absorption, hurtTime, dead);
     }

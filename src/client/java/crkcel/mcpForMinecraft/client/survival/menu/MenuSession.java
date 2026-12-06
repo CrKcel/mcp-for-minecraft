@@ -1,6 +1,5 @@
 package crkcel.mcpForMinecraft.client.survival.menu;
 
-import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
 import crkcel.mcpForMinecraft.client.survival.SurvivalError;
 import net.minecraft.client.Minecraft;
@@ -11,7 +10,6 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.inventory.AbstractContainerMenu;
-import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -60,10 +58,6 @@ public final class MenuSession {
         return openedByTool;
     }
 
-    public int menuId() {
-        return openedMenuId;
-    }
-
     public MenuKind kind() {
         return kind;
     }
@@ -82,8 +76,9 @@ public final class MenuSession {
 
     /** Starts opening a block menu; the task polls {@link #tick(Minecraft, long)} until OPEN or failure. */
     public void beginBlock(Minecraft mc, BlockPos pos, Direction face, long now, long ticks) {
-        LocalPlayer player = mc.player;
-        if (player == null || mc.level == null) {
+        LocalPlayer player = requirePlayer(mc);
+        var level = mc.level;
+        if (level == null) {
             throw new SurvivalError("no_world", "no world is loaded");
         }
         if (anotherMenuOpen(player)) {
@@ -98,10 +93,14 @@ public final class MenuSession {
         Vec3 hitVec = Vec3.atCenterOf(pos).add(SurvivalActions.vec(clickFace).scale(0.49));
         BlockHitResult hit = new BlockHitResult(hitVec, clickFace, pos, false);
         SurvivalActions.lookAt(player, hitVec.x, hitVec.y, hitVec.z);
-        mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        var gameMode = mc.gameMode;
+        if (gameMode == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
         player.swing(InteractionHand.MAIN_HAND);
-        String blockId = BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(pos).getBlock()).toString();
-        begin(now, ticks, MenuKind.fromBlockId(blockId), mc.level.getBlockState(pos).getBlock().getName().getString());
+        String blockId = BuiltInRegistries.BLOCK.getKey(level.getBlockState(pos).getBlock()).toString();
+        begin(now, ticks, MenuKind.fromBlockId(blockId), level.getBlockState(pos).getBlock().getName().getString());
     }
 
     /** Starts opening an entity menu (villager / wandering trader). */
@@ -119,7 +118,11 @@ public final class MenuSession {
                     "entity " + entity.getName().getString() + " is out of interaction range");
         }
         SurvivalActions.lookAt(player, entity.getX(), entity.getEyeY(), entity.getZ());
-        mc.gameMode.interact(player, entity, new EntityHitResult(entity), InteractionHand.MAIN_HAND);
+        var gameMode = mc.gameMode;
+        if (gameMode == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        gameMode.interact(player, entity, new EntityHitResult(entity), InteractionHand.MAIN_HAND);
         player.swing(InteractionHand.MAIN_HAND);
         begin(now, ticks, MenuKind.MERCHANT, entity.getName().getString());
     }
@@ -204,12 +207,16 @@ public final class MenuSession {
         }
     }
 
-    /** Requests a close; {@link #tick(Minecraft)} finishes the transition. */
+    /** Requests a close; {@link #tick(Minecraft, long)} finishes the transition. */
     public void close(Minecraft mc) {
         if (state != State.OPEN && state != State.OPENING) {
             return;
         }
-        mc.player.closeContainer();
+        LocalPlayer player = mc.player;
+        if (player == null) {
+            return;
+        }
+        player.closeContainer();
         state = State.CLOSING;
         openedByTool = false;
         failureCode = null;
@@ -250,28 +257,12 @@ public final class MenuSession {
         return menu != player.inventoryMenu && menu.containerId == openedMenuId ? menu : null;
     }
 
-    /** Complete report for the open menu, or null when nothing is open. */
-    public JsonObject report(Minecraft mc) {
-        AbstractContainerMenu menu = current(mc);
-        if (menu == null) {
-            return null;
-        }
-        return MenuReport.container(menu, kind, openedByTool, title);
-    }
-
-    /** Message for an unexpected menu state, or null when the expected menu is usable. */
-    public String menuProblem(Minecraft mc, Class<? extends AbstractContainerMenu> expected) {
+    private static LocalPlayer requirePlayer(Minecraft mc) {
         LocalPlayer player = mc.player;
-        if (player == null) {
-            return "no world is loaded";
+        if (player == null || mc.level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
         }
-        if (player.containerMenu == player.inventoryMenu) {
-            return "no container screen is open";
-        }
-        if (!expected.isInstance(player.containerMenu)) {
-            return "the open screen is not the expected menu (found " + MenuKind.of(player.containerMenu).id() + ")";
-        }
-        return null;
+        return player;
     }
 
     private static boolean anotherMenuOpen(LocalPlayer player) {

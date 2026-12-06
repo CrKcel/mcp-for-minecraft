@@ -30,15 +30,15 @@ class TransferPlannerTest {
     void depositsTheRequestedAmountAndMergesFirst() {
         List<TransferPlanner.SlotView> slots = concat(INVENTORY, CHEST);
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.DEPOSIT,
-                null, null, "minecraft:cobblestone", 32, 200, (a, b) -> true);
+                null, null, "minecraft:cobblestone", 32, 200, (_, _) -> true);
         assertEquals(32, plan.requested());
         assertEquals(32, plan.planned());
         assertFalse(plan.noSpace());
-        assertEquals(2, plan.moves().get(0).allocations().size());
-        assertEquals(1, plan.moves().get(0).allocations().get(0).slot());
-        assertEquals(4, plan.moves().get(0).allocations().get(0).amount());
-        assertEquals(0, plan.moves().get(0).allocations().get(1).slot());
-        assertEquals(28, plan.moves().get(0).allocations().get(1).amount());
+        assertEquals(2, plan.moves().getFirst().allocations().size());
+        assertEquals(1, plan.moves().getFirst().allocations().getFirst().slot());
+        assertEquals(4, plan.moves().getFirst().allocations().getFirst().amount());
+        assertEquals(0, plan.moves().getFirst().allocations().get(1).slot());
+        assertEquals(28, plan.moves().getFirst().allocations().get(1).amount());
     }
 
     @Test
@@ -46,19 +46,19 @@ class TransferPlannerTest {
         List<TransferPlanner.SlotView> slots = concat(
                 List.of(player(9, "minecraft:cobblestone", 32)), List.of(container(0, null, 0)));
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.DEPOSIT,
-                null, null, null, null, 200, (a, b) -> true);
+                null, null, null, null, 200, (_, _) -> true);
         assertEquals(32, plan.requested());
         assertEquals(32, plan.planned());
-        assertEquals(32, plan.moves().get(0).allocations().get(0).amount());
+        assertEquals(32, plan.moves().getFirst().allocations().getFirst().amount());
     }
 
     @Test
     void withdrawsFromTheContainerIntoThePlayerInventory() {
         List<TransferPlanner.SlotView> slots = concat(INVENTORY, CHEST);
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.WITHDRAW,
-                null, null, "minecraft:bread", null, 200, (a, b) -> true);
+                null, null, "minecraft:bread", null, 200, (_, _) -> true);
         assertEquals(10, plan.planned());
-        assertEquals(2, plan.moves().get(0).sourceSlot());
+        assertEquals(2, plan.moves().getFirst().sourceSlot());
     }
 
     @Test
@@ -68,9 +68,9 @@ class TransferPlannerTest {
                 new TransferPlanner.SlotView(0, null, 0, 64, false, false),
                 new TransferPlanner.SlotView(2, "minecraft:iron_ingot", 3, 64, false, true));
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.DEPOSIT,
-                null, null, "minecraft:iron_ore", null, 200, (a, b) -> true);
+                null, null, "minecraft:iron_ore", null, 200, (_, _) -> true);
         assertEquals(8, plan.planned());
-        assertEquals(0, plan.moves().get(0).allocations().get(0).slot());
+        assertEquals(0, plan.moves().getFirst().allocations().getFirst().slot());
         assertTrue(plan.skipped().stream().anyMatch(skip -> skip.slot() == 2));
     }
 
@@ -80,7 +80,7 @@ class TransferPlannerTest {
                 player(9, "minecraft:cobblestone", 64),
                 container(0, "minecraft:dirt", 64));
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.DEPOSIT,
-                null, null, "minecraft:cobblestone", 32, 200, (a, b) -> true);
+                null, null, "minecraft:cobblestone", 32, 200, (_, _) -> true);
         assertEquals(0, plan.planned());
         assertTrue(plan.noSpace());
     }
@@ -94,7 +94,7 @@ class TransferPlannerTest {
                 container(2, null, 0),
                 container(3, null, 0));
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.DEPOSIT,
-                null, null, "minecraft:cobblestone", 2304, 50, (a, b) -> true);
+                null, null, "minecraft:cobblestone", 2304, 50, (_, _) -> true);
         assertTrue(plan.capped());
         assertEquals(48, plan.requested());
         assertTrue(plan.estimatedClicks() <= 50);
@@ -104,9 +104,9 @@ class TransferPlannerTest {
     void explicitSlotsUseTheOppositeSideAsDefaultTarget() {
         List<TransferPlanner.SlotView> slots = concat(INVENTORY, CHEST);
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.EXPLICIT,
-                List.of(9), null, "minecraft:cobblestone", 4, 200, (a, b) -> true);
+                List.of(9), null, "minecraft:cobblestone", 4, 200, (_, _) -> true);
         assertEquals(4, plan.planned());
-        assertTrue(plan.moves().get(0).allocations().stream()
+        assertTrue(plan.moves().getFirst().allocations().stream()
                 .allMatch(allocation -> allocation.slot() < 9));
     }
 
@@ -117,9 +117,9 @@ class TransferPlannerTest {
                 container(0, "minecraft:cobblestone", 63),
                 container(1, null, 0));
         TransferPlanner.Plan plan = TransferPlanner.plan(slots, TransferPlanner.Direction.DEPOSIT,
-                null, null, "minecraft:cobblestone", 2, 200, (a, b) -> false);
+                null, null, "minecraft:cobblestone", 2, 200, (_, _) -> false);
         assertEquals(2, plan.planned());
-        assertEquals(1, plan.moves().get(0).allocations().get(0).slot());
+        assertEquals(1, plan.moves().getFirst().allocations().getFirst().slot());
     }
 
     private static List<TransferPlanner.SlotView> concat(List<TransferPlanner.SlotView> a,

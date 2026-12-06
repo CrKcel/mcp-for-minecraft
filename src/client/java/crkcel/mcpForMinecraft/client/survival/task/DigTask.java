@@ -4,6 +4,7 @@ import com.google.gson.JsonObject;
 import crkcel.mcpForMinecraft.client.survival.InventoryAdapter;
 import crkcel.mcpForMinecraft.client.survival.JsonArgs;
 import crkcel.mcpForMinecraft.client.survival.SurvivalActions;
+import crkcel.mcpForMinecraft.client.survival.SurvivalError;
 import crkcel.mcpForMinecraft.client.survival.equipment.EquipmentService;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -13,6 +14,7 @@ import net.minecraft.world.phys.Vec3;
 import org.java_websocket.WebSocket;
 
 /** Breaks one block with survival timing (hold-attack progress, not setblock). */
+@SuppressWarnings("resource")
 public final class DigTask extends Task {
     public static final int DEFAULT_TICKS = 400;
     public static final int MAX_TICKS = 1200;
@@ -21,7 +23,7 @@ public final class DigTask extends Task {
     final Direction face;
     final String blockId;
     private final String describe;
-    private boolean autoTool;
+    private final boolean autoTool;
     private boolean toolChecked;
     private boolean autoToolSwitched;
     private int pendingSwapSource = -1;
@@ -31,11 +33,15 @@ public final class DigTask extends Task {
         super(ctx, connection, requestId, "dig",
                 ctx.ticks() + JsonArgs.bounded(message, "timeoutTicks", DEFAULT_TICKS, MAX_TICKS));
         this.pos = ctx.blockPos(message);
-        if (ctx.mc().level.getBlockState(pos).isAir()) {
+        var level = ctx.mc().level;
+        if (level == null) {
+            throw new SurvivalError("no_world", "no world is loaded");
+        }
+        if (level.getBlockState(pos).isAir()) {
             throw new IllegalArgumentException("target block is already air");
         }
         this.face = ctx.parseDirection(JsonArgs.string(message, "face"), pos, false);
-        this.blockId = ctx.mc().level.getBlockState(pos).getBlock().getName().getString();
+        this.blockId = level.getBlockState(pos).getBlock().getName().getString();
         this.autoTool = JsonArgs.flag(message, "autoTool", false);
         this.describe = "digging " + blockId + " at " + pos.toShortString();
     }
@@ -47,17 +53,25 @@ public final class DigTask extends Task {
 
     @Override
     public boolean tick() {
+        var mc = ctx.mc();
+        var player = mc.player;
+        var level = mc.level;
+        var gameMode = mc.gameMode;
+        if (player == null || level == null || gameMode == null) {
+            sendResult("left_world", false, null);
+            return true;
+        }
         if (autoTool && !toolChecked) {
             if (!selectBestTool()) {
                 return false;
             }
         }
-        if (ctx.mc().level.getBlockState(pos).isAir()) {
+        if (level.getBlockState(pos).isAir()) {
             sendResult("done", true, doneData());
             return true;
         }
         if (expired()) {
-            ctx.mc().gameMode.stopDestroyBlock();
+            gameMode.stopDestroyBlock();
             JsonObject data = doneData();
             data.addProperty("hint",
                     "Timed out; the block needs a better tool, or the position is out of reach.");
@@ -65,14 +79,14 @@ public final class DigTask extends Task {
             return true;
         }
         Vec3 center = Vec3.atCenterOf(pos);
-        SurvivalActions.lookAt(ctx.mc().player, center.x, center.y, center.z);
+        SurvivalActions.lookAt(player, center.x, center.y, center.z);
         Direction clickedFace = face != null ? face : ctx.faceTowardPlayer(pos);
-        if (ctx.mc().gameMode.isDestroying()) {
-            ctx.mc().gameMode.continueDestroyBlock(pos, clickedFace);
+        if (gameMode.isDestroying()) {
+            gameMode.continueDestroyBlock(pos, clickedFace);
         } else {
-            ctx.mc().gameMode.startDestroyBlock(pos, clickedFace);
+            gameMode.startDestroyBlock(pos, clickedFace);
         }
-        ctx.mc().player.swing(InteractionHand.MAIN_HAND);
+        player.swing(InteractionHand.MAIN_HAND);
         return false;
     }
 
@@ -93,23 +107,28 @@ public final class DigTask extends Task {
      */
     private boolean selectBestTool() {
         var minecraft = ctx.mc();
+        var player = minecraft.player;
+        var level = minecraft.level;
+        if (player == null || level == null) {
+            return false;
+        }
         if (pendingSwapSource >= 0) {
-            int selected = minecraft.player.getInventory().getSelectedSlot();
-            InventoryAdapter.click(minecraft, minecraft.player.inventoryMenu,
+            int selected = player.getInventory().getSelectedSlot();
+            InventoryAdapter.click(minecraft, player.inventoryMenu,
                     pendingSwapSource, selected, ContainerInput.SWAP);
             pendingSwapSource = -1;
             toolChecked = true;
             return false;
         }
-        var best = EquipmentService.bestTool(minecraft, minecraft.level.getBlockState(pos));
+        var best = EquipmentService.bestTool(minecraft, level.getBlockState(pos));
         if (best != null && best.score() >= 10000.0) {
             int hotbar = InventoryAdapter.hotbarIndex(best.menuSlot());
             if (hotbar >= 0) {
-                if (hotbar != minecraft.player.getInventory().getSelectedSlot()) {
+                if (hotbar != player.getInventory().getSelectedSlot()) {
                     SurvivalActions.selectHotbarSlot(minecraft, hotbar);
                     autoToolSwitched = true;
                 }
-                toolUsed = InventoryAdapter.itemId(minecraft.player.getInventory().getSelectedItem());
+                toolUsed = InventoryAdapter.itemId(player.getInventory().getSelectedItem());
                 toolChecked = true;
                 return true;
             }
@@ -119,14 +138,17 @@ public final class DigTask extends Task {
             toolUsed = InventoryAdapter.itemId(best.stack());
             return false;
         }
-        toolUsed = InventoryAdapter.itemId(minecraft.player.getInventory().getSelectedItem());
+        toolUsed = InventoryAdapter.itemId(player.getInventory().getSelectedItem());
         toolChecked = true;
         return true;
     }
 
     @Override
     public void interrupt() {
-        ctx.mc().gameMode.stopDestroyBlock();
+        var gameMode = ctx.mc().gameMode;
+        if (gameMode != null) {
+            gameMode.stopDestroyBlock();
+        }
         ctx.keys().release(ctx.mc());
     }
 }

@@ -35,6 +35,7 @@ import crkcel.mcpForMinecraft.client.jobs.EntitySpawnUtil;
 import crkcel.mcpForMinecraft.client.util.Format;
 
 /** Edits the integrated server directly; only usable in singleplayer. */
+@SuppressWarnings("resource")
 public final class DirectWorldStrategy implements PlacementStrategy {
     private static final int UPDATE_FLAGS = 3;
     /** Setblocks processed per server task; several tasks run per client-tick batch. */

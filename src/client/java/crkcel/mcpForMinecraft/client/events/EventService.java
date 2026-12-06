@@ -341,13 +341,17 @@ public final class EventService {
         if (config == null) {
             return;
         }
+        var player = mc.player;
+        if (player == null) {
+            return;
+        }
         List<LivingEntity> nearby = collectNearby(config);
         Map<String, LivingEntity> byUuid = new HashMap<>();
         List<ProximityTracker.Candidate> candidates = new ArrayList<>(nearby.size());
         for (LivingEntity living : nearby) {
             String uuid = living.getUUID().toString();
             byUuid.put(uuid, living);
-            candidates.add(new ProximityTracker.Candidate(uuid, mc.player.distanceTo(living)));
+            candidates.add(new ProximityTracker.Candidate(uuid, player.distanceTo(living)));
         }
         for (String uuid : subscriber.proximity.update(
                 candidates, ticks, config.cooldownTicks, PROXIMITY_MAX_PER_ROUND)) {
@@ -607,6 +611,11 @@ public final class EventService {
         } else {
             result.add("dimension", JsonNull.INSTANCE);
         }
+        result.add("blockStatus", blockStatus(subscriber, dimension));
+        return result;
+    }
+
+    private static JsonArray blockStatus(Subscriber subscriber, String dimension) {
         JsonArray blockStatus = new JsonArray();
         if (subscriber != null) {
             for (RegionScan scan : subscriber.regions.values()) {
@@ -619,7 +628,6 @@ public final class EventService {
                 blockStatus.add(entry);
             }
         }
-        result.add("blockStatus", blockStatus);
-        return result;
+        return blockStatus;
     }
 }

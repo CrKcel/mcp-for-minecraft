@@ -411,7 +411,7 @@ public final class JobExecutor implements JobStatus {
                 addRuntimeNote("Some undo snapshots were skipped because chunks were not loaded on the client; "
                         + "this job's undo may be incomplete.");
             }
-        }, (job, batch, size) -> strategy.execute(batch, result -> {
+        }, (job, batch, _) -> strategy.execute(batch, result -> {
             int skippedNow = beginBatchResult(job, result);
             if (skippedNow < 0) {
                 return;
@@ -613,6 +613,10 @@ public final class JobExecutor implements JobStatus {
         }
     }
 
+    private boolean undoPartial(String note, boolean decorUndoOnCommand) {
+        return "cancelled".equals(note) || skipped > 0 || decorUndoOnCommand || journalIncomplete;
+    }
+
     private void finish(String note) {
         BuildJob job = current;
         if (job == null) {
@@ -643,10 +647,7 @@ public final class JobExecutor implements JobStatus {
             // Any skip means part of the restore did not apply; keep the record
             // (partial) regardless of strategy so the undo can be retried instead
             // of silently losing the skipped block entity/entity restores.
-            boolean partial = "cancelled".equals(note)
-                    || skipped > 0
-                    || decorUndoOnCommand
-                    || journalIncomplete;
+            boolean partial = undoPartial(note, decorUndoOnCommand);
             boolean popped = !"cancelled".equals(note) && !partial && history.removeIdentity(target);
             JobBounds bbox = target == null ? job.bounds() : target.bounds();
             UndoRecord next = history.peek();
@@ -945,6 +946,9 @@ public final class JobExecutor implements JobStatus {
 
     /** Records the current block entity NBT into the undo journal; best-effort in command mode. */
     private void journalBlockEntity(BlockPos pos) {
+        if (mc.level == null) {
+            return;
+        }
         try {
             BlockEntity blockEntity = mc.level.getBlockEntity(pos);
             if (blockEntity != null) {

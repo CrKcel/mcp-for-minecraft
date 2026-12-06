@@ -3,7 +3,6 @@ package crkcel.mcpForMinecraft.client.world;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import crkcel.mcpForMinecraft.client.util.Blocks;
 import crkcel.mcpForMinecraft.client.util.Format;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -26,7 +25,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -121,15 +119,13 @@ public final class SpaceAnalyzer {
                 }
 
                 // Check blocking wall (either foot or eye is solid and not a door/trapdoor)
-                if (wallDist == null) {
-                    boolean footBlocked = isSolidObstacle(level, pos.set(x, req.cy(), z), foot);
-                    boolean eyeBlocked = isSolidObstacle(level, pos.set(x, req.cy() + 1, z), eye);
-                    if (footBlocked || eyeBlocked) {
-                        wallDist = dist;
-                        BlockState blocker = footBlocked ? foot : eye;
-                        wallBlock = shortId(blocker);
-                        break;
-                    }
+                boolean footBlocked = isSolidObstacle(level, pos.set(x, req.cy(), z), foot);
+                boolean eyeBlocked = isSolidObstacle(level, pos.set(x, req.cy() + 1, z), eye);
+                if (footBlocked || eyeBlocked) {
+                    wallDist = dist;
+                    BlockState blocker = footBlocked ? foot : eye;
+                    wallBlock = shortId(blocker);
+                    break;
                 }
 
                 // Check drop-off (empty below for >= 3 blocks)
@@ -211,7 +207,7 @@ public final class SpaceAnalyzer {
                     if (distSq > req.radius() * req.radius()) {
                         continue;
                     }
-                    poisByCategory.computeIfAbsent(poiCat, k -> new ArrayList<>())
+                    poisByCategory.computeIfAbsent(poiCat, _ -> new ArrayList<>())
                             .add(new PoiHit(shortId(state), x, y, z, distSq));
                 }
             }
@@ -280,9 +276,10 @@ public final class SpaceAnalyzer {
                     if (isLava(foot)) {
                         continue;
                     }
+                    int idx = ly * yStride + lz * sx + lx;
                     String pKind = portalKind(foot);
                     if (pKind != null) {
-                        walkable[ly * yStride + lz * sx + lx] = 2;
+                        walkable[idx] = 2;
                         continue;
                     }
                     BlockState head = y + 1 <= maxY ? cached.getBlockState(pos.set(x, y + 1, z)) : foot;
@@ -291,7 +288,7 @@ public final class SpaceAnalyzer {
                             && !isSolidObstacle(level, pos.set(x, y + 1, z), head)
                             && !isLava(head)
                             && isSupporting(level, pos.set(x, y - 1, z), below)) {
-                        walkable[ly * yStride + lz * sx + lx] = 1;
+                        walkable[idx] = 1;
                     }
                 }
             }
@@ -446,7 +443,7 @@ public final class SpaceAnalyzer {
             List<String> list = new ArrayList<>(touching);
             String portalDesc = pKind + "@[" + wx + "," + wy + "," + wz + "]";
             for (String label : list) {
-                List<String> ps = spacePortals.computeIfAbsent(label, k -> new ArrayList<>());
+                List<String> ps = spacePortals.computeIfAbsent(label, _ -> new ArrayList<>());
                 if (ps.size() < 8) {
                     ps.add(portalDesc);
                 }
@@ -499,7 +496,7 @@ public final class SpaceAnalyzer {
                         owner = compToLabel.get(component[(ly + 1) * yStride + lz * sx + lx]);
                     }
                     if (owner != null) {
-                        List<String> list = spacePois.computeIfAbsent(owner, k -> new ArrayList<>());
+                        List<String> list = spacePois.computeIfAbsent(owner, _ -> new ArrayList<>());
                         if (list.size() < 12) {
                             list.add(shortId(state) + "@[" + x + "," + y + "," + z + "]");
                         }

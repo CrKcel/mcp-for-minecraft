@@ -11,7 +11,6 @@ import crkcel.mcpForMinecraft.client.survival.craft.CraftTask;
 import crkcel.mcpForMinecraft.client.survival.craft.RecipeCatalog;
 import crkcel.mcpForMinecraft.client.survival.equipment.EquipmentService;
 import crkcel.mcpForMinecraft.client.survival.equipment.EquipmentTask;
-import crkcel.mcpForMinecraft.client.survival.menu.MenuReport;
 import crkcel.mcpForMinecraft.client.survival.menu.MenuSession;
 import crkcel.mcpForMinecraft.client.survival.task.AttackTask;
 import crkcel.mcpForMinecraft.client.survival.task.BaritoneTask;
@@ -141,9 +140,13 @@ public final class SurvivalService implements TaskContext {
         String engine = JsonArgs.string(message, "engine");
         boolean wantBaritone;
         if (engine == null || "auto".equals(engine)) {
+            var player = mc.player;
+            if (player == null) {
+                throw new SurvivalError("no_world", "no world is loaded");
+            }
             JsonArray target = message.getAsJsonArray("target");
-            double dx = target.get(0).getAsDouble() - mc.player.getX();
-            double dz = target.get(2).getAsDouble() - mc.player.getZ();
+            double dx = target.get(0).getAsDouble() - player.getX();
+            double dz = target.get(2).getAsDouble() - player.getZ();
             wantBaritone = Math.sqrt(dx * dx + dz * dz) > BARITONE_AUTO_DISTANCE;
         } else if ("baritone".equals(engine)) {
             wantBaritone = true;
@@ -172,7 +175,8 @@ public final class SurvivalService implements TaskContext {
             return;
         }
         if (mc.player == null || mc.level == null) {
-            finishTask("left_world", false, null);
+            task.interrupt();
+            task.sendResult("left_world", false, null);
             clearTask();
             return;
         }
@@ -199,11 +203,6 @@ public final class SurvivalService implements TaskContext {
         current.sendResult(status, false, null);
         clearTask();
         return current.op();
-    }
-
-    private void finishTask(String status, boolean ok, JsonObject data) {
-        task.interrupt();
-        task.sendResult(status, ok, data);
     }
 
     private void clearTask() {

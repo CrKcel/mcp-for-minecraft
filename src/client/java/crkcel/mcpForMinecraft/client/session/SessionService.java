@@ -7,6 +7,7 @@ import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import crkcel.mcpForMinecraft.client.net.Responses;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.core.HolderLookup;
@@ -128,7 +129,7 @@ public final class SessionService {
     }
 
     private void createWorld(WebSocket connection, String requestId, JsonObject message) {
-        if (!requireTitleScreen(connection, requestId)) {
+        if (rejectInWorld(connection, requestId)) {
             return;
         }
         String name = string(message, "name");
@@ -165,7 +166,7 @@ public final class SessionService {
         } catch (IOException e) {
             throw new IllegalStateException("could not reserve a save directory: " + e.getMessage());
         }
-        mc.createWorldOpenFlows().createFreshLevel(levelId, settings, options, dimensions, mc.gui.screen());
+        mc.createWorldOpenFlows().createFreshLevel(levelId, settings, options, dimensions, requireScreen());
         JsonObject result = ack(requestId, "createWorld");
         result.addProperty("levelId", levelId);
         result.addProperty("name", name);
@@ -173,7 +174,7 @@ public final class SessionService {
     }
 
     private void openSave(WebSocket connection, String requestId, JsonObject message) {
-        if (!requireTitleScreen(connection, requestId)) {
+        if (rejectInWorld(connection, requestId)) {
             return;
         }
         String levelId = string(message, "levelId");
@@ -192,7 +193,7 @@ public final class SessionService {
     }
 
     private void connectServer(WebSocket connection, String requestId, JsonObject message) {
-        if (!requireTitleScreen(connection, requestId)) {
+        if (rejectInWorld(connection, requestId)) {
             return;
         }
         String address = string(message, "address");
@@ -205,7 +206,7 @@ public final class SessionService {
         }
         String name = string(message, "name");
         ServerData data = new ServerData(name == null || name.isBlank() ? address : name, address, ServerData.Type.OTHER);
-        ConnectScreen.startConnecting(mc.gui.screen(), mc, ServerAddress.parseString(address), data, false, null);
+        ConnectScreen.startConnecting(requireScreen(), mc, ServerAddress.parseString(address), data, false, null);
         JsonObject result = ack(requestId, "connectServer");
         result.addProperty("address", address);
         ws.send(connection, result);
@@ -220,15 +221,23 @@ public final class SessionService {
         ws.send(connection, ack(requestId, "leaveWorld"));
     }
 
-    /** World-entry ops must not run while a world is already loaded. */
-    private boolean requireTitleScreen(WebSocket connection, String requestId) {
+    /** @return true when a world is loaded and the op was rejected with an error. */
+    private boolean rejectInWorld(WebSocket connection, String requestId) {
         if (mc.level == null) {
-            return true;
+            return false;
         }
         ws.send(connection, Responses.error(
                 requestId, "in_world",
                 "a world is already loaded; call the session op leaveWorld first"));
-        return false;
+        return true;
+    }
+
+    private Screen requireScreen() {
+        Screen screen = mc.gui.screen();
+        if (screen == null) {
+            throw new IllegalStateException("no screen is available");
+        }
+        return screen;
     }
 
     private static GameType gameType(JsonObject message) {

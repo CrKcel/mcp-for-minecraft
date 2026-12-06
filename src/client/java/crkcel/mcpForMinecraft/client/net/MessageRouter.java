@@ -31,7 +31,6 @@ public final class MessageRouter {
     private final McpWebSocketServer server;
     private final PaletteService palette;
     private final ScreenshotService screenshots;
-    private final JobProtocol jobProtocol;
     private final JobExecutor executor;
     private final JobIngestion ingestion;
     private final StatusResponder status;
@@ -52,7 +51,7 @@ public final class MessageRouter {
         this.server = server;
         this.palette = palette;
         this.screenshots = screenshots;
-        this.jobProtocol = new JobProtocol(server);
+        JobProtocol jobProtocol = new JobProtocol(server);
         this.executor = new JobExecutor(mc, jobProtocol);
         this.ingestion = new JobIngestion(mc, server, executor);
         this.status = new StatusResponder(mc, server, executor);

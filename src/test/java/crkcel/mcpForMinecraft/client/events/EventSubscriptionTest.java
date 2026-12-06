@@ -89,7 +89,7 @@ class EventSubscriptionTest {
     void blockRegionCornersAreNormalized() {
         EventSubscription subscription = EventSubscription.parse(json(
                 "{\"blockRegions\":[{\"id\":\"base\",\"from\":[10,70,10],\"to\":[0,60,0]}]}"));
-        EventSubscription.BlockRegion region = subscription.blockRegions().get(0);
+        EventSubscription.BlockRegion region = subscription.blockRegions().getFirst();
         assertEquals("base", region.id);
         assertEquals(0, region.minX);
         assertEquals(60, region.minY);
@@ -105,7 +105,7 @@ class EventSubscriptionTest {
         // 16 x 16 x 16 = 4096 exactly: allowed.
         EventSubscription atLimit = EventSubscription.parse(json(
                 "{\"blockRegions\":[{\"from\":[0,0,0],\"to\":[15,15,15]}]}"));
-        assertEquals(4096L, atLimit.blockRegions().get(0).volume());
+        assertEquals(4096L, atLimit.blockRegions().getFirst().volume());
         // 16 x 16 x 17 = 4352: rejected.
         assertThrows(IllegalArgumentException.class, () -> EventSubscription.parse(json(
                 "{\"blockRegions\":[{\"from\":[0,0,0],\"to\":[15,15,16]}]}")));

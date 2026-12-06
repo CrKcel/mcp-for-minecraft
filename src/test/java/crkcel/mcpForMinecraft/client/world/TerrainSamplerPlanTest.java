@@ -97,7 +97,7 @@ class TerrainSamplerPlanTest {
         List<TerrainSampler.SurfaceLayer> layers = TerrainSampler.detectLayers(solid, ids, 60, 4);
         assertEquals(3, layers.size());
         // Top overhang surface: y=72, open sky (NO_VALUE ceiling), gap=0
-        assertEquals(72, layers.get(0).groundY());
+        assertEquals(72, layers.getFirst().groundY());
         assertEquals(TerrainSampler.NO_VALUE, layers.get(0).ceilingY());
         assertEquals(0, layers.get(0).gapHeight());
         // Middle bridge surface: y=68, ceiling at 71, gap=2 (y=69,70)

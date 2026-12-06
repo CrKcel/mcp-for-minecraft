@@ -1,5 +1,6 @@
 package crkcel.mcpForMinecraft.client.survival.container;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import java.util.ArrayList;
@@ -151,14 +152,14 @@ public final class TransferPlanner {
             int moved = moveAmount - remaining;
             moves.add(new Move(source.slot(), source.item(), moved, allocations));
             planned += moved;
-            estimate += estimateClicks(source.count(), moved, allocations);
+            estimate += estimateClicks(source.count(), moved);
         }
         return new Plan(direction, moves, skipped, requested, planned,
                 estimate, capped, false, planned < requested);
     }
 
     /** Conservative click estimate for one move (pickup + placements + remainder return). */
-    static int estimateClicks(int sourceCount, int moved, List<Allocation> allocations) {
+    static int estimateClicks(int sourceCount, int moved) {
         return 1 + moved + (moved < sourceCount ? 1 : 0);
     }
 
@@ -171,24 +172,8 @@ public final class TransferPlanner {
         json.addProperty("capped", plan.capped());
         json.addProperty("noItems", plan.noItems());
         json.addProperty("noSpace", plan.noSpace());
-        com.google.gson.JsonArray moves = new com.google.gson.JsonArray();
-        for (Move move : plan.moves()) {
-            JsonObject entry = new JsonObject();
-            entry.addProperty("item", move.item());
-            entry.addProperty("count", move.amount());
-            entry.addProperty("from", move.sourceSlot());
-            com.google.gson.JsonArray to = new com.google.gson.JsonArray();
-            for (Allocation allocation : move.allocations()) {
-                JsonObject target = new JsonObject();
-                target.addProperty("slot", allocation.slot());
-                target.addProperty("count", allocation.amount());
-                to.add(target);
-            }
-            entry.add("to", to);
-            moves.add(entry);
-        }
-        json.add("moves", moves);
-        com.google.gson.JsonArray skipped = new com.google.gson.JsonArray();
+        json.add("moves", movesJson(plan));
+        JsonArray skipped = new JsonArray();
         for (Skip skip : plan.skipped()) {
             JsonObject entry = new JsonObject();
             entry.addProperty("slot", skip.slot());
@@ -197,6 +182,30 @@ public final class TransferPlanner {
         }
         json.add("skipped", skipped);
         return json;
+    }
+
+    private static JsonArray movesJson(Plan plan) {
+        JsonArray moves = new JsonArray();
+        for (Move move : plan.moves()) {
+            moves.add(moveJson(move));
+        }
+        return moves;
+    }
+
+    private static JsonObject moveJson(Move move) {
+        JsonObject entry = new JsonObject();
+        entry.addProperty("item", move.item());
+        entry.addProperty("count", move.amount());
+        entry.addProperty("from", move.sourceSlot());
+        JsonArray to = new JsonArray();
+        for (Allocation allocation : move.allocations()) {
+            JsonObject target = new JsonObject();
+            target.addProperty("slot", allocation.slot());
+            target.addProperty("count", allocation.amount());
+            to.add(target);
+        }
+        entry.add("to", to);
+        return entry;
     }
 
     private static List<SlotView> sources(List<SlotView> slots, Direction direction, List<Integer> fromSlots) {
