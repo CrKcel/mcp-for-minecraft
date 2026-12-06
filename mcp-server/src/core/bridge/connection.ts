@@ -1,5 +1,6 @@
 import WebSocket from "ws";
 import { PROTOCOL } from "./constants.js";
+import type { PlayerStateChanged } from "../protocol.js";
 
 /**
  * WebSocket transport: connect/handshake/heartbeat/reconnect, the pending-RPC
@@ -49,6 +50,7 @@ export class BridgeConnection {
   private readonly disconnectListeners = new Set<() => void>();
   private readonly reconnectListeners = new Set<() => void>();
   private readonly eventListeners = new Set<(message: Record<string, any>) => void>();
+  private readonly playerStateListeners = new Set<(state: PlayerStateChanged) => void>();
   private delegate: BridgeEventHandler | null = null;
 
   setDelegate(delegate: BridgeEventHandler): void {
@@ -59,6 +61,12 @@ export class BridgeConnection {
   onEvent(listener: (message: Record<string, any>) => void): () => void {
     this.eventListeners.add(listener);
     return () => this.eventListeners.delete(listener);
+  }
+
+  /** Registers a disclosure-state push listener; returns an unsubscribe function. */
+  onPlayerStateChanged(listener: (state: PlayerStateChanged) => void): () => void {
+    this.playerStateListeners.add(listener);
+    return () => this.playerStateListeners.delete(listener);
   }
 
   get connected(): boolean {
@@ -238,6 +246,22 @@ export class BridgeConnection {
         handshakeResolve?.();
         if (isReconnect) {
           this.notifyReconnect();
+        }
+        return;
+      }
+      case "playerStateChanged": {
+        const state: PlayerStateChanged = {
+          inWorld: message.inWorld === true,
+          gameMode: typeof message.gameMode === "string" ? message.gameMode : undefined,
+          creative: message.creative === true,
+          spectator: message.spectator === true,
+        };
+        for (const listener of this.playerStateListeners) {
+          try {
+            listener(state);
+          } catch (error) {
+            console.error("[mcp-for-minecraft] failed to handle player state push", error);
+          }
         }
         return;
       }

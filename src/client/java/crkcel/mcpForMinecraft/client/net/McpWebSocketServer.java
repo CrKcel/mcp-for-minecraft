@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class McpWebSocketServer extends WebSocketServer {
     public static final int DEFAULT_PORT = 25585;
-    public static final int PROTOCOL = 16;
+    public static final int PROTOCOL = 17;
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/ws");
 
     private final Set<WebSocket> authenticated = ConcurrentHashMap.newKeySet();
@@ -91,6 +91,10 @@ public final class McpWebSocketServer extends WebSocketServer {
             capabilities.addProperty("chat", true);
             ack.add("capabilities", capabilities);
             send(connection, ack);
+            MessageRouter current = router;
+            if (current != null) {
+                current.onBridgeConnected(connection);
+            }
             return;
         }
         MessageRouter current = router;

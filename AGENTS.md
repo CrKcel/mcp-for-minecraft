@@ -20,21 +20,21 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 ## 架构
 
-**两端必须同步改、同步重建**：WebSocket 协议版本 16 同时钉在
+**两端必须同步改、同步重建**：WebSocket 协议同时在
 `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 的 `PROTOCOL`
 和 `mcp-server/src/core/bridge/constants.ts` 的 `PROTOCOL`。改动线上消息格式时两边一起 bump；
 docs/TECHNICAL.md 的协议说明也要更新。
 
 ### 线上协议
 
-- mod 是 WS server（仅本机、无鉴权），MCP server 是 client。握手：client 发 `hello`，mod 回
+- mod 是 WS server，MCP server 是 client。握手：client 发 `hello`，mod 回
   `helloAck{protocol, mod, mc, port, capabilities}`；未握手的连接只接受 `hello`，其余直接关闭。
 - 请求-响应用 `requestId` 关联（server 侧 `connection.ts` 的 pending map + 超时）；mod 侧错误统一走
   `Responses.error(requestId, code, message)`。
 - job 走分帧流：`opCodec.ts` 把方块压成 `blockTable` + `[x,y,z,index]`，每帧 `CHUNK_SIZE`（4000）个 op，
   `dataOps`/`entityOps` 挂在最后一帧；mod 侧 `JobIngestion` 累积、校验后提交。
 - 推送型消息不占 `requestId`：`jobQueued/jobAccepted/progress/jobDone/jobError/undoDone` 交给 `JobTracker`，
-  `event` 交给 `EventHub`。
+  `event` 交给 `EventHub`，`playerStateChanged` 交给渐进式披露控制器（握手后发初始快照，进/退世界或切换游戏模式时广播）。
 - 消息 type：`playerState|status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、
   `worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
 - 连接健壮性：server 每 15s ping 探测半开连接，断线后 1s→30s 指数退避重连（只重连、不重放请求），请求默认
@@ -48,7 +48,8 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - 入口 `McpForMinecraftClient`：起 WS server、装配 `MessageRouter`，注册 `END_CLIENT_TICK`（`router.tick()`）、
   `JOIN`（重建调色板）、`DISCONNECT`/`CLIENT_STOPPING`（全量复位）
 - `net/`：`McpWebSocketServer`（握手、已认证连接集合、send/broadcast）、`MessageRouter`（纯分发 + 各 service 的
-  构造与 tick/断线/离世界复位）、`Responses`（requestId 与错误信封）、`StatusResponder`（playerState/jobHistory 读模型）
+  构造与 tick/断线/离世界复位）、`Responses`（requestId 与错误信封）、`StatusResponder`（playerState/jobHistory 读模型）、
+  `PlayerStateBroadcaster`（握手初始状态 + 世界/游戏模式变化的 `playerStateChanged` 推送，驱动 server 端工具披露）
 - `jobs/`：`JobIngestion`（分帧累积 → 上限校验 → `JobSafety` → 提交；导出走 `LitematicExporter`）、
   `JobExecutor`（排队/执行/撤销编排，按策略 `opsPerTick`/`decorPerTick` 节流，任务绑定维度）、
   `JobProtocol`（任务事件 JSON 广播）、`JobSafety`/`JobBounds`/`DecorAllowlist`、
@@ -72,8 +73,7 @@ docs/TECHNICAL.md 的协议说明也要更新。
   缓存到 `config/mcp-for-minecraft/palette.json`）、`camera/`（`ScreenshotService` 是 `FreecamController` 的唯一
   写入者，`GlobalSettingsAccess` 供 mixin 回写渲染设置）、`world/`（`WorldQueryService`、`TerrainSampler`、`SpaceAnalyzer`、
   `QueryRequests` 纯请求解析）、`util/`（`Format`、`ClientState`、`Blocks`、`PauseSuppression`）
-- `mixin/client/`（离屏截图、无感非暂停与调色板取色依赖它们）：`CameraMixin`（在裁剪视锥构建前套用 freecam 位姿，禁用第三人称
-  缩放与相机位移）、`GameRendererMixin`（freecam 下隐藏手持物，离屏渲染时刷新相机世界位置）、`GuiMixin`
+- `mixin/client/`（离屏截图、无感非暂停与调色板取色依赖它们）：`CameraMixin`（在裁剪视锥构建前套用 freecam 位姿，禁用第三人称缩放与相机位移）、`GameRendererMixin`（freecam 下隐藏手持物，离屏渲染时刷新相机世界位置）、`GuiMixin`
   （freecam 下不画 HUD）、`MinecraftPauseMixin`（MCP 连接期间屏蔽失焦自动暂停且不因暂停菜单冻结世界 tick）、
   `SectionOcclusionGraphAccessor`（等待可见性图更新完成）、`SpriteContentsAccessor`（取贴图原图算平均色）
 - 测试在 `src/test/java`：纯逻辑类直接单测，依赖原版注册表的用例经 `testutil/GameBootstrap`
@@ -88,11 +88,12 @@ docs/TECHNICAL.md 的协议说明也要更新。
   `opCodec.ts`（op 打包与分帧）
 - `shared/`：`toolkit.ts`（`defineTool`/`ToolDefinition`/audience 分组）/`toolResults.ts`——各能力域工具共用的叶子模块
   （无循环依赖；`ToolCallContext.signal` 把客户端取消传给 `watch_for`）
-- `capabilities/`：`disclosure.ts`（渐进式披露：工具在首次解锁时注册一次，之后按 `menu` / `world` / `creative` /
-  `survival` 四组 enable/disable；主界面启用 `menu` 会话组，进世界启用 `world` 通用感知/交互组（解锁后不因断线/暂停隐藏，
-  `get_status` 的 `resync` 可重发 tools/list_changed），创造/旁观启用 `creative` 建造组（指令/脚本建造、地形编辑、
-  DSL 指南、任务历史/撤销/取消、调色板/校验，不对生存/冒险模式启用），生存/冒险启用 `survival` 生存组，`stop_actions`
-  归属 `world` 始终启用；`MCP_MC_EAGER=1` 全量注册且固定）、
+- `capabilities/`：`disclosure.ts`（渐进式披露：启动即注册全部工具，跟随 mod 推送的 `playerStateChanged` 按
+  `menu` / `world` / `creative` / `survival` 四组 enable/disable，世界/游戏模式变化自动切换，无轮询、无需 `get_status` 解锁；
+  bridge 不可达时保留共享 `world` 通用感知/交互组作为默认集，掉线保持当前组避免工具闪烁，`get_status` 的 `resync`
+  可重发 tools/list_changed；主界面启用 `menu` 会话组，进世界启用 `world` 通用感知/交互组，创造/旁观启用 `creative`
+  建造组（指令/脚本建造、地形编辑、DSL 指南、任务历史/撤销/取消、调色板/校验，不对生存/冒险模式启用），生存/冒险启用
+  `survival` 生存组，`stop_actions` 归属 `world` 始终启用；`MCP_MC_EAGER=1` 全量启用且固定）、
   `register.ts`/`index.ts`（全域工具注册装配点）
   - `perception/`：statusTool/queryTools（含 `spatial/` 3D 长方体合并、ASCII 切片、地形图、3D 空间格式化）/paletteTool/playerTool（含 `run_command`）/captureTool
   - `build/`：buildTool/guide/delivery/jobTools/terrainTool/terraform/worldSample/helpers + 建造运行时
@@ -111,13 +112,9 @@ docs/TECHNICAL.md 的协议说明也要更新。
 - **简洁精炼、面向调用**：工具 `description` 控制在 1–2 句，只写清工具用途、关键模式/动作与必要调用前提；参数
   `.describe()` 保持短语化，仅补充 JSON Schema（类型、枚举、范围）未体现的默认值或互斥/前提约束。
 - **禁止工程实现噪音**：不在工具描述中写入内部实现细节；参数校验和边界错误由 handler 返回清晰报错，不在描述里罗列。
-- **杜绝重复进入上下文**：
-
-  - 工具 `description` 不复述 `inputSchema` 已说明的参数，也不内嵌大段参考手册（如脚本 DSL 统一经 `get_scripting_guide`
-    按需获取）。
+- **杜绝重复进入上下文**：工具 `description` 不复述 `inputSchema` 已说明的参数，也不内嵌大段参考手册。
 - **按模式最小暴露**：工具须归入正确的 `audience` 分组（`menu` / `always` / `creative` / `survival`）。
 
 ### 可选依赖
 
-Litematica/Malilib 走 Modrinth maven `compileOnly`，运行期反射探测（版本在 `gradle.properties`）；Baritone 纯反射
-集成。升级 MC/Fabric 版本时改 `gradle.properties`。
+Litematica/Malilib 走 Modrinth maven `compileOnly`，运行期反射探测（版本在 `gradle.properties`）；Baritone 纯反射集成。升级 MC/Fabric 版本时改 `gradle.properties`。

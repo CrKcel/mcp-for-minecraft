@@ -9,8 +9,9 @@ const eagerTools = /^(1|true|yes|on)$/i.test((process.env.MCP_MC_EAGER ?? "").tr
 const INSTRUCTIONS = eagerTools
   ? "Minecraft MCP server (all tools registered at startup). Call get_status to check readiness and game mode. " +
     "Call get_scripting_guide before writing complex run_build_script code."
-  : "Minecraft MCP server. Call get_status first (and after changing worlds or game mode) to check readiness and " +
-    "enable the tools for the current state. Call get_scripting_guide before writing complex run_build_script code.";
+  : "Minecraft MCP server. Tools are enabled automatically for the current game mode and world; " +
+    "call get_status to diagnose connection or world state. " +
+    "Call get_scripting_guide before writing complex run_build_script code.";
 
 const mod = new ModClient();
 const server = new McpServer(
@@ -19,16 +20,8 @@ const server = new McpServer(
 );
 
 const disclosure = new DisclosureController(server, mod, eagerTools);
-registerStatusTool(
-  server,
-  mod,
-  (player) => disclosure.onStatusUnlocked(player),
-  eagerTools,
-  () => disclosure.resync(),
-);
-disclosure.startEager();
-mod.onDisconnect(() => disclosure.onDisconnect());
-mod.onReconnect(() => disclosure.onReconnect());
+registerStatusTool(server, mod, eagerTools, () => disclosure.resync());
+disclosure.start();
 
 process.on("uncaughtException", (error) => {
   console.error("[mcp-for-minecraft] uncaught exception", error);

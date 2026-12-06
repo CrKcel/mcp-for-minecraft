@@ -23,10 +23,10 @@ import { workstationToolDefinitions } from "./workstationTools.js";
  * and stop_actions cancels immediately.
  *
  * Disclosure: the toolkit is aimed at survival-family game modes (survival,
- * adventure); get_status hides it while the player is in creative or spectator,
- * where the building toolkit is the right one. stop_actions stays registered in
- * every mode so a running action can always be cancelled after a mid-action
- * /gamemode switch.
+ * adventure); it is disclosed automatically while the player is in such a mode,
+ * and hidden in creative/spectator, where the building toolkit is the right one.
+ * stop_actions stays registered in every mode so a running action can always be
+ * cancelled after a mid-action /gamemode switch.
  */
 
 const face = z.enum(["north", "east", "south", "west", "up", "down"]);

@@ -176,7 +176,7 @@ test("leave_world sends the op and waits until the client is out of the world", 
   assert.deepEqual(calls[0].payload, { op: "leaveWorld" });
   const body = JSON.parse(result.content[0].text);
   assert.equal(body.left, true);
-  assert.match(body.hint, /get_status/);
+  assert.match(body.hint, /manage_session/);
 });
 
 test("mod errors (in_world and friends) surface as tool errors", async () => {

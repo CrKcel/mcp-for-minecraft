@@ -55,72 +55,112 @@ function stateEnabled(registered: Map<string, FakeHandle>) {
   return [...registered.values()].filter((tool) => tool.enabled).map((tool) => tool.name).sort();
 }
 
+/** Player-state subset pushed by the mod. */
+interface PushedState {
+  inWorld: boolean;
+  gameMode?: string;
+  creative?: boolean;
+  spectator?: boolean;
+}
+
+/** Mod stub for the controller: records the push listener and connection attempts. */
+function pushMod(options: { connect?: "ok" | "fail" | "hang" } = {}) {
+  const listeners = new Set<(state: PushedState) => void>();
+  let connects = 0;
+  const mod = {
+    compatibilityError: null,
+    info: null,
+    error: null,
+    reconnectInfo: { attempt: 0, inProgress: false, scheduled: false },
+    protocol: 17,
+    ensureConnected:
+      options.connect === "fail"
+        ? async () => {
+            connects++;
+            throw new Error("game is not running");
+          }
+        : options.connect === "hang"
+          ? () => {
+              connects++;
+              return new Promise<void>(() => {});
+            }
+          : async () => {
+              connects++;
+            },
+    getPlayerState: async () => basePlayer,
+    onPlayerStateChanged: (listener: (state: PushedState) => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  } as unknown as ModClient;
+  return {
+    mod,
+    connects: () => connects,
+    emit(state: PushedState) {
+      for (const listener of [...listeners]) {
+        listener(state);
+      }
+    },
+  };
+}
+
+/** Mod stub for the status tool: answers playerState directly. */
 function modWithPlayer(player: () => PlayerState) {
   return {
     compatibilityError: null,
     info: null,
     error: null,
     reconnectInfo: { attempt: 0, inProgress: false, scheduled: false },
-    protocol: 11,
+    protocol: 17,
     ensureConnected: async () => {},
     getPlayerState: async () => player(),
+    onPlayerStateChanged: () => () => {},
   } as unknown as ModClient;
 }
 
-test("controller registers nothing until the first get_status", () => {
+test("start registers the full set and exposes the shared in-world tools until a state push arrives", () => {
   const { server, registered } = fakeServer();
-  const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
-  controller.onDisconnect();
-  controller.onReconnect();
-  assert.equal(registered.size, 0);
-});
-
-test("title screen unlocks the session toolkit; joining a world swaps the groups", () => {
-  const { server, registered } = fakeServer();
-  const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
-
-  controller.onStatusUnlocked({ ...basePlayer, inWorld: false });
-  const menuList = stateEnabled(registered);
-  assert.ok(menuList.includes("manage_session"), "manage_session must be enabled at the title screen");
-  assert.ok(!menuList.includes("run_build_script"), "build toolkit stays hidden at the title screen");
-  assert.ok(!menuList.includes("leave_world"), "leave_world is an in-world tool");
-  assert.ok(!menuList.includes("move"));
-
-  controller.onStatusUnlocked({ ...basePlayer, gameMode: "creative" });
-  const worldList = stateEnabled(registered);
-  assert.ok(worldList.includes("run_build_script"));
-  assert.ok(worldList.includes("leave_world"), "leave_world stays reachable in-world");
-  assert.ok(!worldList.includes("manage_session"), "manage_session must be hidden in-world");
-});
-
-test("reconnect at the title screen restores the session toolkit", async () => {
-  const { server, registered } = fakeServer();
-  const player: PlayerState = { ...basePlayer, inWorld: false };
-  const mod = modWithPlayer(() => player);
+  const { mod, connects } = pushMod({ connect: "hang" });
   const controller = new DisclosureController(server, mod);
 
-  controller.onStatusUnlocked(player);
-  controller.onDisconnect();
-  assert.deepEqual(
-    stateEnabled(registered),
-    [],
-    "bridge loss hides the title-screen toolkit; build tools were never enabled without a world",
-  );
+  controller.start();
 
-  controller.onReconnect();
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  const reconnected = stateEnabled(registered);
-  assert.ok(reconnected.includes("manage_session"), "reconnect at the title screen restores the session toolkit");
-  assert.ok(!reconnected.includes("run_build_script"), "world tools stay hidden without a world");
+  const enabled = stateEnabled(registered);
+  assert.ok(registered.size > 20, "all world tools are registered at startup");
+  assert.ok(enabled.includes("query_blocks"), "shared in-world tools are the unknown-state default");
+  assert.ok(enabled.includes("stop_actions"));
+  assert.ok(!enabled.includes("manage_session"), "menu tools wait for the title-screen push");
+  assert.ok(!enabled.includes("run_build_script"), "creative tools wait for a game-mode push");
+  assert.ok(!enabled.includes("move"), "survival tools wait for a game-mode push");
+  assert.equal(connects(), 1, "start makes a single connection attempt and never polls");
 });
 
-test("survival hides creative build tools; creative enables build tools and hides survival", () => {
+test("the handshake push enables the session toolkit at the title screen", () => {
   const { server, registered } = fakeServer();
-  const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
+  const { mod, emit } = pushMod();
+  const controller = new DisclosureController(server, mod);
 
-  controller.onStatusUnlocked({ ...basePlayer, gameMode: "survival" });
+  controller.start();
+  emit({ inWorld: false });
+
+  const enabled = stateEnabled(registered);
+  assert.ok(enabled.includes("manage_session"), "manage_session is enabled by the push, not get_status");
+  assert.ok(!enabled.includes("run_build_script"), "build toolkit stays hidden at the title screen");
+  assert.ok(!enabled.includes("leave_world"), "leave_world is an in-world tool");
+  assert.ok(!enabled.includes("move"));
+});
+
+test("pushed game-mode changes swap creative and survival toolkits", () => {
+  const { server, registered } = fakeServer();
+  const { mod, emit } = pushMod();
+  const controller = new DisclosureController(server, mod);
+
+  controller.start();
+  emit({ inWorld: true, gameMode: "survival" });
   const survivalList = stateEnabled(registered);
-  assert.ok(survivalList.includes("query_blocks"), "shared world tools stay enabled in survival");
+  assert.ok(survivalList.includes("query_blocks"), "shared world tools are enabled in survival");
   assert.ok(survivalList.includes("move"));
   assert.ok(survivalList.includes("attack_entity"));
   assert.ok(survivalList.includes("craft"), "closed-loop crafting tools are disclosed in survival");
@@ -136,9 +176,9 @@ test("survival hides creative build tools; creative enables build tools and hide
     assert.ok(!survivalList.includes(name), `${name} must be hidden in survival`);
   }
 
-  controller.onStatusUnlocked({ ...basePlayer, gameMode: "creative" });
+  emit({ inWorld: true, gameMode: "creative" });
   const creativeList = stateEnabled(registered);
-  assert.ok(creativeList.includes("run_build_script"), "creative build tools are enabled in creative");
+  assert.ok(creativeList.includes("run_build_script"), "creative build tools switch in on the push");
   assert.ok(creativeList.includes("edit_terrain"));
   assert.ok(creativeList.includes("palette"));
   assert.ok(creativeList.includes("manage_jobs"));
@@ -147,56 +187,42 @@ test("survival hides creative build tools; creative enables build tools and hide
     assert.ok(!creativeList.includes(name), `${name} must be hidden in creative`);
   }
 
-  controller.onStatusUnlocked({ ...basePlayer, gameMode: "adventure" });
+  emit({ inWorld: true, gameMode: "adventure" });
   const adventureList = stateEnabled(registered);
   assert.ok(adventureList.includes("attack_entity"), "adventure keeps the survival toolkit");
   assert.ok(!adventureList.includes("run_build_script"), "adventure hides creative build tools");
+
+  emit({ inWorld: false });
+  const menuList = stateEnabled(registered);
+  assert.ok(menuList.includes("manage_session"), "leaving the world swaps the session toolkit back in");
+  assert.ok(!menuList.includes("attack_entity"));
 });
 
 test("flag-only fallback (older mod) still gates the toolkit", () => {
   const { server, registered } = fakeServer();
-  const controller = new DisclosureController(server, modWithPlayer(() => basePlayer));
-  controller.onStatusUnlocked({ ...basePlayer, creative: true, spectator: false });
+  const { mod, emit } = pushMod();
+  const controller = new DisclosureController(server, mod);
+
+  controller.start();
+  emit({ inWorld: true, creative: true, spectator: false });
   assert.ok(!stateEnabled(registered).includes("move"));
-  controller.onStatusUnlocked({ ...basePlayer, creative: false, spectator: false });
+
+  emit({ inWorld: true, creative: false, spectator: false });
   assert.ok(stateEnabled(registered).includes("move"));
 });
 
-test("disconnect hides survival; reconnect re-checks the game mode", async () => {
+test("eager mode enables the full fixed list and never connects", () => {
   const { server, registered } = fakeServer();
-  let player: PlayerState = { ...basePlayer, gameMode: "survival" };
-  const mod = modWithPlayer(() => player);
-  const controller = new DisclosureController(server, mod);
+  const { mod, connects } = pushMod();
+  const controller = new DisclosureController(server, mod, true);
 
-  controller.onStatusUnlocked(player);
-  controller.onDisconnect();
-  const disconnected = stateEnabled(registered);
-  assert.ok(disconnected.includes("query_blocks"), "shared world tools stay registered after a bridge drop");
-  assert.ok(!disconnected.includes("run_build_script"), "creative build tools remain hidden in survival");
-  assert.ok(!disconnected.includes("move"), "survival tools hide while the bridge is down");
+  controller.start();
 
-  player = { ...basePlayer, gameMode: "creative" };
-  controller.onReconnect();
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  const reconnected = stateEnabled(registered);
-  assert.ok(reconnected.includes("run_build_script"), "reconnect in creative enables creative build tools");
-  assert.ok(!reconnected.includes("move"), "reconnect re-checks the game mode");
-
-  controller.onDisconnect();
-  assert.ok(stateEnabled(registered).includes("run_build_script"), "creative build tools stay registered across transient bridge drops");
-});
-
-test("eager mode registers the full fixed list and ignores disconnects", () => {
-  const { server, registered } = fakeServer();
-  const controller = new DisclosureController(server, modWithPlayer(() => basePlayer), true);
-  controller.onDisconnect();
-  controller.onReconnect();
-  controller.startEager();
   const all = stateEnabled(registered);
   assert.ok(all.includes("run_build_script"));
-  assert.ok(all.includes("move"), "eager clients cannot handle list changes, so everything stays on");
-  controller.onDisconnect();
-  assert.equal(stateEnabled(registered).length, all.length);
+  assert.ok(all.includes("move"));
+  assert.ok(all.includes("manage_session"), "eager clients cannot handle list changes, so everything stays on");
+  assert.equal(connects(), 0, "eager mode does not touch the bridge");
 });
 
 test("get_status resync re-sends the tool-list change notification", async () => {
@@ -223,22 +249,21 @@ test("get_status resync re-sends the tool-list change notification", async () =>
       toolListChanges++;
     },
   } as unknown as McpServer;
-  const mod = modWithPlayer(() => ({ ...basePlayer, gameMode: "creative" }));
+  const { mod, emit } = pushMod();
   const controller = new DisclosureController(server, mod);
-  registerStatusTool(server, mod, (player) => controller.onStatusUnlocked(player), false, () => controller.resync());
-
-  // Tools must be registered before resync can notify.
-  const first = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
-  assert.equal(JSON.parse(first.content[0].text).toolListResynced, undefined);
+  registerStatusTool(server, mod, false, () => controller.resync());
+  controller.start();
+  emit({ inWorld: true, gameMode: "creative" });
+  assert.ok(stateEnabled(registered).includes("run_build_script"));
 
   const result = (await handlers.get("get_status")!({ resync: true })) as { content: Array<{ text: string }> };
   const status = JSON.parse(result.content[0].text);
   assert.equal(status.toolListResynced, true);
   assert.equal(toolListChanges, 1);
-  assert.ok(stateEnabled(registered).includes("run_build_script"));
+  assert.ok(stateEnabled(registered).includes("run_build_script"), "get_status does not change the toolkit");
 });
 
-test("get_status reports the game mode and avoids duplicating tool summaries", async () => {
+test("get_status reports the game mode without unlocking anything", async () => {
   const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   const statusServer = {
     registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
@@ -246,27 +271,20 @@ test("get_status reports the game mode and avoids duplicating tool summaries", a
       return { name, enabled: true, enable() {}, disable() {} };
     },
   } as unknown as McpServer;
-  const unlockedWith: PlayerState[] = [];
   const mod = modWithPlayer(() => ({ ...basePlayer, gameMode: "creative" }));
-  registerStatusTool(
-    statusServer,
-    mod,
-    (player) => unlockedWith.push(player),
-    false,
-  );
+  registerStatusTool(statusServer, mod, false);
 
   const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const status = JSON.parse(result.content[0].text);
   assert.equal(status.gameMode, "creative");
+  assert.equal(status.toolMode, "progressive");
   assert.equal(status.creativeToolkit, "enabled");
   assert.equal(status.survivalToolkit, "hidden");
   assert.equal(status.tools, undefined, "get_status should not duplicate tools/list into tool output");
-  assert.match(status.hint, /\/gamemode survival/);
-  assert.equal(unlockedWith.length, 1);
-  assert.equal(unlockedWith[0].gameMode, "creative");
+  assert.match(status.hint, /automatically/);
 });
 
-test("get_status enables survival toolkit for survival-family modes", async () => {
+test("get_status reports the survival toolkit for survival-family modes", async () => {
   const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   const statusServer = {
     registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
@@ -275,7 +293,7 @@ test("get_status enables survival toolkit for survival-family modes", async () =
     },
   } as unknown as McpServer;
   const mod = modWithPlayer(() => ({ ...basePlayer, gameMode: "survival" }));
-  registerStatusTool(statusServer, mod, () => {}, false);
+  registerStatusTool(statusServer, mod, false);
 
   const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const status = JSON.parse(result.content[0].text);
@@ -292,14 +310,14 @@ test("get_status enables survival toolkit for survival-family modes", async () =
     },
   } as unknown as McpServer;
   const legacyMod = modWithPlayer(() => ({ ...basePlayer, creative: true }));
-  registerStatusTool(legacyServer, legacyMod, () => {}, false);
+  registerStatusTool(legacyServer, legacyMod, false);
   const legacyResult = (await legacyHandlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const legacyStatus = JSON.parse(legacyResult.content[0].text);
   assert.equal(legacyStatus.gameMode, "creative");
   assert.equal(legacyStatus.survivalToolkit, "hidden");
 });
 
-test("get_status at the title screen unlocks the session toolkit", async () => {
+test("get_status at the title screen reports the session toolkit", async () => {
   const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
   const statusServer = {
     registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
@@ -308,13 +326,7 @@ test("get_status at the title screen unlocks the session toolkit", async () => {
     },
   } as unknown as McpServer;
   const mod = modWithPlayer(() => ({ ...basePlayer, inWorld: false }));
-  const unlockedWith: Array<PlayerState | null> = [];
-  registerStatusTool(
-    statusServer,
-    mod,
-    (player) => unlockedWith.push(player),
-    false,
-  );
+  registerStatusTool(statusServer, mod, false);
 
   const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const status = JSON.parse(result.content[0].text);
@@ -322,8 +334,6 @@ test("get_status at the title screen unlocks the session toolkit", async () => {
   assert.equal(status.menuToolkit, "enabled");
   assert.equal(status.tools, undefined);
   assert.match(status.hint, /manage_session/);
-  assert.equal(unlockedWith.length, 1);
-  assert.equal(unlockedWith[0], null, "the unlock callback receives null for the title-screen state");
 });
 
 test("describeWorldTools filters creative and survival toolkits and keeps stop_actions", () => {

@@ -3,16 +3,20 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "../../core/modClient.js";
 import { survivalToolkitActive } from "../survival/survivalTools.js";
 import { textResult } from "../../shared/toolResults.js";
-import type { PlayerState } from "../../core/protocol.js";
 
 const OFFLINE_HINT =
-  "Minecraft is not reachable. Start the game with the mcp-for-minecraft mod, enter a world, " +
-  "then call get_status again.";
+  "Minecraft is not reachable. Start the game with the mcp-for-minecraft mod; the tool sets switch on " +
+  "automatically once the bridge connects.";
 
+/**
+ * Informational status tool. Tool sets are disclosed automatically from the live
+ * game state (see DisclosureController); get_status only reports what is
+ * connected and which toolkit is active, plus an optional tool-list resync for
+ * clients that missed a list_changed notification.
+ */
 export function registerStatusTool(
   server: McpServer,
   mod: ModClient,
-  enableWorldTools: (player: PlayerState | null) => void,
   eagerTools = false,
   resyncTools: () => boolean = () => false,
 ): void {
@@ -22,8 +26,7 @@ export function registerStatusTool(
   title: "Get bridge status",
   description: eagerTools
     ? "Check Minecraft connection, world state, and game mode."
-    : "Check Minecraft connection, world state, and game mode, and enable the tools for the current state. " +
-      "Call first and after switching worlds or game modes.",
+    : "Check Minecraft connection, world state, and game mode; tool sets follow the game mode automatically.",
   inputSchema: {
     resync: z
       .boolean()
@@ -35,7 +38,6 @@ async (args) => {
   const status: Record<string, unknown> = {
     connected: false,
     inWorld: false,
-    toolsEnabled: eagerTools,
     toolMode: eagerTools ? "eager" : "progressive",
   };
   try {
@@ -52,23 +54,21 @@ async (args) => {
     status.player = player;
     status.inWorld = player.inWorld;
     if (!player.inWorld) {
-      enableWorldTools(null);
-      status.toolsEnabled = true;
       status.menuToolkit = "enabled";
-      status.hint =
-        "At title screen. World-session tool (manage_session) is enabled; " +
-        "call get_status again after joining a world.";
+      status.creativeToolkit = eagerTools ? "enabled" : "hidden";
+      status.survivalToolkit = eagerTools ? "enabled" : "hidden";
+      status.hint = eagerTools
+        ? "All tools are enabled."
+        : "At title screen. manage_session is enabled; in-world tools switch in automatically after joining a world.";
       if (args.resync) {
         status.toolListResynced = resyncTools();
       }
       return textResult(status);
     }
-    status.menuToolkit = "hidden";
+    status.menuToolkit = eagerTools ? "enabled" : "hidden";
     const gameMode = player.gameMode
       ?? (player.creative ? "creative" : player.spectator ? "spectator" : "survival");
     const survivalActive = survivalToolkitActive(player);
-    enableWorldTools(player);
-    status.toolsEnabled = true;
     status.gameMode = gameMode;
     status.creativeToolkit = eagerTools || !survivalActive ? "enabled" : "hidden";
     status.survivalToolkit = eagerTools || survivalActive ? "enabled" : "hidden";
@@ -92,12 +92,12 @@ async (args) => {
       status.hint = `All tools are enabled (game mode: ${gameMode}).`;
     } else if (survivalActive) {
       status.hint =
-        `World and survival tools are enabled (game mode: ${gameMode}). Creative build tools are hidden; ` +
-        "switch with /gamemode creative and call get_status to enable them.";
+        `World and survival tools are active (game mode: ${gameMode}); the toolkit follows game-mode ` +
+        "changes automatically.";
     } else {
       status.hint =
-        `World and creative build tools are enabled (${gameMode}). Survival tools are hidden; ` +
-        "switch with /gamemode survival and call get_status to enable them.";
+        `World and creative build tools are active (${gameMode}); the toolkit follows game-mode ` +
+        "changes automatically.";
     }
     if (args.resync) {
       status.toolListResynced = resyncTools();

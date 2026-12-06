@@ -79,6 +79,17 @@ export interface PlayerState {
   };
 }
 
+/**
+ * Push payload the mod sends right after the handshake and whenever world
+ * membership or the game mode changes; it drives automatic tool disclosure.
+ */
+export interface PlayerStateChanged {
+  inWorld: boolean;
+  gameMode?: string;
+  creative?: boolean;
+  spectator?: boolean;
+}
+
 /** One save-game entry from the mod's session op listSaves. */
 export interface WorldSaveSummary {
   levelId: string;

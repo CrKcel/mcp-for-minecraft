@@ -4,22 +4,29 @@ import type { PlayerState } from "../core/protocol.js";
 import { registerWorldTools, type RegisteredWorldTools } from "./register.js";
 import { survivalToolkitActive } from "./survival/survivalTools.js";
 
+/** The player-state subset that decides which tool groups apply. */
+type DisclosureState = Pick<PlayerState, "inWorld" | "gameMode" | "creative" | "spectator">;
+
 /**
- * Progressive-disclosure controller for the world tools. Tools are registered once on
- * first unlock and then enabled/disabled as the game state changes across four groups:
+ * Game-mode-driven disclosure controller. Every world tool is registered once at
+ * startup; no get_status call is needed to unlock anything, and nothing is
+ * polled. The mod pushes `playerStateChanged` right after the handshake and
+ * whenever world membership or the game mode changes; each push re-applies the
+ * matching group(s):
  *
  * - menu: title-screen session tools (connected, not in a world);
- * - world: shared in-world tools (perception, player/command, capture, chat, events,
- *   leave_world, stop_actions), kept enabled across transient bridge drops;
+ * - world: shared in-world tools (perception, player/command, capture, chat,
+ *   events, leave_world, stop_actions);
  * - creative: command/creative building tools (run_build_script, edit_terrain,
- *   scripting guide, job tools, palette/validation), enabled in creative/spectator
- *   and hidden in survival/adventure;
- * - survival: survival/adventure tools, hidden in creative/spectator;
- * - eager mode (MCP_MC_EAGER=1) registers everything at startup and never disables it.
+ *   scripting guide, job tools, palette/validation), enabled in creative/spectator;
+ * - survival: survival/adventure tools, enabled in survival-family modes.
+ *
+ * Until the first push arrives (startup, game closed) the shared in-world set stays
+ * exposed so calls return explicit connection errors. Eager mode (MCP_MC_EAGER=1)
+ * enables everything at startup and never changes it.
  */
 export class DisclosureController {
   private tools: RegisteredWorldTools | null = null;
-  private unlocked = false;
 
   constructor(
     private readonly server: McpServer,
@@ -27,38 +34,29 @@ export class DisclosureController {
     private readonly eager = false,
   ) {}
 
-  /** Eager mode only: register the full tool list at startup, enabled and fixed. */
-  startEager(): void {
-    if (!this.eager || this.tools) {
-      return;
-    }
-    this.unlocked = true;
-    this.tools = registerWorldTools(this.server, this.mod);
-    this.setGroup(this.tools.menu, true);
-    this.setGroup(this.tools.world, true);
-    this.setGroup(this.tools.creative, true);
-    this.setGroup(this.tools.survival, true);
-  }
-
   /**
-   * get_status reports a reachable game: with a loaded world (player) the build/survival
-   * toolkits follow it; with null (title screen) the world-session toolkit takes over.
+   * Registers the full tool set, applies the default while the bridge state is
+   * unknown, then follows the mod's state pushes. One connection attempt is made
+   * so a running game reports its mode immediately; after that the bridge's own
+   * reconnect loop keeps the channel alive, and any tool call can also connect
+   * lazily.
    */
-  onStatusUnlocked(player: PlayerState | null): void {
-    this.unlocked = true;
-    this.applyState(player, true);
-  }
-
-  onDisconnect(): void {
-    if (this.eager || !this.tools) {
+  start(): void {
+    if (this.tools) {
       return;
     }
-    // Keep the build/query toolkit registered across transient bridge drops: dropping
-    // it made every build tool disappear for clients that do not process the
-    // tools/list_changed notification reliably, and a paused game may not reconnect
-    // until the user focuses the window again.
-    this.setGroup(this.tools.menu, false);
-    this.setGroup(this.tools.survival, false);
+    this.tools = registerWorldTools(this.server, this.mod);
+    this.applyState(undefined);
+    if (this.eager) {
+      return;
+    }
+    this.mod.onPlayerStateChanged((state) => {
+      this.applyState(state.inWorld ? state : null);
+    });
+    void this.mod.ensureConnected().catch(() => {
+      // Game not running yet: the default set stays exposed and the next tool
+      // call (or the handshake push once a connection succeeds) takes over.
+    });
   }
 
   /**
@@ -74,36 +72,25 @@ export class DisclosureController {
     return true;
   }
 
-  onReconnect(): void {
-    if (this.eager || !this.unlocked) {
+  private applyState(state: DisclosureState | null | undefined): void {
+    const tools = this.tools;
+    if (!tools) {
       return;
     }
-    // The bridge is back; re-check the game state (title screen or world) before
-    // restoring tools.
-    this.mod
-      .getPlayerState()
-      .then((player) => {
-        this.applyState(player.inWorld ? player : null, true);
-      })
-      .catch(() => {
-        // stay hidden; the next get_status re-evaluates
-      });
-  }
-
-  private applyState(player: PlayerState | null | undefined, connected: boolean): void {
-    if (!this.tools) {
-      if (!connected) {
-        return;
-      }
-      this.tools = registerWorldTools(this.server, this.mod);
+    if (this.eager) {
+      this.setGroup(tools.menu, true);
+      this.setGroup(tools.world, true);
+      this.setGroup(tools.creative, true);
+      this.setGroup(tools.survival, true);
+      return;
     }
-    const inWorld = connected && player != null && player.inWorld;
-    const survival = inWorld && player != null && survivalToolkitActive(player);
-    const creative = inWorld && !survival;
-    this.setGroup(this.tools.menu, this.eager || (connected && !inWorld));
-    this.setGroup(this.tools.world, this.eager || inWorld);
-    this.setGroup(this.tools.creative, this.eager || creative);
-    this.setGroup(this.tools.survival, this.eager || survival);
+    const inWorld = state != null && state.inWorld;
+    const survival = inWorld && survivalToolkitActive(state);
+    // undefined = bridge state unknown: expose the shared set until the mod pushes.
+    this.setGroup(tools.menu, state === null);
+    this.setGroup(tools.world, inWorld || state === undefined);
+    this.setGroup(tools.creative, inWorld && !survival);
+    this.setGroup(tools.survival, survival);
   }
 
   private setGroup(tools: RegisteredTool[], enabled: boolean): void {

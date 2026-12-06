@@ -1,6 +1,6 @@
 # 技术文档
 
-本文档收录 mcp-for-minecraft 的技术细节：通信协议、按能力域组织的 MCP 工具参考、渐进式披露、事件流、放置策略、投影导出、地形、预览诊断、沙箱与构建发布。概念概述与快速上手见 [README](../README.md)；代码结构与开发约定见 [AGENTS.md](../AGENTS.md)；能力缺口与版本规划见 [ROADMAP](ROADMAP.md)。
+本文档收录 mcp-for-minecraft 的技术细节：通信协议、按能力域组织的 MCP 工具参考、渐进式披露、事件流、放置策略、投影导出、地形、预览诊断、沙箱与构建发布。
 
 - [通信与协议](#通信与协议)
 - [MCP 工具](#mcp-工具)
@@ -19,11 +19,10 @@
 
 ## 通信与协议
 
-两端使用 **protocol 16**，必须同时重新构建/安装；版本不一致时世界工具会返回明确的协议错误。
-
 - **角色**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。
-- **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`；未握手的连接只接受
-  `hello`，其他消息直接关闭连接。`capabilities` 声明 dataOps/entityOps/multiView/terrainQuery/spaceQuery/survival/session/events/chat。
+- **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`，随后立即向该连接推送一条
+  当前状态 `playerStateChanged`；未握手的连接只接受 `hello`，其他消息直接关闭连接。`capabilities` 声明
+  dataOps/entityOps/multiView/terrainQuery/spaceQuery/survival/session/events/chat。
 - **请求-响应**：每条请求带 `requestId`，mod 在响应里原样回传，server 侧用 pending map 配超时（默认 15s）等待；
   出错时统一返回 `{type:"error", requestId, code, message}`。未知消息类型同样走这个错误信封（旧 mod 收到新消息会得到
   `unknown message type`）。
@@ -31,22 +30,20 @@
   `dataOps`/`entityOps` 挂在最后一帧。mod 侧 `JobIngestion` 累积后校验上限（方块实体 ≤ 2000、实体 ≤ 512、
   单条 SNBT ≤ 8192 字符），再经 `JobSafety` 提交给 `JobExecutor`。
 - **推送型消息**（不占 `requestId`）：`jobQueued`/`jobAccepted`/`progress`/`jobDone`/`jobError`/`undoDone` 由 server 侧
-  `JobTracker` 消费；`event` 由 `EventHub` 消费。
+  `JobTracker` 消费；`event` 由 `EventHub` 消费；`playerStateChanged` 由 `BridgeConnection` 交给渐进式披露控制器。
 - **消息 type**：`playerState`|`status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、
   `worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
-- **连接健壮性**：server 每 15s 发 ping 探测半开连接（游戏崩溃/静默断网不会触发 `close`）；断线后按 1s→30s 指数退避
-  自动重连，只重连、不重放请求，`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开时 mod 停止在途工作但保留
-  撤销/任务历史，离开世界才清空。
+- **连接健壮性**：server 每 15s 发 ping 探测半开连接（游戏崩溃/静默断网不会触发 `close`）；断线后按 1s→30s 指数退避自动重连，只重连、不重放请求，`get_status` 返回 `lastError` 与 `reconnect` 状态。桥断开时 mod 停止在途工作但保留撤销/任务历史，离开世界才清空。
 
 ## MCP 工具
 
-工具按能力域分组。默认渐进式披露：启动时只暴露 `get_status`，调用后按游戏状态解锁其余工具，规则见「渐进式披露」。
+工具按能力域分组。默认渐进式披露：启动时注册全部工具并按当前游戏状态自动启用对应工具组；mod 在握手后立即推送一次状态，之后世界/游戏模式变化时推送 `playerStateChanged`，server 收到即切换并发送 `notifications/tools/list_changed`。
 
 ### 状态
 
 | 工具 | 说明 |
 |---|---|
-| `get_status` | 首个调用；检查连接与世界状态，按当前状态解锁其余工具并返回摘要，规则见「渐进式披露」 |
+| `get_status` | 检查连接与世界状态、报告当前生效的工具组与游戏模式；`resync:true` 可重发工具列表变更通知。工具组由 server 自动披露，不依赖此调用 |
 | `get_player_state` | 坐标、维度、朝向、权限、脚下方块/头顶净空/光照/准星目标（`lookingAt`）、FOV/aspect、渲染距离、任务进度、撤销深度；生存模式（或 `includeVitals:true`）附带生命/饥饿/氧气/经验/药水/护甲/当前动作/已打开界面 |
 
 ### 感知
@@ -89,7 +86,7 @@
 | 工具 | 说明 |
 |---|---|
 | `manage_session` | 【主界面】会话管理：`action:"list"` 列出单人存档及健康标志；`action:"create"` 创建并进入新世界；`action:"open"` 按 `levelId` 或显示名进入已有存档；`action:"connect"` 连接多人服务器 |
-| `leave_world` | 保存并退出当前世界回主界面；之后调 `get_status` 重新启用 `manage_session`，即可切换存档/服务器 |
+| `leave_world` | 保存并退出当前世界回主界面；`manage_session` 会自动切换回来，即可切换存档/服务器 |
 
 ### 反应式与聊天
 
@@ -107,7 +104,19 @@
 
 ## 渐进式披露
 
-默认情况下，MCP server 启动时只暴露 `get_status`，其余工具在需要时才注册，避免把大量工具定义一次性塞进模型上下文。如果客户端收不到工具列表变更通知，设置 `MCP_MC_EAGER=1` 可改为启动即全量注册：
+默认情况下，MCP server 启动时一次性注册全部工具，然后跟随 mod 推送的游戏状态切换工具组：连接握手后 mod 立即推送一次当前状态，之后进入/离开世界或切换游戏模式时再推送 `playerStateChanged`（mod 每 tick 只做字段比较，状态不变不发消息）：
+
+| 游戏状态 | 自动启用的工具组 |
+|---|---|
+| 游戏未启动 / bridge 不可达 | 共享世界工具组（感知/查询、截图、聊天、事件、`run_command`、`stop_actions`、`leave_world`）；调用会返回明确的连接错误，连接恢复后自动切换 |
+| 已启动但在主界面 | **会话工具组**（`manage_session`）；建造/生存工具组隐藏 |
+| 已进入世界（生存/冒险） | 共享世界工具组 **+** 生存工具组；建造工具组隐藏 |
+| 已进入世界（创造/旁观） | 共享世界工具组 **+** 建造工具组；生存工具组隐藏 |
+| 切换游戏模式 / 进入或离开世界 | mod 推送 `playerStateChanged`，server 自动重新披露并发送 `notifications/tools/list_changed`；`stop_actions` 在全部世界状态可用，保证切换时正在执行的动作总能急停 |
+| 掉线（bridge 断开） | 保持掉线前的工具组，避免客户端漏收 list_changed 或暂停期间连接抖动导致工具闪烁；工具调用返回连接错误，重连握手后由初始状态推送恢复 |
+| 客户端工具列表过期 | 调用 `get_status` 并传 `resync:true` 会重发 `notifications/tools/list_changed`，让客户端重新拉取 tools/list；返回 `toolListResynced` |
+
+如果客户端收不到工具列表变更通知，设置 `MCP_MC_EAGER=1` 可改为启动即全量启用且不再变化：
 
 ```json
 {
@@ -121,21 +130,9 @@
 }
 ```
 
-eager 模式下工具列表在连接时固定，断线不会重新隐藏，也不按游戏模式切换工具集；`get_status` 仍可用于检查游戏是否可达，返回值中 `toolMode` 为 `"eager"`（渐进模式为 `"progressive"`）。
+eager 模式下工具列表在连接时固定，断线不会重新隐藏，也不按游戏模式切换工具集；`get_status` 仍可用于检查游戏是否可达，返回值中 `toolMode` 为 `"eager"`（自动披露模式为 `"progressive"`）。
 
-工具在第一次解锁时一次性注册，之后按三组（会话 / 建造查询 / 生存）enable/disable 并发送 `notifications/tools/list_changed`：
-
-| 调用 `get_status` 时的状态 | 行为 |
-|---|---|
-| 游戏未启动 / bridge 不可达 | 返回提示：启动带 mod 的游戏并进入世界；工具保持隐藏 |
-| 游戏已启动但在主界面 | 启用**会话工具组**（`manage_session`，`menuToolkit` 为 `"enabled"`），AI 可自行创建/进入世界或连接服务器；建造/生存工具保持隐藏 |
-| 已进入世界（生存/冒险） | 启用建造/查询工具（含反应式与聊天）**和**生存工具组，返回各工具的一句话摘要，`survivalToolkit` 为 `"enabled"`，会话工具组换出（`leave_world` 仍可用） |
-| 已进入世界（创造/旁观） | 只启用建造/查询工具（含反应式与聊天）；生存工具组保持隐藏（`survivalToolkit` 为 `"hidden"`），提示 `/gamemode survival` 后再次调用可解锁 |
-| 解锁后切换游戏模式 | 下次 `get_status` 自动重新披露（生存系模式启用生存工具组，否则禁用）；`stop_actions` 始终可用，保证切换时正在执行的动作总能急停 |
-| 解锁后掉线（bridge 断开） | 会话/生存工具组隐藏，但**建造/查询工具保持注册**（避免客户端漏收 list_changed 或暂停期间连接抖动导致整组工具永久消失）；工具调用会返回明确的连接错误。重连后按当前状态恢复，下次 `get_status` 再校验 |
-| 客户端工具列表过期 | 调用 `get_status` 并传 `resync:true` 会重发 `notifications/tools/list_changed`，让客户端重新拉取 tools/list；返回 `toolListResynced` |
-
-客户端支持 tool list changed 通知时会立即看到新工具；不支持时重新连接 MCP server 也能获取解锁后的工具列表。建造工具在首次解锁后不会因暂停/断线被移除，执行时再按真实游戏状态门控并返回明确错误。
+客户端支持 tool list changed 通知时会立即看到新工具；不支持时重新连接 MCP server 也能获取当前工具列表。工具调用始终按真实游戏状态门控，连接/模式不符时返回明确错误。
 
 ## 会话与生存工具的运行约束
 
@@ -145,22 +142,18 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 
 - 创建/打开/连接只负责启动原版异步流程，工具轮询等待进入完成并在结果中报告 `joined`；超时不代表失败——可能仍在加载，
   或游戏里弹出了错误/版本确认界面，调 `get_status` 复查。
-- 完整切换循环：`leave_world` → `get_status`（启用会话工具组）→ `manage_session(action:"open"/"create"/"connect")` →
-  `get_status`（换回建造/生存工具）。
-- eager 模式下 mod 对在世界内调用创建/打开/连接返回明确的 `in_world` 错误；版本不兼容/损坏的存档可能停在游戏内交互界面上，
-  `manage_session(action:"list")` 的健康标志用于提前避开。
+- 完整切换循环：`leave_world` → `manage_session(action:"open"/"create"/"connect")`。进入/退出世界后工具组自动切换，
+  无需额外调用。
+- eager 模式下 mod 对在世界内调用创建/打开/连接返回明确的 `in_world` 错误；版本不兼容/损坏的存档可能停在游戏内交互界面上，`manage_session(action:"list")` 的健康标志用于提前避开。
 
 **生存工具组**驱动真实玩家客户端：合成按键输入、原版容器点击、真实的攻击冷却与挖掘进度——一切遵循生存规则（没有免费方块，
 摔落伤害、饥饿和敌对生物都是真的）。与建造工具互不干扰。
 
 - 同一时间只允许一个持续动作（walk/follow/attack/dig/useItem/craft/containerOpen/containerTransfer/workstation/
   villager/equipmentAction），提交新动作会取消旧动作；`stop_actions` 立即全部停止并关闭工具打开的界面。
-- 按游戏模式披露：仅在生存/冒险模式启用，`stop_actions` 例外。模式取自 playerState 的 `gameMode`；旧版 mod 未上报时退回
-  `creative`/`spectator` 标志判断（生存与冒险不可区分，均保留工具组）。
-- 容器/工作台/交易共用同一个菜单会话（`MenuSession` 状态机），失败时保留界面避免丢物品；`stop_actions` 只关闭工具自己
-  打开的界面。
-- Baritone 是可选前置：未安装时全部功能可用（`move(action:"walk")` 退回原生转向引擎，远距离会提示），安装后（fabric mod id
-  `baritone`）自动启用 A*；集成为反射式，不挑小版本。
+- 按游戏模式披露：仅在生存/冒险模式启用，`stop_actions` 例外。模式取自 playerState 的 `gameMode`。
+- 容器/工作台/交易共用同一个菜单会话（`MenuSession` 状态机），失败时保留界面避免丢物品；`stop_actions` 只关闭工具自己打开的界面。
+- Baritone 是可选前置：未安装时全部功能可用（`move(action:"walk")` 退回原生转向引擎，远距离会提示），安装后（fabric mod id `baritone`）自动启用 A*；集成为反射式，不挑小版本。
 
 ## 反应式事件与聊天
 
@@ -320,7 +313,7 @@ eager 模式下工具列表在连接时固定，断线不会重新隐藏，也�
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `MCP_MC_PORT` | `25585` | WebSocket 端口 |
-| `MCP_MC_EAGER` | 未设置 | 设为 `1`/`true` 时启动即全量注册工具，关闭渐进式披露 |
+| `MCP_MC_EAGER` | 未设置 | 设为 `1`/`true` 时启动即全量启用工具且不再按游戏状态切换 |
 | `MCP_MC_SANDBOX_MAX_MB` | `768` | 沙箱 worker 的堆上限 |
 | `MCP_MC_SANDBOX_INLINE` | 未设置 | 设为 `1` 时在当前线程直接执行沙箱（调试用；没有堆隔离） |
 

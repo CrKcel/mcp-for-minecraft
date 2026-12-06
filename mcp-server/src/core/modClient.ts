@@ -11,6 +11,7 @@ import type {
   JobResult,
   LitematicExportResult,
   PlayerState,
+  PlayerStateChanged,
   RunCommandResult,
   ScreenshotOptions,
   ScreenshotResult,
@@ -87,6 +88,11 @@ export class ModClient {
 
   onReconnect(listener: () => void): () => void {
     return this.connection.onReconnect(listener);
+  }
+
+  /** Free-handed state pushes from the mod (handshake snapshot + world/game-mode changes). */
+  onPlayerStateChanged(listener: (state: PlayerStateChanged) => void): () => void {
+    return this.connection.onPlayerStateChanged(listener);
   }
 
   async ensureConnected(): Promise<void> {

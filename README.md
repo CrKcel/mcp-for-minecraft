@@ -69,8 +69,6 @@ npm run build
 
 ### 3. 在 MCP 客户端中注册 server
 
-
-
 ```json
 {
   "mcpServers": {
@@ -82,34 +80,13 @@ npm run build
 }
 ```
 
-支持 `MCP_MC_PORT`（WebSocket 端口）与 `MCP_MC_EAGER`（客户端收不到工具列表变更通知时设为 `1`，启动即全量注册）等环境变量，完整列表见[技术文档](docs/TECHNICAL.md#沙箱与调试)。
+支持 `MCP_MC_PORT`（WebSocket 端口）与 `MCP_MC_EAGER`（客户端收不到工具列表变更通知时设为 `1`，启动即全量启用）等环境变量，完整列表见[技术文档](docs/TECHNICAL.md#沙箱与调试)。
 
 ### 4. 进入世界
 
-单人任意模式即可；联机服务器需要 OP 权限等级 ≥ 2。在主界面调用 `get_status` 会解锁会话工具 `manage_session`，AI 可自行列出/创建/打开存档或连接服务器，进入世界后再调一次 `get_status` 切换为建造/生存工具。
-
-### 5. 让 AI 开始工作
-
-直接用自然语言描述需求，例如：
-
->建一座 12×8 的石头小屋，坡屋顶，带窗和一扇门。
-
-> 走到 (200, 64, 200)，路上攻击靠近的僵尸。
-
-> 被僵尸打就立刻跑回小屋，并在聊天里喊一声。
-
-> 盯着聊天，有人提到我的名字就回复「在」。
-
-> 空手开局：撸树 → 合成木板/木棍/工作台/木镐，然后用箱子存矿、熔炉烧铁、和村民换食物。
-
-生存闭环推荐流程：`craft(action:"query")` 找配方 → `craft(action:"craft")` 合成 → `manage_inventory(action:"best", mode:"tool"/"armor")` 换装 → `block_action(action:"dig", autoTool:true)` 采集 → `manage_container(action:"open"/"transfer"/"read")` 存取与看熔炉进度 → `trade_villager` 交易；任何时刻 `stop_actions` 急停并关闭工具打开的界面。
-
-反应式用法：`watch_for` 默认只等待未来事件（传 `since` 可回放缓冲），适合「等待 → 反应 → 再等待」的循环；`events(action:"read")` 用 `nextCursor` 增量读取（聊天传 `types:["chat"]`）。事件历史保存在 MCP server 内存（最近 1000 条），断线期间的事件会丢失并以 `gaps` 标注。
-
-建造推荐流程：`inspect_terrain` 了解地形 → `run_build_script` 传 `mode:"dryRun"` 检查统计 → `mode:"preview"` 查看预览 → 正式放置 → 不满意时 `manage_jobs(action:"undo")` 回滚。
+单人任意模式即可；工具按游戏状态自动切换：主界面提供会话工具 `manage_session`（可自行列出/创建/打开存档或连接服务器），进入世界后自动换成建造/生存工具。
 
 ## 文档
 
 - [技术文档](docs/TECHNICAL.md)：通信协议、MCP 工具参考、渐进式披露、事件流、放置策略、投影导出、地形、预览与诊断、沙箱、CI/CD
-- [路线图](docs/ROADMAP.md)：能力边界、能力缺口与工程债（P1–P3）、版本规划
 - [AGENTS.md](AGENTS.md)：开发命令、线上协议要点与代码结构约定

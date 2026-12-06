@@ -10,7 +10,7 @@ import { z } from "zod";
 interface ToolDefinitionBase {
   name: string;
   title: string;
-  /** One-line summary returned by get_status instead of the full definition. */
+  /** One-line summary used by the per-audience toolkit listings. */
   summary: string;
   description: string;
   inputSchema: z.ZodRawShape;

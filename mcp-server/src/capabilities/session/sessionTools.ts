@@ -14,8 +14,10 @@ import type { ListSavesResult, PlayerState, SessionActionResult } from "../../co
  *
  * Disclosure: the four menu tools form their own group, enabled while the game
  * is connected but not in a world; leave_world belongs to the in-world build
- * toolkit. The mod refuses world-entry ops while a world is loaded, so eager
- * clients get a clear error instead of a broken flow.
+ * toolkit. The group follows the live game state automatically (see
+ * DisclosureController), so no manual unlock call is needed. The mod refuses
+ * world-entry ops while a world is loaded, so eager clients get a clear error
+ * instead of a broken flow.
  */
 
 /** How long the tools wait for the game to finish loading/joining after the mod acked; overridable for tests. */
@@ -86,8 +88,8 @@ async function joinResult(
   if (outcome.joined) {
     result.player = playerSummary(outcome.player!);
     result.hint =
-      "World joined. Call get_status to unlock the building toolkit (and the survival toolkit in survival-family " +
-      "game modes).";
+      "World joined. The building toolkit (and the survival toolkit in survival-family game modes) switches " +
+      "in automatically.";
   } else {
     result.hint = NOT_JOINED_HINT;
     if (outcome.error) {
@@ -208,7 +210,7 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
       title: "Save and quit to title",
       summary: "Saves the current world and returns to the title screen.",
       description:
-        "Save and leave the current world, returning to the title screen. Call get_status afterwards to switch tools.",
+        "Save and leave the current world, returning to the title screen. Tools switch to the session toolkit automatically.",
       inputSchema: {},
       async handler() {
         try {
@@ -222,7 +224,7 @@ export function sessionToolDefinitions(mod: ModClient): ToolDefinition[] {
           const response: Record<string, unknown> = { ...result, left: outcome.left };
           if (outcome.left) {
             response.hint =
-              "Back at the title screen. Call get_status to re-enable manage_session.";
+              "Back at the title screen. manage_session switches in automatically.";
           } else {
             response.hint = "The world exit did not complete within the wait window; call get_status to re-check.";
           }

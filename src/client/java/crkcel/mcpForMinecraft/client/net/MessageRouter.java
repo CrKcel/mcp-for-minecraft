@@ -41,6 +41,7 @@ public final class MessageRouter {
     private final SessionService session;
     private final EventService events;
     private final ChatService chat;
+    private final PlayerStateBroadcaster playerState;
 
     public MessageRouter(
             Minecraft mc,
@@ -61,6 +62,7 @@ public final class MessageRouter {
         this.session = new SessionService(mc, server);
         this.events = new EventService(mc, server);
         this.chat = new ChatService(mc, server);
+        this.playerState = new PlayerStateBroadcaster(mc, server);
     }
 
     /** Explicit service initialization (global Fabric event registrations). Called once from the client init. */
@@ -70,12 +72,18 @@ public final class MessageRouter {
     }
 
     public void tick() {
+        playerState.tick();
         executor.tick();
         screenshots.tick();
         commands.tick();
         survival.tick();
         ingestion.tick();
         events.tick();
+    }
+
+    /** A bridge finished its handshake: push the current disclosure state to that connection. */
+    public void onBridgeConnected(WebSocket connection) {
+        playerState.sendInitial(connection);
     }
 
     /** The MCP bridge disconnected: stop work, keep undo/recent history. */

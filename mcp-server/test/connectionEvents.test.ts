@@ -50,3 +50,35 @@ test("job lifecycle messages still go to the delegate, not the event listeners",
   assert.equal(jobs.length, 1);
   assert.equal(events.length, 0);
 });
+
+test("playerStateChanged pushes reach the disclosure listeners and normalize the payload", () => {
+  const connection = new BridgeConnection();
+  const states: Array<Record<string, any>> = [];
+  const unsubscribe = connection.onPlayerStateChanged((state) => states.push(state));
+  connection.dispatchMessage({
+    type: "playerStateChanged",
+    inWorld: true,
+    gameMode: "creative",
+    creative: true,
+  });
+  connection.dispatchMessage({ type: "playerStateChanged", inWorld: false });
+  unsubscribe();
+  connection.dispatchMessage({ type: "playerStateChanged", inWorld: true, gameMode: "survival" });
+  assert.deepEqual(states, [
+    { inWorld: true, gameMode: "creative", creative: true, spectator: false },
+    { inWorld: false, gameMode: undefined, creative: false, spectator: false },
+  ]);
+});
+
+test("a failing player-state listener does not starve the others", () => {
+  const connection = new BridgeConnection();
+  const seen: Array<Record<string, any>> = [];
+  connection.onPlayerStateChanged(() => {
+    throw new Error("boom");
+  });
+  connection.onPlayerStateChanged((state) => seen.push(state));
+  assert.doesNotThrow(() => {
+    connection.dispatchMessage({ type: "playerStateChanged", inWorld: false });
+  });
+  assert.equal(seen.length, 1);
+});
