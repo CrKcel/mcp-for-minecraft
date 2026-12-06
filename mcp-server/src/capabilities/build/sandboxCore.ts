@@ -37,12 +37,28 @@ function getDslSource(): string | null {
   return dslSource;
 }
 
+export interface PartSummary {
+  blocks: number;
+  nonAir: number;
+  dataOps: number;
+  entityOps: number;
+  bbox: Bounds | null;
+}
+
+export interface SandboxModule {
+  name: string;
+  code: string;
+}
+
 export interface SandboxOptions {
   player: PlayerState;
   palette: Palette;
   anchor?: [number, number, number];
   world?: WorldSample | null;
   prefabs?: Record<string, PrefabData> | null;
+  params?: Record<string, unknown> | null;
+  prelude?: string;
+  modules?: SandboxModule[];
   timeoutMs?: number;
   maxOps?: number;
   autoState?: boolean;
@@ -71,6 +87,10 @@ export interface SandboxResult {
   playerBlock: [number, number, number];
   stats: SandboxStats;
   meta?: unknown;
+  marks?: Record<string, unknown>;
+  parts?: Record<string, PartSummary>;
+  partOverwrites?: Record<string, number>;
+  opPartMap?: { table: string[]; indices: number[] };
   autoState?: AutoStateStats;
   error?: string;
   errorLocation?: string;
@@ -114,6 +134,7 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   const anchor = options.anchor ?? null;
   const world = options.world ?? null;
   const prefabs = options.prefabs ?? null;
+  const params = options.params ?? {};
   if (world?.terrain) {
     validateTerrainSample(world.terrain);
   }
@@ -123,6 +144,7 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
       `globalThis.__anchor = ${JSON.stringify(anchor)};` +
       `globalThis.__world = ${JSON.stringify(world)};` +
       `globalThis.__prefabs = ${JSON.stringify(prefabs)};` +
+      `globalThis.__params = ${JSON.stringify(params)};` +
       `globalThis.__maxOps = ${maxOps};`,
     context,
     { timeout: 5000 },
@@ -137,20 +159,51 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
   }
   vm.runInContext(dsl, context, { timeout: 5000, filename: "dsl.iife.js" });
 
-  let scriptError: string | null = null;
-  let scriptStack: string | null = null;
-  let scriptLocation: string | null = null;
-  try {
-    vm.runInContext(code, context, { timeout, filename: "build.js" });
-  } catch (error) {
+  const errState: { error: string | null; stack: string | null; location: string | null } = {
+    error: null,
+    stack: null,
+    location: null,
+  };
+  const deadline = Date.now() + timeout;
+  const remainingTimeout = (): number => Math.max(1, deadline - Date.now());
+  const captureError = (error: unknown, filename: string, lineOffset: number): void => {
     const caught = error as Error;
-    scriptError = caught?.message ? String(caught.message) : String(error);
-    scriptStack = typeof caught?.stack === "string" ? caught.stack : null;
-    if (scriptStack) {
-      const match = scriptStack.match(/build\.js:(\d+):(\d+)/);
+    errState.error = caught?.message ? String(caught.message) : String(error);
+    errState.stack = typeof caught?.stack === "string" ? caught.stack : null;
+    if (errState.stack) {
+      const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = errState.stack.match(new RegExp(`${escaped}:(\\d+):(\\d+)`));
       if (match) {
-        scriptLocation = `build.js:${match[1]}:${match[2]}`;
+        const line = Math.max(1, Number(match[1]) - lineOffset);
+        errState.location = `${filename}:${line}:${match[2]}`;
       }
+    }
+  };
+  if (options.modules && options.modules.length > 0) {
+    if (options.prelude && options.prelude.trim().length > 0) {
+      try {
+        vm.runInContext(options.prelude, context, { timeout: remainingTimeout(), filename: "prelude.js" });
+      } catch (error) {
+        captureError(error, "prelude.js", 0);
+      }
+    }
+    if (!errState.error) {
+      for (const mod of options.modules) {
+        const filename = `module:${mod.name}.js`;
+        try {
+          vm.runInContext(`__mcpSetModule(${JSON.stringify(mod.name)});`, context, { timeout: 1000 });
+          vm.runInContext(`{\n${mod.code}\n}`, context, { timeout: remainingTimeout(), filename });
+        } catch (error) {
+          captureError(error, filename, 1);
+          break;
+        }
+      }
+    }
+  } else {
+    try {
+      vm.runInContext(code, context, { timeout, filename: "build.js" });
+    } catch (error) {
+      captureError(error, "build.js", 0);
     }
   }
 
@@ -159,10 +212,10 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
     const extractTimeout = Math.min(30000, Math.max(5000, Math.ceil(maxOps / 100000) * 1000));
     json = vm.runInContext("__mcpExtract()", context, { timeout: extractTimeout }) as string;
   } catch (extractError) {
-    if (scriptError) {
-      const error = new Error(scriptError);
-      if (scriptStack) {
-        error.stack = scriptStack;
+    if (errState.error) {
+      const error = new Error(errState.error);
+      if (errState.stack) {
+        error.stack = errState.stack;
       }
       throw error;
     }
@@ -246,13 +299,13 @@ export function runBuildScriptInline(code: string, options: SandboxOptions): San
     repairBoundary: options.repairBoundary,
     bbox: parsed.bbox,
   });
-  if (scriptError) {
-    parsed.error = scriptError;
-    if (scriptLocation) {
-      parsed.errorLocation = scriptLocation;
+  if (errState.error) {
+    parsed.error = errState.error;
+    if (errState.location) {
+      parsed.errorLocation = errState.location;
     }
-    if (scriptStack) {
-      parsed.errorStack = scriptStack.split("\n").slice(0, 8).join("\n");
+    if (errState.stack) {
+      parsed.errorStack = errState.stack.split("\n").slice(0, 8).join("\n");
     }
   }
   return parsed;

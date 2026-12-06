@@ -37,6 +37,7 @@ export interface JobPayload {
   ops: Op[];
   dataOps: DataOp[];
   entityOps: EntityOp[];
+  removeEntities?: string[];
 }
 
 export interface Bounds {

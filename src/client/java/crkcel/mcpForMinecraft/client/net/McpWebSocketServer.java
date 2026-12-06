@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class McpWebSocketServer extends WebSocketServer {
     public static final int DEFAULT_PORT = 25585;
-    public static final int PROTOCOL = 17;
+    public static final int PROTOCOL = 18;
     private static final Logger LOGGER = LoggerFactory.getLogger("mcp-for-minecraft/ws");
 
     private final Set<WebSocket> authenticated = ConcurrentHashMap.newKeySet();
@@ -110,6 +110,7 @@ public final class McpWebSocketServer extends WebSocketServer {
         JsonObject capabilities = new JsonObject();
         capabilities.addProperty("dataOps", true);
         capabilities.addProperty("entityOps", true);
+        capabilities.addProperty("entityRemove", true);
         capabilities.addProperty("multiView", true);
         capabilities.addProperty("terrainQuery", true);
         capabilities.addProperty("spaceQuery", true);

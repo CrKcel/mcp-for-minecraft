@@ -29,7 +29,7 @@ public final class JobExecutor implements JobStatus {
             String jobId, String strategy, int total, int placed, int skipped, long millis, String note,
             BlockPos origin, JobBounds bounds,
             Map<String, Integer> skipReasons, List<SkipSample> skippedSamples, int unverified,
-            int dataApplied, int entitiesApplied,
+            int dataApplied, int entitiesApplied, int entitiesRemoved, List<UUID> spawnedEntities,
             List<String> warnings,
             boolean undoAvailable, int undoDepth, JobBounds undoBbox) {
     }
@@ -88,6 +88,8 @@ public final class JobExecutor implements JobStatus {
     private int blockSkipped;
     private int dataApplied;
     private int entitiesApplied;
+    private int entitiesRemoved;
+    private final List<UUID> spawnedEntityUuids = new ArrayList<>();
     private int settleTicks;
     private int skipped;
     private int unverified;
@@ -293,7 +295,8 @@ public final class JobExecutor implements JobStatus {
                     && index.value >= job.ops().size()
                     && beIndex.value >= job.beRestores().size();
         }
-        return index.value >= job.ops().size()
+        return removeIndex.value >= job.removeEntities().size()
+                && index.value >= job.ops().size()
                 && settleTicks <= 0
                 && dataIndex.value >= job.dataOps().size()
                 && entityIndex.value >= job.entityOps().size();
@@ -335,6 +338,8 @@ public final class JobExecutor implements JobStatus {
         blockSkipped = 0;
         dataApplied = 0;
         entitiesApplied = 0;
+        entitiesRemoved = 0;
+        spawnedEntityUuids.clear();
         skipped = 0;
         unverified = 0;
         cancelled = false;
@@ -373,7 +378,9 @@ public final class JobExecutor implements JobStatus {
             }
             return;
         }
-        if (index.value < job.ops().size()) {
+        if (removeIndex.value < job.removeEntities().size()) {
+            stepRemoveEntities();
+        } else if (index.value < job.ops().size()) {
             stepBlocks();
         } else if (settleTicks > 0) {
             settleTicks--;
@@ -480,14 +487,22 @@ public final class JobExecutor implements JobStatus {
                     if (skippedNow < 0) {
                         return;
                     }
-                    entitiesApplied += Math.max(0, size - skippedNow);
+                    int removedNow = Math.max(0, size - skippedNow);
+                    if (current.undo()) {
+                        entitiesApplied += removedNow;
+                    } else {
+                        entitiesRemoved += removedNow;
+                    }
                     if (result != null) {
                         unverified += Math.max(0, result.unverified());
                         skipStats.merge(result);
                         addRuntimeNote(result.note());
-                        if (!current.undo() && activeJournal != null) {
+                        if (!current.undo()) {
                             for (UUID uuid : result.spawnedEntities()) {
-                                activeJournal.recordEntity(uuid);
+                                spawnedEntityUuids.add(uuid);
+                                if (activeJournal != null) {
+                                    activeJournal.recordEntity(uuid);
+                                }
                             }
                         }
                     }
@@ -502,7 +517,12 @@ public final class JobExecutor implements JobStatus {
                     if (skippedNow < 0) {
                         return;
                     }
-                    entitiesApplied += Math.max(0, size - skippedNow);
+                    int removedNow = Math.max(0, size - skippedNow);
+                    if (current.undo()) {
+                        entitiesApplied += removedNow;
+                    } else {
+                        entitiesRemoved += removedNow;
+                    }
                     if (result != null) {
                         skipStats.merge(result);
                         addRuntimeNote(result.note());
@@ -635,6 +655,8 @@ public final class JobExecutor implements JobStatus {
         int unverifiedCount = unverified;
         int dataAppliedCount = dataApplied;
         int entitiesAppliedCount = entitiesApplied;
+        int entitiesRemovedCount = entitiesRemoved;
+        List<UUID> spawnedSnapshot = List.copyOf(spawnedEntityUuids);
         String dimension = job.dimension();
 
         if (job.undo()) {
@@ -729,6 +751,8 @@ public final class JobExecutor implements JobStatus {
                 unverifiedCount,
                 dataAppliedCount,
                 entitiesAppliedCount,
+                entitiesRemovedCount,
+                spawnedSnapshot,
                 warnings,
                 !history.isEmpty(),
                 depth,
@@ -930,6 +954,8 @@ public final class JobExecutor implements JobStatus {
         blockSkipped = 0;
         dataApplied = 0;
         entitiesApplied = 0;
+        entitiesRemoved = 0;
+        spawnedEntityUuids.clear();
         settleTicks = 0;
         skipStats.clear();
         runtimeWarnings.clear();

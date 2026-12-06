@@ -10,6 +10,7 @@ export interface PackedChunk {
   ops: Array<[number, number, number, number]>;
   dataOps?: DataOp[];
   entityOps?: EntityOp[];
+  removeEntities?: string[];
 }
 
 /** Packs positions + a per-chunk block dictionary to cut wire size. */
@@ -38,6 +39,7 @@ export function packJobChunks(
   dataOps: DataOp[],
   entityOps: EntityOp[],
   chunkSize = 4000,
+  removeEntities?: string[],
 ): PackedChunk[] {
   const chunks: PackedChunk[] = [];
   const step = Math.max(1, Math.floor(chunkSize));
@@ -55,6 +57,9 @@ export function packJobChunks(
   }
   if (entityOps.length > 0) {
     last.entityOps = entityOps;
+  }
+  if (removeEntities && removeEntities.length > 0) {
+    last.removeEntities = removeEntities;
   }
   return chunks;
 }

@@ -2,7 +2,7 @@ import type { ModClient } from "../../core/modClient.js";
 import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { textResult } from "../../shared/toolResults.js";
 
-export const SCRIPT_CHEAT_SHEET = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world (with worldSample), rng/noise2/noise3/fbm2, THREE (three.js core).
+export const SCRIPT_CHEAT_SHEET = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world (with worldSample), params (project params), rng/noise2/noise3/fbm2, THREE (three.js core).
 Coordinates are absolute block integers; b.origin() is the anchor (default: player block at script start).
 Layout-dependent states (stair shape, fence/wall/pane connections) are filled automatically after the script.
 Vectors: b.at(x,y,z), .add(dx,dy,dz), .above/.below(n), .north/.south/.east/.west(n).
@@ -27,7 +27,7 @@ Example:
 
 Call get_scripting_guide for the full reference (every helper, options, materials, decorations, three.js).`;
 
-export const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world, rng/noise2/noise3/fbm2, THREE (three.js core).
+export const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world, params (read-only project params), rng/noise2/noise3/fbm2, THREE (three.js core).
 
 Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
 player's block position at script start when no anchor is given. player.block is always the player's
@@ -232,7 +232,23 @@ Terrain Coupling, Remodeling & Prefabs:
   world.analyzeStructure(from?, to?) // floors, facade planes, bbox
   world.terrainLayers(x, z)          // multi-layer surfaces when worldSample.terrain.includeLayers:true
   b.prefabs() / b.prefab(name) / b.placePrefab(name, pos, {rotate?, mirror?, anchor?:"corner"|"center", replace?})
-  // run_build_script options: repairBoundary:true, previewDiff:"highlight"|"only", previewClip:{axis,min?,max?}, prefabs:{name:path}`;
+  // run_build_script options: repairBoundary:true, previewDiff:"highlight"|"only", previewClip:{axis,min?,max?}, prefabs:{name:path}
+
+Iterative Build Projects (stateful multi-turn builds, persisted on disk):
+  Pass project:"<id>" to run_build_script to work in revisions instead of stateless one-shot scripts:
+  - action:"iterate" (default): merge params/prelude/modules (only send changed modules; null deletes a module),
+    compile all enabled modules in order, save a new immutable rev, and preview/dryRun/place/export.
+  - Cross-module anchors & parts:
+      params.<key>                         // read-only shared parameters
+      b.mark(name, posOrJson) / b.mark(name) / b.marks()  // Vec marks re-hydrate as Vec for .add()/.above()
+      b.part(subName, fn)                  // attribute sub-components (e.g. "roof/dormer") & detect partOverwrites
+  - Revision diff & baselines:
+      baseline:"v1-shell"                  // tag current/target rev; action:"baseline" to tag later
+      compareTo:"applied"|"previous"|rev|"baseline" + previewDiff:"highlight"|"only"
+      onlyModules:["shell","roof"]         // isolate specific modules in mode:"preview"
+      action:"inspect" (includeCode:true or module:"roof") | action:"diff" | action:"checkout"
+      action:"apply" (incremental diff sync: restores removed blocks to pre-build world baseline & removes stale entities)
+      action:"teardown" (restores entire site to world baseline & removes tracked entities) | action:"list" | action:"delete"`;
 
 export function guideToolDefinitions(_mod: ModClient): ToolDefinition[] {
   return [

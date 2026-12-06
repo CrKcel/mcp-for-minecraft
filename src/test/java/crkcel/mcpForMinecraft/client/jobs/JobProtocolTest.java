@@ -2,12 +2,14 @@ package crkcel.mcpForMinecraft.client.jobs;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import crkcel.mcpForMinecraft.client.net.McpWebSocketServer;
 import net.minecraft.core.BlockPos;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -81,5 +83,27 @@ class JobProtocolTest {
         JobProtocol.addSkipStats(target, null, null, 0);
         assertEquals(0, target.getAsJsonObject("skipReasons").size());
         assertEquals(0, target.getAsJsonArray("skippedSamples").size());
+    }
+
+    @Test
+    void buildJobTotalUnitsIncludesRemoveEntitiesAndProtocolIs18() {
+        assertEquals(18, McpWebSocketServer.PROTOCOL);
+        UUID id1 = UUID.randomUUID();
+        UUID id2 = UUID.randomUUID();
+        BuildJob job = new BuildJob(
+                "j_1",
+                "minecraft:overworld",
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(id1, id2),
+                List.of(),
+                false,
+                null,
+                null,
+                null,
+                0L);
+        assertEquals(2, job.totalUnits());
+        assertEquals(List.of(id1, id2), job.removeEntities());
     }
 }

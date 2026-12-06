@@ -61,6 +61,12 @@ public final class JobProtocol implements JobExecutor.Listener {
         done.addProperty("skipped", outcome.skipped());
         done.addProperty("dataApplied", outcome.dataApplied());
         done.addProperty("entitiesApplied", outcome.entitiesApplied());
+        done.addProperty("entitiesRemoved", outcome.entitiesRemoved());
+        if (outcome.spawnedEntities() != null && !outcome.spawnedEntities().isEmpty()) {
+            JsonArray spawned = new JsonArray();
+            outcome.spawnedEntities().forEach(uuid -> spawned.add(uuid.toString()));
+            done.add("spawnedEntities", spawned);
+        }
         done.addProperty("millis", outcome.millis());
         if (outcome.note() != null) {
             done.addProperty("note", outcome.note());

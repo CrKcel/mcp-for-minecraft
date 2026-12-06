@@ -70,6 +70,7 @@ export interface PlayerState {
   supports?: {
     dataOps?: boolean;
     entityOps?: boolean;
+    entityRemove?: boolean;
     multiView?: boolean;
     terrainQuery?: boolean;
     spaceQuery?: boolean;
@@ -466,6 +467,8 @@ export interface JobResult {
   dataApplied?: number;
   requestedEntities?: number;
   entitiesApplied?: number;
+  entitiesRemoved?: number;
+  spawnedEntities?: string[];
   decorSkipped?: number;
   safety?: JobSafety | null;
   note?: string;

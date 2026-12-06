@@ -7,21 +7,60 @@ import { deliverBuildResult } from "./delivery.js";
 import { fetchWorldSample } from "./worldSample.js";
 import { loadPrefabFile } from "./prefab.js";
 import type { PrefabData } from "../../core/domain.js";
+import { ProjectService } from "./project/service.js";
+
+const modulePatchSchema = z.union([
+  z.string(),
+  z.object({
+    code: z.string().optional(),
+    enabled: z.boolean().optional(),
+    order: z.number().int().optional(),
+  }),
+  z.null(),
+]);
 
 export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
+  const projectService = new ProjectService();
   return [
   defineTool({
     name: "run_build_script",
     title: "Run building script",
     audience: "creative",
-    summary: "Place blocks by writing a JavaScript build script (dryRun / preview / export modes).",
+    summary: "Run one-shot or stateful modular JS build scripts with revisions, baselines, diff previews, and incremental world sync.",
     description:
-      "Place blocks, decorations, or terrain edits using a JavaScript build script. " +
-      "Globals: b (builder), mat, palette, player, world (with worldSample), rng/noise2/noise3/fbm2, THREE. " +
-      "Call get_scripting_guide for the full DSL reference. " +
-      "Supports place (default), dryRun, preview (PNG), and export (.litematic) modes.",
+      "Place, preview, dry-run, or export Minecraft builds using JavaScript (globals: b, mat, palette, player, world, params, rng/noise2/noise3/fbm2, THREE; see get_scripting_guide). " +
+      "Pass 'project' for stateful multi-turn builds with named modules, revisions, baselines, diff previews, and baseline-restoring incremental world sync.",
     inputSchema: {
-      script: z.string().describe("JavaScript build script"),
+      script: z.string().optional().describe("JavaScript build script (required without project; updates 'main' module when project is set)"),
+      project: z.string().optional().describe("Project id for stateful iterative builds (persisted on disk)"),
+      action: z
+        .enum(["iterate", "apply", "inspect", "checkout", "baseline", "diff", "teardown", "list", "delete"])
+        .optional()
+        .describe("Project action (default iterate when project is set; list does not require project)"),
+      params: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe("Project params merged into global params (null deletes a key)"),
+      replaceParams: z.boolean().optional().describe("Replace project params instead of merging (default false)"),
+      prelude: z.string().optional().describe("Shared JS prelude executed before all project modules"),
+      modules: z
+        .record(z.string(), modulePatchSchema)
+        .optional()
+        .describe("Named project modules to add/update/toggle/order (null deletes a module)"),
+      note: z.string().optional().describe("Revision note describing this iteration"),
+      rev: z.number().int().min(1).optional().describe("Target revision number (apply/inspect/checkout/baseline/diff)"),
+      fromRev: z.number().int().min(1).optional().describe("Base revision to branch from in iterate (default headRev)"),
+      baseline: z.string().optional().describe("Named baseline tag to set (iterate/baseline) or target (checkout/apply/inspect)"),
+      compareTo: z
+        .union([z.number().int().min(1), z.string()])
+        .optional()
+        .describe('Diff/preview comparison target: "applied", "previous", revision number, or baseline name'),
+      onlyModules: z
+        .array(z.string())
+        .optional()
+        .describe('Filter mode:"preview" output to specific module names'),
+      module: z.string().optional().describe('Specific module name to include code for in action:"inspect"'),
+      includeCode: z.boolean().optional().describe('Include full module and prelude source in action:"inspect" (default false)'),
       mode: z
         .enum(["place", "dryRun", "preview", "export"])
         .optional()
@@ -187,9 +226,18 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
     },
     async handler(args) {
       try {
+        if (args.action === "list" || args.action === "inspect" || args.action === "baseline" || args.action === "delete") {
+          return await projectService.handle(mod, args);
+        }
         const notReady = await ensureUsable(mod);
         if (notReady) {
           return errorResult(notReady);
+        }
+        if (args.project !== undefined || args.action !== undefined) {
+          return await projectService.handle(mod, args);
+        }
+        if (!args.script) {
+          return errorResult("Missing 'script' (or pass 'project' for stateful iterative builds).");
         }
         const mode = args.mode ?? "place";
         const wantsPreview = mode === "preview";

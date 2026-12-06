@@ -15,10 +15,10 @@
 
 ## 通信与协议
 
-- **角色与版本**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。当前协议版本 `PROTOCOL = 17`。
-- **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`，随后立即向该连接推送初始 `playerStateChanged`；未握手的连接只接受 `hello`，其余直接关闭。`capabilities` 声明 `dataOps`/`entityOps`/`multiView`/`terrainQuery`/`spaceQuery`/`survival`/`session`/`events`/`chat`。
+- **角色与版本**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。当前协议版本 `PROTOCOL = 18`。
+- **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`，随后立即向该连接推送初始 `playerStateChanged`；未握手的连接只接受 `hello`，其余直接关闭。`capabilities` 声明 `dataOps`/`entityOps`/`entityRemove`/`multiView`/`terrainQuery`/`spaceQuery`/`survival`/`session`/`events`/`chat`。
 - **请求-响应**：请求携带 `requestId`，mod 原样回传，server 侧用 pending map + 超时（默认 15s）关联；错误（含未知消息类型）统一返回 `{type:"error", requestId, code, message}`。
-- **job 分帧流**：方块 op 压缩为 `blockTable` + `[x,y,z,index]` 整数数组，每帧最多 4000 个 op，`dataOps`/`entityOps` 附在最后一帧。mod 侧 `JobIngestion` 累积并校验上限（方块实体 ≤ 2000、实体 ≤ 512、单条 SNBT ≤ 8192 字符），经 `JobSafety` 后提交 `JobExecutor`。
+- **job 分帧流**：方块 op 压缩为 `blockTable` + `[x,y,z,index]` 整数数组，每帧最多 4000 个 op，`dataOps`/`entityOps`/`removeEntities`（UUID 字符串列表，上限 512）附在最后一帧。mod 侧 `JobIngestion` 累积并校验上限（方块实体 ≤ 2000、实体/移除实体 ≤ 512、单条 SNBT ≤ 8192 字符），经 `JobSafety` 后提交 `JobExecutor`；普通 build job 按 `removeEntities` → `ops` → `dataOps` → `entityOps` 顺序执行，完成时在 `jobDone` 中回报 `entitiesRemoved` 与 `spawnedEntities`（UUID 列表）。
 - **推送消息**（无 `requestId`）：`jobQueued`/`jobAccepted`/`progress`/`jobDone`/`jobError`/`undoDone` 交给 `JobTracker`；`event` 交给 `EventHub`；`playerStateChanged` 交给渐进式披露控制器。
 - **消息 type**：`playerState`|`status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、`worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
 - **连接健壮性**：server 每 15s 发 ping 探测半开连接（mod 侧 `setConnectionLostTimeout(30)`）；断线后按 1s→30s 指数退避重连，不重放已发请求。bridge 断开时 mod 停止在途工作但保留撤销栈与任务历史，离开世界才清空。
@@ -99,6 +99,10 @@ mod 按 WebSocket 连接隔离订阅配置并定向推送事件（多客户端�
 - **高级建造原语**：除基础形体/构件/细节与 three.js 体素化外，DSL 内置可组合高度场管线（`b.heightfield`）、3D SDF 布尔运算与隧道开挖（`b.sdf.*`/`b.carveTunnel`）、地形贴合与旧建筑改造（`b.foundation`/`b.onSurface`/`b.drapePath`/`b.retheme`/`b.cutOpening`/`world.selectConnected`/`world.analyzeStructure`），以及本地 `.nbt`/`.litematic` 预制件导入（`prefabs` + `b.placePrefab`）。
 - **host 侧校验与自动状态求解**：脚本结束后按调色板 schema 严格校验方块 id 与属性（错误直接带坐标抛出），再运行状态求解器补全楼梯 `shape` 与栅栏/墙/玻璃板/铁栏杆/栅栏门连接（仅补缺失属性，不覆盖显式值，`autoState:false` 可关）。开启 `repairBoundary:true`（需 `worldSample.blocks`）还会顺带修复编辑区外 1 格邻居的连接态。
 - **调色板缓存**：mod 进世界后从注册表与资源包图集构建调色板并缓存到 `config/mcp-for-minecraft/palette.json`，MCP server 侧另有 10 分钟内存缓存。
+- **状态化迭代工程（`project` 模式）**：向 `run_build_script` 传入 `project` 即进入多轮迭代工程管线（默认持久化到 `~/.mcp-for-minecraft/projects/`，可用 `MCP_MC_PROJECTS_DIR` 覆盖）：
+  - 支持共享只读 `params`、`prelude`、有序命名 `modules`（每次迭代仅传修改的模块）以及跨模块锚点 `b.mark()` 与构件归属 `b.part()`；
+  - 每次成功编译生成不可变修订版本 `rev`，支持命名 `baseline`、`checkout`、`diff`、`inspect`（含源码读取）及版本间差异预览（`compareTo` + `previewDiff` + `onlyModules`）；
+  - 首次落地与包围盒扩展时自动采样施工前世界方块作为 `worldBaseline`；增量同步（`place` / `apply`）与一键拆除（`teardown`）仅发送变更方块，并将旧版移除的坐标恢复为原始世界基线方块，同时经 `PROTOCOL = 18` 的 `removeEntities` / `spawnedEntities` 精准清理旧装饰实体。
 
 ### 装饰约束
 
@@ -143,6 +147,7 @@ mod 按 WebSocket 连接隔离订阅配置并定向推送事件（多客户端�
 | `MCP_MC_EAGER` | 未设置 | `1`/`true` 时启动即全量启用工具且不再随状态切换 |
 | `MCP_MC_SANDBOX_MAX_MB` | `768` | 沙箱 worker 堆上限（MB） |
 | `MCP_MC_SANDBOX_INLINE` | 未设置 | `1` 时在当前线程运行沙箱（仅调试，无堆隔离） |
+| `MCP_MC_PROJECTS_DIR` | `~/.mcp-for-minecraft/projects` | 状态化建筑工程（`project` 模式）的持久化存储目录 |
 
 ## CI / CD
 

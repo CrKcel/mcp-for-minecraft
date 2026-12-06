@@ -257,6 +257,22 @@ export function renderIsometric(ops: Op[], palette: Palette, options: PreviewOpt
       volume.set(key, op);
     }
   }
+  if (diffMode !== "none" && options.beforeOps) {
+    for (const [key, prevBlock] of beforeMap) {
+      if (occupiedKeys.has(key)) {
+        continue;
+      }
+      diffStats.removed++;
+      diffKindByKey.set(key, "removed");
+      const [xs, ys, zs] = key.split(",");
+      const x = Number(xs);
+      const y = Number(ys);
+      const z = Number(zs);
+      if (inFocus(x, y, z)) {
+        removedVolume.set(key, { x, y, z, block: prevBlock });
+      }
+    }
+  }
   if (diffMode !== "only") {
     for (const op of options.contextOps ?? []) {
       if (isAirBlock(op.block) || !inFocus(op.x, op.y, op.z)) {

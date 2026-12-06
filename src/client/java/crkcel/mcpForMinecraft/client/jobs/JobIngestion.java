@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -88,7 +89,10 @@ public final class JobIngestion {
             return;
         }
         String commandRequestId = Responses.requestId(message);
-        if (snapshot.ops().isEmpty() && snapshot.dataOps().isEmpty() && snapshot.entityOps().isEmpty()) {
+        if (snapshot.ops().isEmpty()
+                && snapshot.dataOps().isEmpty()
+                && snapshot.entityOps().isEmpty()
+                && snapshot.removeEntities().isEmpty()) {
             JsonObject error = Responses.error(commandRequestId, "empty_job", "empty job");
             error.addProperty("jobId", jobId);
             server.send(connection, error);
@@ -108,23 +112,42 @@ public final class JobIngestion {
             server.send(connection, error);
             return;
         }
+        if (snapshot.removeEntities().size() > MAX_ENTITY_OPS) {
+            JsonObject error = Responses.error(
+                    commandRequestId, "too_many_remove_entities", "more than " + MAX_ENTITY_OPS + " entity removals");
+            error.addProperty("jobId", jobId);
+            server.send(connection, error);
+            return;
+        }
         List<JsonObject> rawOps = snapshot.ops();
         List<JsonObject> rawDataOps = snapshot.dataOps();
         List<JsonObject> rawEntityOps = snapshot.entityOps();
+        List<String> rawRemoveEntities = snapshot.removeEntities();
         BlockPos origin = snapshot.origin();
         mc.execute(() -> {
             ResolvedJob resolved = resolveJob(rawOps, rawDataOps, rawEntityOps);
             List<ResolvedOp> ops = resolved.ops();
             List<ResolvedDataOp> dataOps = resolved.dataOps();
             List<ResolvedEntityOp> entityOps = resolved.entityOps();
+            List<UUID> removeEntities = new ArrayList<>(rawRemoveEntities.size());
+            int invalidEntities = resolved.invalidEntities();
+            List<String> invalidEntitySamples = new ArrayList<>(resolved.invalidEntitySamples());
+            for (String rawUuid : rawRemoveEntities) {
+                try {
+                    removeEntities.add(UUID.fromString(rawUuid));
+                } catch (IllegalArgumentException e) {
+                    invalidEntities++;
+                    if (invalidEntitySamples.size() < MAX_INVALID_REPORTED) {
+                        invalidEntitySamples.add("invalid removeEntity UUID: " + rawUuid);
+                    }
+                }
+            }
             int invalid = resolved.invalid();
             List<String> invalidSamples = resolved.invalidSamples();
             int invalidData = resolved.invalidData();
             List<String> invalidDataSamples = resolved.invalidDataSamples();
-            int invalidEntities = resolved.invalidEntities();
-            List<String> invalidEntitySamples = resolved.invalidEntitySamples();
 
-            if (ops.isEmpty() && dataOps.isEmpty() && entityOps.isEmpty()) {
+            if (ops.isEmpty() && dataOps.isEmpty() && entityOps.isEmpty() && removeEntities.isEmpty()) {
                 JsonObject error = Responses.error(
                         commandRequestId, "invalid_job", "no valid blocks or decorations in job");
                 error.addProperty("jobId", jobId);
@@ -133,7 +156,9 @@ public final class JobIngestion {
             }
 
             PlacementStrategy detected = StrategyDetector.detect(mc);
-            if (!entityOps.isEmpty() && detected != null && "command".equals(detected.id())) {
+            if ((!entityOps.isEmpty() || !removeEntities.isEmpty())
+                    && detected != null
+                    && "command".equals(detected.id())) {
                 JsonObject error = Responses.error(
                         commandRequestId,
                         "entity_unsupported_command",
@@ -145,13 +170,14 @@ public final class JobIngestion {
 
             JobBounds bounds = JobBounds.ofDecor(ops, dataOps, entityOps);
             JobSafety safety = JobSafety.inspect(mc, ops, entityOps, bounds);
-            int total = ops.size() + dataOps.size() + entityOps.size();
+            int total = ops.size() + dataOps.size() + entityOps.size() + removeEntities.size();
             JsonObject queued = new JsonObject();
             queued.addProperty("type", "jobQueued");
             queued.addProperty("jobId", jobId);
             queued.addProperty("total", total);
             queued.addProperty("dataTotal", dataOps.size());
             queued.addProperty("entityTotal", entityOps.size());
+            queued.addProperty("removeEntityTotal", removeEntities.size());
             queued.addProperty("invalid", invalid);
             queued.addProperty("invalidData", invalidData);
             queued.addProperty("invalidEntities", invalidEntities);
@@ -176,7 +202,7 @@ public final class JobIngestion {
                     ops,
                     dataOps,
                     entityOps,
-                    List.of(),
+                    removeEntities,
                     List.of(),
                     false,
                     origin,
@@ -330,6 +356,9 @@ public final class JobIngestion {
         if (message.has("entityOps") && message.get("entityOps").isJsonArray()) {
             pending.addEntityOps(message.getAsJsonArray("entityOps"));
         }
+        if (message.has("removeEntities") && message.get("removeEntities").isJsonArray()) {
+            pending.addRemoveEntities(message.getAsJsonArray("removeEntities"));
+        }
         pending.touch();
         boolean last = message.has("last") && message.get("last").getAsBoolean();
         if (!last) {
@@ -479,12 +508,14 @@ public final class JobIngestion {
                 List<JsonObject> ops,
                 List<JsonObject> dataOps,
                 List<JsonObject> entityOps,
+                List<String> removeEntities,
                 BlockPos origin) {
         }
 
         private final List<JsonObject> ops = new ArrayList<>();
         private final List<JsonObject> dataOps = new ArrayList<>();
         private final List<JsonObject> entityOps = new ArrayList<>();
+        private final List<String> removeEntities = new ArrayList<>();
         private BlockPos origin;
         private long lastSeen = System.currentTimeMillis();
 
@@ -492,6 +523,7 @@ public final class JobIngestion {
             ops.clear();
             dataOps.clear();
             entityOps.clear();
+            removeEntities.clear();
             origin = null;
             lastSeen = System.currentTimeMillis();
         }
@@ -545,6 +577,20 @@ public final class JobIngestion {
             lastSeen = System.currentTimeMillis();
         }
 
+        synchronized void addRemoveEntities(JsonArray array) {
+            for (int i = 0; i < array.size(); i++) {
+                try {
+                    String uuid = array.get(i).getAsString();
+                    if (uuid != null && !uuid.isBlank()) {
+                        removeEntities.add(uuid);
+                    }
+                } catch (RuntimeException e) {
+                    // One malformed entry must not poison the whole streamed frame.
+                }
+            }
+            lastSeen = System.currentTimeMillis();
+        }
+
         synchronized void setOriginIfAbsent(BlockPos pos) {
             if (origin == null) {
                 origin = pos;
@@ -564,10 +610,12 @@ public final class JobIngestion {
                     List.copyOf(ops),
                     List.copyOf(dataOps),
                     List.copyOf(entityOps),
+                    List.copyOf(removeEntities),
                     origin);
             ops.clear();
             dataOps.clear();
             entityOps.clear();
+            removeEntities.clear();
             origin = null;
             return snapshot;
         }

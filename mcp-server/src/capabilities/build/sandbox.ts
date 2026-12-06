@@ -1,13 +1,15 @@
 import { Worker } from "node:worker_threads";
 import {
   runBuildScriptInline,
+  type PartSummary,
+  type SandboxModule,
   type SandboxOptions,
   type SandboxResult,
   type SandboxStats,
 } from "./sandboxCore.js";
 
 export { runBuildScriptInline };
-export type { SandboxOptions, SandboxResult, SandboxStats };
+export type { PartSummary, SandboxModule, SandboxOptions, SandboxResult, SandboxStats };
 
 interface WorkerReply {
   ok: boolean;

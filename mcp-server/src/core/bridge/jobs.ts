@@ -100,6 +100,7 @@ export class JobTracker implements BridgeEventHandler {
       ops: packed.ops,
       ...(packed.dataOps ? { dataOps: packed.dataOps } : {}),
       ...(packed.entityOps ? { entityOps: packed.entityOps } : {}),
+      ...(packed.removeEntities ? { removeEntities: packed.removeEntities } : {}),
     };
   }
 
@@ -181,6 +182,8 @@ export class JobTracker implements BridgeEventHandler {
             ...this.jobStateFields(job, {
               dataApplied: message.dataApplied ?? 0,
               entitiesApplied: message.entitiesApplied ?? 0,
+              entitiesRemoved: message.entitiesRemoved ?? 0,
+              spawnedEntities: Array.isArray(message.spawnedEntities) ? message.spawnedEntities : [],
               decorSkipped: message.decorSkipped ?? 0,
             }),
             note: message.note,
@@ -278,8 +281,9 @@ export class JobTracker implements BridgeEventHandler {
     const jobId = `j_${randomUUID().replace(/-/g, "").slice(0, 10)}`;
     const origin = meta?.origin ?? null;
     const bbox = meta?.bbox ?? null;
-    const chunks = packJobChunks(payload.ops, payload.dataOps, payload.entityOps, CHUNK_SIZE);
-    const total = payload.ops.length + payload.dataOps.length + payload.entityOps.length;
+    const removeEntities = payload.removeEntities ?? [];
+    const chunks = packJobChunks(payload.ops, payload.dataOps, payload.entityOps, CHUNK_SIZE, removeEntities);
+    const total = payload.ops.length + payload.dataOps.length + payload.entityOps.length + removeEntities.length;
     const job: JobState = { done: 0, total, origin, bbox };
     const completion = new Promise<JobResult>((resolve, reject) => {
       job.resolve = resolve;

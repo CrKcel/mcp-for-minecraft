@@ -9,7 +9,7 @@ import { renderIsometric, type PreviewClip, type PreviewDiffMode } from "./previ
 import type { SandboxResult } from "./sandbox.js";
 import { errorResult, textResult } from "../../shared/toolResults.js";
 import type { Op, Palette } from "../../core/domain.js";
-import type { BlockQueryResult, PlayerState } from "../../core/protocol.js";
+import type { BlockQueryResult, JobResult, PlayerState } from "../../core/protocol.js";
 import { autoStateHint, boundsFromCorners, compactToOps, decorSummary, expandBounds } from "./helpers.js";
 
 /** Writes a preview PNG to a temp file so clients without inline-image support can open it. */
@@ -45,11 +45,14 @@ interface BuildDeliveryOptions {
     context?: boolean;
     contextRadius?: number;
     diff?: PreviewDiffMode;
+    beforeOps?: Op[];
     clip?: PreviewClip;
   };
   jobTimeoutSeconds?: number;
   exportLitematic?: boolean;
   litematicName?: string;
+  removeEntities?: string[];
+  onJobDone?: (job: JobResult) => void;
   /** Full job details (samples, logs, worldSample) instead of the compact default. */
   verbose?: boolean;
   extraHints?: string[];
@@ -69,6 +72,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     jobTimeoutSeconds,
     exportLitematic,
     litematicName,
+    removeEntities,
+    onJobDone,
     verbose = false,
     extraHints = [],
     extraResponse = {},
@@ -149,7 +154,12 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       hint: "Fix the script error and retry.",
     });
   }
-  if (result.ops.length === 0 && result.dataOps.length === 0 && result.entityOps.length === 0) {
+  if (
+    result.ops.length === 0 &&
+    result.dataOps.length === 0 &&
+    result.entityOps.length === 0 &&
+    (!removeEntities || removeEntities.length === 0)
+  ) {
     const response: Record<string, unknown> = {
       ...extraResponse,
       message: "The script produced no blocks or decorations.",
@@ -235,6 +245,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       focus: previewFocus,
       contextOps,
       diffMode: preview.diff ?? "none",
+      beforeOps: preview.beforeOps,
       clip: preview.clip,
     });
     const previewFile = writePreviewFile(rendered.png, String(rendered.view));
@@ -424,7 +435,10 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     return textResult(attachHints(response, hints));
   }
 
-  if (player.strategy === "command" && result.entityOps.length > 0) {
+  if (
+    player.strategy === "command" &&
+    (result.entityOps.length > 0 || (removeEntities && removeEntities.length > 0))
+  ) {
     return errorResult(
       "Decoration entities (item frames, armor stands, paintings, …) require the direct singleplayer strategy. " +
         "Run the script in a singleplayer world, move the entity part to run_command /summon, " +
@@ -432,10 +446,18 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     );
   }
   const job = await mod.runJob(
-    { ops: result.ops, dataOps: result.dataOps, entityOps: result.entityOps },
+    {
+      ops: result.ops,
+      dataOps: result.dataOps,
+      entityOps: result.entityOps,
+      ...(removeEntities && removeEntities.length > 0 ? { removeEntities } : {}),
+    },
     (jobTimeoutSeconds ?? 120) * 1000,
     { origin: result.origin, bbox: result.bbox },
   );
+  if (job.status === "done" && onJobDone) {
+    onJobDone(job);
+  }
   const mergedWarnings = [...new Set([...warnings, ...(job.warnings ?? [])])];
   const invalidTotal = (job.invalid ?? 0) + (job.invalidData ?? 0) + (job.invalidEntities ?? 0);
   const response: Record<string, unknown> = {
