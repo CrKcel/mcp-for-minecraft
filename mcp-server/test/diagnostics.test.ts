@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { playerOverlap, summarizeOps } from "../src/capabilities/build/diagnostics.js";
+import { dryRunWarnings, playerOverlap, summarizeOps } from "../src/capabilities/build/diagnostics.js";
 import type { PlayerState } from "../src/core/protocol.js";
 
 const bbox = { minX: 0, minY: 64, minZ: 0, maxX: 10, maxY: 70, maxZ: 10 };
@@ -39,4 +39,15 @@ test("summarizeOps separates air and duplicate writes", () => {
   assert.equal(summary.air, 1);
   assert.equal(summary.distinct, 2);
   assert.equal(summary.duplicateWrites, 1);
+});
+
+test("dryRunWarnings suppresses player overlap warnings when ignorePlayerOverlap is true", () => {
+  const summary = summarizeOps([{ x: 5, y: 64, z: 5, block: "minecraft:air" }], 0, 0);
+  const overlap = playerOverlap(bbox, player(5, 64, 5), [{ x: 5, y: 64, z: 5, block: "minecraft:air" }]);
+
+  const survivalWarnings = dryRunWarnings(summary, overlap);
+  assert.equal(survivalWarnings.length, 2);
+
+  const creativeWarnings = dryRunWarnings(summary, overlap, { ignorePlayerOverlap: true });
+  assert.deepEqual(creativeWarnings, []);
 });

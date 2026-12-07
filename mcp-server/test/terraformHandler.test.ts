@@ -153,10 +153,10 @@ test("edit_terrain paint requires material", async () => {
   assert.match(result.content[0].text, /requires material/);
 });
 
-test("edit_terrain refuses to bury the player", async () => {
+test("edit_terrain refuses to bury a non-creative player", async () => {
   let jobRan = false;
   const { handlers } = setup({
-    player: { x: 0, y: 64, z: 0 },
+    player: { x: 0, y: 64, z: 0, creative: false, spectator: false, gameMode: "survival" },
     onRunJob: () => {
       jobRan = true;
     },
@@ -172,7 +172,27 @@ test("edit_terrain refuses to bury the player", async () => {
   assert.equal(jobRan, false);
 });
 
-test("edit_terrain refuses unloaded target columns for placement", async () => {
+test("edit_terrain allows flattening over a creative player without requiring movement", async () => {
+  let jobRan = false;
+  const { handlers } = setup({
+    player: { x: 0, y: 64, z: 0, creative: true, gameMode: "creative" },
+    onRunJob: () => {
+      jobRan = true;
+    },
+  });
+  const result: any = await handlers.get("edit_terrain")!({
+    operation: "flatten",
+    from: [0, 0],
+    to: [1, 1],
+    y: 64,
+  });
+  const payload = textPayload(result);
+  assert.equal(jobRan, true);
+  assert.equal(payload.playerBlock, undefined);
+  assert.equal(payload.playerOverlap, undefined);
+});
+
+test("edit_terrain refuses unloaded target columns without telling LLM to move the player", async () => {
   const { handlers } = setup({ terrain: terrainResult([60, null, 60, 60]) });
   const result: any = await handlers.get("edit_terrain")!({
     operation: "flatten",
@@ -182,6 +202,8 @@ test("edit_terrain refuses unloaded target columns for placement", async () => {
   });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /unloaded/);
+  assert.doesNotMatch(result.content[0].text, /Move closer/i);
+  assert.match(result.content[0].text, /do not teleport the player/i);
 });
 
 test("edit_terrain reports a flattened site without an explicit layer top", async () => {

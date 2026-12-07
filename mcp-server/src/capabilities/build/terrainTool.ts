@@ -186,7 +186,9 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (unloadedMain > 0) {
           const message = `${unloadedMain} column(s) in the target region are unloaded or have no ground.`;
           if (placesBlocks) {
-            return errorResult(`${message} Move closer or narrow the region, or use mode:"dryRun".`);
+            return errorResult(
+              `${message} Ask the player to stay near the target area so chunks stay loaded (do not teleport the player), narrow the region, or use mode:"dryRun".`,
+            );
           }
           sampleWarnings.push(`${message} Those columns will be skipped.`);
         }
@@ -196,7 +198,14 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
           );
         }
 
-        const playerInside = typeof player.x === "number"
+        const isCreativeOrSpectator = Boolean(
+          player.creative ||
+          player.spectator ||
+          player.gameMode === "creative" ||
+          player.gameMode === "spectator",
+        );
+        const playerInside = !isCreativeOrSpectator
+          && typeof player.x === "number"
           && typeof player.z === "number"
           && Math.floor(player.x) >= region.x1
           && Math.floor(player.x) <= region.x2
@@ -243,9 +252,10 @@ export function terrainToolDefinitions(mod: ModClient): ToolDefinition[] {
         const script = buildTerraformScript(args.operation, scriptOptions);
 
         const palette = await mod.getPalette();
+        const derivedGroundY = args.y ?? pickTerraformGround(sample, region, "median", true) ?? 64;
         const anchorY = Math.max(
           player.minY ?? -64,
-          Math.min(player.maxY ?? 319, Math.floor(player.y ?? 64)),
+          Math.min(player.maxY ?? 319, Math.floor(derivedGroundY)),
         );
         const anchor: [number, number, number] = [
           Math.floor((region.x1 + region.x2) / 2),

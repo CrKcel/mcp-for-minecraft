@@ -354,7 +354,7 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
           maxWaterDepth: z.number().min(0).max(256).optional().describe("Max water depth (default 0)"),
           maxVegetation: z.number().min(0).max(1).optional().describe("Max tall-vegetation fraction (default 0.25)"),
           vegetationThreshold: z.number().int().min(0).max(64).optional().describe("Tall-vegetation height (default 2)"),
-          near: z.tuple([z.number().int(), z.number().int()]).optional().describe("Rank by distance to [x,z] (default: player)"),
+          near: z.tuple([z.number().int(), z.number().int()]).optional().describe("Rank by distance to [x,z] (default: region center)"),
           limit: z.number().int().min(1).max(16).optional().describe("Max sites (default 4)"),
           target: z.enum(["mean", "median", "min", "max"]).optional().describe("Suggested ground Y mode (default median)"),
         })
@@ -418,18 +418,10 @@ export function queryToolDefinitions(mod: ModClient): ToolDefinition[] {
 
         let sites: FlatSite[] | null = null;
         if (site) {
-          const playerX = typeof player.x === "number" ? Math.round(player.x) : null;
-          const playerZ = typeof player.z === "number" ? Math.round(player.z) : null;
-          const playerInside = playerX !== null && playerZ !== null
-            && playerX >= sample.from[0] && playerX <= sample.to[0]
-            && playerZ >= sample.from[1] && playerZ <= sample.to[1];
-          const near = site.near
-            ?? (playerInside && playerX !== null && playerZ !== null
-              ? [playerX, playerZ] as [number, number]
-              : [
-                  Math.floor((sample.from[0] + sample.to[0]) / 2),
-                  Math.floor((sample.from[1] + sample.to[1]) / 2),
-                ] as [number, number]);
+          const near: [number, number] = site.near ?? [
+            Math.floor((sample.from[0] + sample.to[0]) / 2),
+            Math.floor((sample.from[1] + sample.to[1]) / 2),
+          ];
           sites = findFlatSites(sample, {
             width: site.width ?? 16,
             depth: site.depth ?? 16,

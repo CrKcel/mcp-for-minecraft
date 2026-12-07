@@ -108,13 +108,19 @@ export function playerOverlap(bbox: Bounds | null, player: PlayerState, ops: Op[
   return { intersects: opsInBox > 0, opsInBox, airOpsInBox };
 }
 
-export function dryRunWarnings(summary: OpSummary, overlap: PlayerOverlap): string[] {
+export function dryRunWarnings(
+  summary: OpSummary,
+  overlap: PlayerOverlap,
+  options?: { ignorePlayerOverlap?: boolean },
+): string[] {
   const warnings: string[] = [];
-  if (overlap.intersects) {
-    warnings.push("The build region intersects the player's position.");
-  }
-  if (overlap.airOpsInBox > 0) {
-    warnings.push(`${overlap.airOpsInBox} air/clear ops target the player's position.`);
+  if (!options?.ignorePlayerOverlap) {
+    if (overlap.intersects) {
+      warnings.push("The build region intersects the player's position.");
+    }
+    if (overlap.airOpsInBox > 0) {
+      warnings.push(`${overlap.airOpsInBox} air/clear ops target the player's position.`);
+    }
   }
   if (summary.air > 100_000) {
     warnings.push(`${summary.air} air/clear ops will be written; consider narrowing the clear region.`);

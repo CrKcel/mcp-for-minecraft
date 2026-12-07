@@ -6,12 +6,19 @@ import { DisclosureController, registerStatusTool } from "./capabilities/index.j
 
 const eagerTools = /^(1|true|yes|on)$/i.test((process.env.MCP_MC_EAGER ?? "").trim());
 
+const CREATIVE_DECOUPLING_RULE =
+  "In creative mode, build coordinates are decoupled from the player: always pass explicit world coordinates/anchor, " +
+  "never move or teleport the player unless the user explicitly asks, and remind the player not to move far away " +
+  "during construction so target chunks stay loaded.";
+
 const INSTRUCTIONS = eagerTools
   ? "Minecraft MCP server (all tools registered at startup). Call get_status to check readiness and game mode. " +
-    "Call get_scripting_guide before writing complex run_build_script code."
+    "Call get_scripting_guide before writing complex run_build_script code. " +
+    CREATIVE_DECOUPLING_RULE
   : "Minecraft MCP server. Tools are enabled automatically for the current game mode and world; " +
     "call get_status to diagnose connection or world state. " +
-    "Call get_scripting_guide before writing complex run_build_script code.";
+    "Call get_scripting_guide before writing complex run_build_script code. " +
+    CREATIVE_DECOUPLING_RULE;
 
 const mod = new ModClient();
 const server = new McpServer(

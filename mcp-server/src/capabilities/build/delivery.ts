@@ -59,6 +59,15 @@ interface BuildDeliveryOptions {
   extraResponse?: Record<string, unknown>;
 }
 
+function isCreativeOrSpectator(player: PlayerState): boolean {
+  return Boolean(
+    player.creative ||
+    player.spectator ||
+    player.gameMode === "creative" ||
+    player.gameMode === "spectator",
+  );
+}
+
 export async function deliverBuildResult(options: BuildDeliveryOptions): Promise<CallToolResult> {
   const {
     mod,
@@ -84,12 +93,15 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     result.stats.duplicateWrites,
     result.stats.internalOverwrites,
   );
+  const creativeMode = isCreativeOrSpectator(player);
   const overlap = playerOverlap(result.bbox, player, result.ops);
   const warnings = [
-    ...dryRunWarnings(summary, overlap),
+    ...dryRunWarnings(summary, overlap, { ignorePlayerOverlap: creativeMode }),
     ...sampleWarnings,
     ...(result.autoState?.warnings ?? []),
   ];
+  const playerContext = creativeMode ? {} : { playerBlock: result.playerBlock, playerOverlap: overlap };
+  const playerBlockField = creativeMode ? {} : { playerBlock: result.playerBlock };
   const decor = decorSummary(result.dataOps, result.entityOps);
   const compactDecor = {
     dataOps: decor.dataOps,
@@ -114,8 +126,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     origin: result.origin,
     anchorApplied: result.anchorApplied,
     bbox: result.bbox,
-    playerBlock: result.playerBlock,
-    playerOverlap: overlap,
+    ...playerContext,
     decor,
     autoState: result.autoState,
     logs: result.logs,
@@ -134,10 +145,8 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     }
     hints.push(
       noun === "builds"
-        ? "No anchor was provided; b.origin() is a snapshot of the player position at script start. " +
-          "Pass anchor for reproducible builds."
-        : "No anchor was provided; b.origin() was the player position snapshot at script start. " +
-          "Pass anchor for reproducible exports.",
+        ? "No anchor was provided; pass an explicit anchor [x,y,z] so build coordinates stay independent of the player's position."
+        : "No anchor was provided; pass an explicit anchor [x,y,z] for reproducible exports independent of the player's position.",
     );
   };
 
@@ -166,7 +175,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       origin: result.origin,
       anchorApplied: result.anchorApplied,
       bbox: result.bbox,
-      playerBlock: result.playerBlock,
+      ...playerBlockField,
       worldSample: worldMeta,
       stats: result.stats,
       autoState: result.autoState,
@@ -189,7 +198,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
         origin: result.origin,
         anchorApplied: result.anchorApplied,
         bbox: result.bbox,
-        playerBlock: result.playerBlock,
+        ...playerBlockField,
         worldSample: worldMeta,
         logs: result.logs,
         hint:
@@ -261,8 +270,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       origin: result.origin,
       anchorApplied: result.anchorApplied,
       bbox: result.bbox,
-      playerBlock: result.playerBlock,
-      playerOverlap: overlap,
+      ...playerContext,
       decor: verbose ? decor : compactDecor,
       autoState: result.autoState,
       previewFocus: previewFocus ?? null,
@@ -327,8 +335,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       origin: result.origin,
       anchorApplied: result.anchorApplied,
       bbox: result.bbox,
-      playerBlock: result.playerBlock,
-      playerOverlap: overlap,
+      ...playerContext,
       decor: verbose ? decor : compactDecor,
       autoState: result.autoState,
       warnings,
@@ -390,8 +397,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
       origin: result.origin,
       anchorApplied: result.anchorApplied,
       bbox: result.bbox,
-      playerBlock: result.playerBlock,
-      playerOverlap: overlap,
+      ...playerContext,
       decor: verbose ? decor : compactDecor,
       autoState: result.autoState,
       worldSample: verbose ? worldMeta : undefined,
@@ -472,7 +478,7 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     origin: job.origin ?? result.origin,
     anchorApplied: result.anchorApplied,
     bbox: job.bbox ?? result.bbox,
-    playerBlock: result.playerBlock,
+    ...playerBlockField,
     worldSample: verbose ? worldMeta : undefined,
     warnings: mergedWarnings,
     skippedSamples: verbose ? job.skippedSamples : undefined,
@@ -494,7 +500,14 @@ export async function deliverBuildResult(options: BuildDeliveryOptions): Promise
     hints.push(autoHint);
   }
   if (job.status === "running") {
-    hints.push("Placement continues in-game. Call get_status to follow progress; call manage_jobs(action:'cancel') to stop.");
+    hints.push(
+      "Placement continues in-game. Call get_status to follow progress; call manage_jobs(action:'cancel') to stop. " +
+        "Remind the player not to move far away while the build is in progress so target chunks stay loaded (do not teleport the player).",
+    );
+  } else if (mergedWarnings.some((w) => /unloaded|not loaded/i.test(w))) {
+    hints.push(
+      "Remind the player to stay near the build area so target chunks stay loaded (do not teleport the player).",
+    );
   }
   for (const [reason, count] of Object.entries(job.skipReasons ?? {})) {
     const explanation = SKIP_HINTS[reason];

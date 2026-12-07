@@ -97,7 +97,8 @@ async (args) => {
     } else {
       status.hint =
         `World and creative build tools are active (${gameMode}); the toolkit follows game-mode ` +
-        "changes automatically.";
+        "changes automatically. Build coordinates are decoupled from the player: pass explicit world coordinates/anchor " +
+        "and do not teleport the player unless asked.";
     }
     if (args.resync) {
       status.toolListResynced = resyncTools();

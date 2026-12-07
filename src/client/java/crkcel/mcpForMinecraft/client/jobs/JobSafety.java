@@ -30,38 +30,43 @@ public record JobSafety(
         if (mc.player == null || mc.level == null || bounds == null) {
             return empty();
         }
-        AABB playerBox = mc.player.getBoundingBox();
         AABB jobBox = bounds.toAabb();
-        boolean playerOverlap = playerBox.intersects(jobBox);
-
+        boolean ignorePlayer = mc.player.isCreative() || mc.player.isSpectator();
+        boolean playerOverlap = false;
         int opsInPlayerBox = 0;
         int airOpsInPlayerBox = 0;
-        for (ResolvedOp op : ops) {
-            double x1 = op.pos().getX();
-            double y1 = op.pos().getY();
-            double z1 = op.pos().getZ();
-            double x2 = x1 + 1.0;
-            double y2 = y1 + 1.0;
-            double z2 = z1 + 1.0;
-            boolean intersects = x1 < playerBox.maxX && x2 > playerBox.minX
-                    && y1 < playerBox.maxY && y2 > playerBox.minY
-                    && z1 < playerBox.maxZ && z2 > playerBox.minZ;
-            if (!intersects) {
-                continue;
-            }
-            opsInPlayerBox++;
-            if (op.state() != null && op.state().isAir()) {
-                airOpsInPlayerBox++;
-            }
-        }
-
         int entitiesInPlayerBox = 0;
-        for (ResolvedEntityOp op : entityOps) {
-            BlockPos pos = op.pos();
-            if (pos.getX() + 1.0 > playerBox.minX && pos.getX() < playerBox.maxX
-                    && pos.getY() + 1.0 > playerBox.minY && pos.getY() < playerBox.maxY
-                    && pos.getZ() + 1.0 > playerBox.minZ && pos.getZ() < playerBox.maxZ) {
-                entitiesInPlayerBox++;
+
+        if (!ignorePlayer) {
+            AABB playerBox = mc.player.getBoundingBox();
+            playerOverlap = playerBox.intersects(jobBox);
+
+            for (ResolvedOp op : ops) {
+                double x1 = op.pos().getX();
+                double y1 = op.pos().getY();
+                double z1 = op.pos().getZ();
+                double x2 = x1 + 1.0;
+                double y2 = y1 + 1.0;
+                double z2 = z1 + 1.0;
+                boolean intersects = x1 < playerBox.maxX && x2 > playerBox.minX
+                        && y1 < playerBox.maxY && y2 > playerBox.minY
+                        && z1 < playerBox.maxZ && z2 > playerBox.minZ;
+                if (!intersects) {
+                    continue;
+                }
+                opsInPlayerBox++;
+                if (op.state() != null && op.state().isAir()) {
+                    airOpsInPlayerBox++;
+                }
+            }
+
+            for (ResolvedEntityOp op : entityOps) {
+                BlockPos pos = op.pos();
+                if (pos.getX() + 1.0 > playerBox.minX && pos.getX() < playerBox.maxX
+                        && pos.getY() + 1.0 > playerBox.minY && pos.getY() < playerBox.maxY
+                        && pos.getZ() + 1.0 > playerBox.minZ && pos.getZ() < playerBox.maxZ) {
+                    entitiesInPlayerBox++;
+                }
             }
         }
 

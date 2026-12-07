@@ -25,7 +25,7 @@ interface InsideRetryOptions {
   corner: InsideCorner;
   inset: number;
   eyeHeight?: number;
-  player: [number, number, number];
+  player?: [number, number, number];
 }
 
 /**
@@ -136,7 +136,15 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (!player.inWorld) {
           return errorResult("Not in a world.");
         }
-        const playerPos: [number, number, number] = [player.x ?? 0, player.y ?? 0, player.z ?? 0];
+        const isCreativeOrSpectator = Boolean(
+          player.creative ||
+          player.spectator ||
+          player.gameMode === "creative" ||
+          player.gameMode === "spectator",
+        );
+        const insidePlayerPos: [number, number, number] | undefined = isCreativeOrSpectator
+          ? undefined
+          : [player.x ?? 0, player.y ?? 0, player.z ?? 0];
         const explicitCamera =
           args.pos !== undefined ||
           args.lookAt !== undefined ||
@@ -186,7 +194,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   corner,
                   inset,
                   eyeHeight: args.eyeHeight,
-                  player: playerPos,
+                  player: insidePlayerPos,
                 })
               : computeFraming(
                   bounds,
@@ -214,7 +222,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 const retried = await captureInsideRetry(
                   bounds,
                   framing,
-                  { corner, inset, eyeHeight: args.eyeHeight, player: playerPos },
+                  { corner, inset, eyeHeight: args.eyeHeight, player: insidePlayerPos },
                   takeShot,
                 );
                 shot = retried.shot;
@@ -243,7 +251,8 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 camera: shot.camera,
               });
               hints.push(
-                `${spec.view}: the camera chunk is not loaded at (${where}); move the player closer or reduce padding.`,
+                `${spec.view}: the camera chunk is not loaded at (${where}); reduce padding, use run_build_script(mode:"preview"), ` +
+                  "or remind the player to stay near the build area so chunks stay loaded (do not teleport the player).",
               );
               continue;
             }
@@ -269,7 +278,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
             if (framing.clamped) {
               hints.push(
                 `${spec.view}: the camera was pulled inside the render distance (${maxDistance} blocks); ` +
-                  "the framing may crop the build — move the player closer for a wider shot.",
+                  'the framing may crop the build — try a wider fov or run_build_script(mode:"preview") instead of moving the player.',
               );
             }
             if (shot.allSectionsRendered === false) {
@@ -324,7 +333,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 corner: args.corner ?? "auto",
                 inset: args.inset,
                 eyeHeight: args.eyeHeight,
-                player: playerPos,
+                player: insidePlayerPos,
               })
             : computeFraming(
                 bounds,
@@ -372,7 +381,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
               corner: args.corner ?? "auto",
               inset: args.inset ?? 1,
               eyeHeight: args.eyeHeight,
-              player: playerPos,
+              player: insidePlayerPos,
             },
             takeShot,
           );
@@ -405,7 +414,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           return errorResult(
             `The camera is in an unloaded chunk at (${where}), so the client cannot render it. ` +
               `The render distance is ${player.renderDistance ?? "unknown"} chunk(s); ` +
-              "move the player closer to the build, reduce padding, or use a preview instead.",
+              'reduce padding, use run_build_script(mode:"preview"), or ask the player to stay near the build area so chunks stay loaded (do not teleport the player).',
           );
         }
         const meta: Record<string, unknown> = {
@@ -450,7 +459,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (framing?.clamped) {
           hints.push(
             `The fitted camera was pulled inside the render distance (${maxDistance} blocks), so the framing may ` +
-              "crop the build; move the player closer for a wider shot.",
+              'crop the build; try a wider fov or run_build_script(mode:"preview") instead of moving the player.',
           );
         } else if (framing && framing.distance > 256) {
           hints.push("The fitted camera is far from the build; chunks may not be loaded around it.");

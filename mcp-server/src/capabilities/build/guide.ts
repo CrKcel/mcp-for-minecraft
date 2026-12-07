@@ -3,7 +3,7 @@ import { defineTool, type ToolDefinition } from "../../shared/toolkit.js";
 import { textResult } from "../../shared/toolResults.js";
 
 export const SCRIPT_CHEAT_SHEET = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world (with worldSample), params (project params), rng/noise2/noise3/fbm2, THREE (three.js core).
-Coordinates are absolute block integers; b.origin() is the anchor (default: player block at script start).
+Coordinates are absolute block integers; always pass an explicit anchor [x,y,z] for b.origin() so builds stay decoupled from player movement (never teleport the player during creative builds; remind the player not to move far away so chunks stay loaded).
 Layout-dependent states (stair shape, fence/wall/pane connections) are filled automatically after the script.
 Vectors: b.at(x,y,z), .add(dx,dy,dz), .above/.below(n), .north/.south/.east/.west(n).
 
@@ -29,9 +29,11 @@ Call get_scripting_guide for the full reference (every helper, options, material
 
 export const SCRIPTING_GUIDE = `Write JavaScript. Globals: b (builder), mat (materials), palette, player, console, world, params (read-only project params), rng/noise2/noise3/fbm2, THREE (three.js core).
 
-Coordinates are absolute block integers. b.origin() is the anchor passed to run_build_script, or the
-player's block position at script start when no anchor is given. player.block is always the player's
-real block position. The sandbox is synchronous. For terrain-adaptive builds pass worldSample
+Coordinates are absolute block integers. Always pass an explicit anchor [x,y,z] to run_build_script so
+b.origin() is decoupled from the player's position (omitting anchor only falls back to the player's block
+at script start). Do not anchor creative builds to player.block or move/teleport the player during
+construction; remind the player not to move far away while building so target chunks stay loaded.
+The sandbox is synchronous. For terrain-adaptive builds pass worldSample
 (heightmap, blocks and/or terrain) to run_build_script; heightmaps are exposed as world.height(x,z),
 world.topBlock(x,z) and world.loaded(x,z); block samples add world.getBlock(x,y,z),
 world.blocks(from,to) and world.eachBlock(from,to,fn). Query first, then pass an explicit anchor for

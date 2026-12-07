@@ -68,7 +68,7 @@ export function buildToolDefinitions(mod: ModClient): ToolDefinition[] {
       anchor: z
         .tuple([z.number().int(), z.number().int(), z.number().int()])
         .optional()
-        .describe("Origin [x,y,z] for b.origin() (default: player block)"),
+        .describe("Explicit build origin [x,y,z] for b.origin(); pass this to keep the build independent of the player's position"),
       litematicName: z
         .string()
         .optional()

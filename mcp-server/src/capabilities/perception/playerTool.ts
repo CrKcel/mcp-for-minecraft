@@ -49,7 +49,8 @@ export function playerToolDefinitions(mod: ModClient): ToolDefinition[] {
     title: "Run command in game",
     summary: "Run a Minecraft command as the player and capture its feedback.",
     description:
-      "Execute a Minecraft command as the player and return its feedback (leading '/' optional).",
+      "Execute a Minecraft command as the player and return its feedback (leading '/' optional). " +
+      "Do not use /tp to move the player for creative building unless the user explicitly asks.",
     inputSchema: {
       command: z.string().describe('Command text, e.g. "time set day"'),
       waitTicks: z
