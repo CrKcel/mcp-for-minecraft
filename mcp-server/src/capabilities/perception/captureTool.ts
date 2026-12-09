@@ -68,11 +68,10 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
   defineTool({
     name: "capture_view",
     title: "Capture a view",
-    summary: "Offscreen freecam screenshots (free camera, bbox framing or multi-view).",
+    summary: "Capture a screenshot (offscreen freecam in creative/spectator; player viewport in survival/adventure).",
     description:
-      "Capture a detached freecam screenshot without moving the player. " +
-      'Modes: "camera" (player view or pos/lookAt/yaw/pitch), "framing" (auto-frame bbox + view, including "inside"), ' +
-      'or "multi" (1-6 angles of bbox in one call).',
+      'In creative/spectator mode, captures an offscreen freecam screenshot without moving the player (modes: "camera", "framing", "multi"). ' +
+      "In survival/adventure mode, captures the current player viewport directly (only maxWidth applies).",
     inputSchema: {
       mode: z
         .enum(["camera", "framing", "multi"])
@@ -142,9 +141,84 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           player.gameMode === "creative" ||
           player.gameMode === "spectator",
         );
-        const insidePlayerPos: [number, number, number] | undefined = isCreativeOrSpectator
-          ? undefined
-          : [player.x ?? 0, player.y ?? 0, player.z ?? 0];
+        if (!isCreativeOrSpectator) {
+          const hasOffscreenOnlyArgs =
+            (args.mode !== undefined && args.mode !== "camera") ||
+            args.pos !== undefined ||
+            args.lookAt !== undefined ||
+            args.yaw !== undefined ||
+            args.pitch !== undefined ||
+            args.bbox !== undefined ||
+            args.views !== undefined ||
+            args.view !== undefined ||
+            args.corner !== undefined ||
+            args.eyeHeight !== undefined ||
+            args.inset !== undefined ||
+            args.padding !== undefined ||
+            args.fov !== undefined ||
+            args.width !== undefined ||
+            args.height !== undefined ||
+            args.settleTicks !== undefined ||
+            args.maxTotalPixels !== undefined;
+          if (hasOffscreenOnlyArgs) {
+            return errorResult(
+              "In survival/adventure mode, capture_view captures the current player viewport only " +
+                "(offscreen freecam, framing, multi-view, and custom camera pose/size/fov require creative or spectator mode). " +
+                'Only maxWidth is supported; use move(action:"look") to aim the player before capturing.',
+            );
+          }
+          const shot = await mod.screenshot({
+            source: "player",
+            maxWidth: args.maxWidth ?? 0,
+          });
+          if (!shot) {
+            return errorResult("Screenshot failed.");
+          }
+          const eye: [number, number, number] = [
+            player.x ?? 0,
+            player.eyeY ?? (player.y ?? 0) + 1.62,
+            player.z ?? 0,
+          ];
+          const yaw = player.yaw ?? 0;
+          const pitch = player.pitch ?? 0;
+          const meta: Record<string, unknown> = {
+            source: shot.source ?? "player",
+            mode: "player",
+            view: "player",
+            width: shot.width,
+            height: shot.height,
+            originalWidth: shot.originalWidth,
+            originalHeight: shot.originalHeight,
+            scale: shot.scale,
+            position: eye.map((value) => Number(value.toFixed(2))),
+            yaw: Number(yaw.toFixed(2)),
+            pitch: Number(pitch.toFixed(2)),
+            fov: shot.fov,
+            maxWidth: shot.maxWidth,
+            allSectionsRendered: shot.allSectionsRendered,
+            camera: shot.camera,
+            cameraChunkLoaded: shot.camera.chunkLoaded,
+            cameraWarnings: shot.cameraWarnings,
+            warning: shot.warning ?? null,
+          };
+          const hints: string[] = [];
+          if (shot.allSectionsRendered === false) {
+            hints.push("Some chunk sections were still compiling when the player viewport was grabbed.");
+          }
+          if (shot.cameraWarnings.length > 0) {
+            hints.push(...shot.cameraWarnings);
+          }
+          if (hints.length > 0) {
+            meta.hint = hints.join(" ");
+          }
+          return {
+            content: [
+              { type: "image" as const, data: shot.pngBase64, mimeType: "image/png" },
+              { type: "text" as const, text: JSON.stringify(meta) },
+            ],
+          };
+        }
+
         const explicitCamera =
           args.pos !== undefined ||
           args.lookAt !== undefined ||
@@ -194,7 +268,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                   corner,
                   inset,
                   eyeHeight: args.eyeHeight,
-                  player: insidePlayerPos,
                 })
               : computeFraming(
                   bounds,
@@ -209,6 +282,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
             try {
               const takeShot = async (f: FramingResult) =>
                 mod.screenshot({
+                  source: "offscreen",
                   pos: f.pos,
                   yaw: f.yaw,
                   pitch: f.pitch,
@@ -222,7 +296,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 const retried = await captureInsideRetry(
                   bounds,
                   framing,
-                  { corner, inset, eyeHeight: args.eyeHeight, player: insidePlayerPos },
+                  { corner, inset, eyeHeight: args.eyeHeight },
                   takeShot,
                 );
                 shot = retried.shot;
@@ -296,6 +370,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
             return errorResult("All capture views failed. Check the bbox and camera options.");
           }
           const meta: Record<string, unknown> = {
+            source: "offscreen",
             mode: "multi",
             multiView: true,
             requestedWidth,
@@ -333,7 +408,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
                 corner: args.corner ?? "auto",
                 inset: args.inset,
                 eyeHeight: args.eyeHeight,
-                player: insidePlayerPos,
               })
             : computeFraming(
                 bounds,
@@ -365,6 +439,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
         if (isInside && bounds && framing) {
           const takeShot = async (f: FramingResult) =>
             mod.screenshot({
+              source: "offscreen",
               pos: f.pos,
               yaw: f.yaw,
               pitch: f.pitch,
@@ -381,7 +456,6 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
               corner: args.corner ?? "auto",
               inset: args.inset ?? 1,
               eyeHeight: args.eyeHeight,
-              player: insidePlayerPos,
             },
             takeShot,
           );
@@ -390,6 +464,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           framing = retried.framing;
         } else {
           shot = await mod.screenshot({
+            source: "offscreen",
             pos: eye,
             yaw,
             pitch,
@@ -418,6 +493,7 @@ export function captureToolDefinitions(mod: ModClient): ToolDefinition[] {
           );
         }
         const meta: Record<string, unknown> = {
+          source: shot.source ?? "offscreen",
           mode,
           width: shot.width,
           height: shot.height,

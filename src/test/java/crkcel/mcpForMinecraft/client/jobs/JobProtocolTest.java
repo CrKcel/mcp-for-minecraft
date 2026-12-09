@@ -86,8 +86,8 @@ class JobProtocolTest {
     }
 
     @Test
-    void buildJobTotalUnitsIncludesRemoveEntitiesAndProtocolIs18() {
-        assertEquals(18, McpWebSocketServer.PROTOCOL);
+    void buildJobTotalUnitsIncludesRemoveEntitiesAndProtocolIsCurrent() {
+        assertEquals(19, McpWebSocketServer.PROTOCOL);
         UUID id1 = UUID.randomUUID();
         UUID id2 = UUID.randomUUID();
         BuildJob job = new BuildJob(

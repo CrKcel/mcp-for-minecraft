@@ -527,7 +527,10 @@ export interface ScreenshotCamera {
   block?: string;
 }
 
+export type ScreenshotSource = "offscreen" | "player";
+
 export interface ScreenshotResult {
+  source?: ScreenshotSource;
   pngBase64: string;
   originalWidth: number;
   originalHeight: number;
@@ -545,6 +548,8 @@ export interface ScreenshotResult {
 }
 
 export interface ScreenshotOptions {
+  /** "offscreen" (detached freecam; creative/spectator only) or "player" (live player viewport). */
+  source?: ScreenshotSource;
   pos?: [number, number, number];
   /** Target point; the mod derives yaw/pitch from pos (or the player's eye). Takes precedence over yaw/pitch. */
   lookAt?: [number, number, number];

@@ -3,6 +3,7 @@ package crkcel.mcpForMinecraft.client.camera;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.mojang.blaze3d.GpuFormat;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.pipeline.TextureTarget;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -52,8 +53,10 @@ public final class ScreenshotService {
     private static final int DEFAULT_HEIGHT = 720;
     private static final int MIN_CAPTURE_FRAMES = 3;
     private static final int MAX_CAPTURE_FRAMES = 20;
-    /** Client ticks to wait before rendering so recent block/chunk updates flush naturally. */
+    /** Client ticks to wait before offscreen rendering so recent block/chunk updates flush naturally. */
     private static final int PRE_CAPTURE_TICKS = 3;
+    /** Wait one client tick so the latest player-view frame has been rendered to the main target. */
+    private static final int PLAYER_PRE_CAPTURE_TICKS = 1;
     private static final long SECTION_POLL_MS = 10L;
     private static final long CAPTURE_DEADLINE_MS = 4000L;
     private static final long OCCLUSION_TIMEOUT_MS = 1500L;
@@ -80,13 +83,60 @@ public final class ScreenshotService {
                 server.send(connection, error(requestId, "not in a world"));
                 return;
             }
-            int settleTicks = readInt(message, "settleTicks", 4, 1, MAX_CAPTURE_FRAMES);
-            int width = readInt(message, "width", DEFAULT_WIDTH, MIN_SIZE, MAX_SIZE);
-            int height = readInt(message, "height", DEFAULT_HEIGHT, MIN_SIZE, MAX_SIZE);
+            boolean allowOffscreen = player.isCreative() || player.isSpectator();
+            CaptureSource source;
+            if (message.has("source") && !message.get("source").isJsonNull()) {
+                String requestedSource;
+                try {
+                    requestedSource = message.get("source").getAsString();
+                } catch (RuntimeException e) {
+                    server.send(connection, error(requestId, "invalid screenshot source"));
+                    return;
+                }
+                if ("offscreen".equals(requestedSource)) {
+                    if (!allowOffscreen) {
+                        server.send(connection, error(requestId,
+                                "offscreen screenshots require creative or spectator mode"));
+                        return;
+                    }
+                    source = CaptureSource.OFFSCREEN;
+                } else if ("player".equals(requestedSource)) {
+                    source = CaptureSource.PLAYER;
+                } else {
+                    server.send(connection, error(requestId, "invalid screenshot source: " + requestedSource));
+                    return;
+                }
+            } else {
+                source = allowOffscreen ? CaptureSource.OFFSCREEN : CaptureSource.PLAYER;
+            }
+
             int maxWidth = 0;
             if (message.has("maxWidth")) {
                 maxWidth = readInt(message, "maxWidth", 0, 0, MAX_SIZE);
             }
+            int previousFov = mc.options.fov().get();
+
+            if (source == CaptureSource.PLAYER) {
+                pending = new Pending(
+                        connection,
+                        requestId,
+                        CaptureSource.PLAYER,
+                        player.getEyePosition(),
+                        player.getYRot(),
+                        player.getXRot(),
+                        previousFov,
+                        previousFov,
+                        0,
+                        0,
+                        maxWidth,
+                        0,
+                        PLAYER_PRE_CAPTURE_TICKS);
+                return;
+            }
+
+            int settleTicks = readInt(message, "settleTicks", 4, 1, MAX_CAPTURE_FRAMES);
+            int width = readInt(message, "width", DEFAULT_WIDTH, MIN_SIZE, MAX_SIZE);
+            int height = readInt(message, "height", DEFAULT_HEIGHT, MIN_SIZE, MAX_SIZE);
 
             Vec3 position = player.getEyePosition();
             float yaw = player.getYRot();
@@ -120,7 +170,6 @@ public final class ScreenshotService {
                 return;
             }
 
-            int previousFov = mc.options.fov().get();
             int appliedFov = previousFov;
             if (message.has("fov")) {
                 appliedFov = readInt(message, "fov", previousFov, MIN_FOV, MAX_FOV);
@@ -129,6 +178,7 @@ public final class ScreenshotService {
             pending = new Pending(
                     connection,
                     requestId,
+                    CaptureSource.OFFSCREEN,
                     position,
                     yaw,
                     pitch,
@@ -158,7 +208,10 @@ public final class ScreenshotService {
         }
         capture.started = true;
         try {
-            capture.camera = checkCamera(capture.position);
+            Vec3 cameraPos = capture.source == CaptureSource.PLAYER
+                    ? mc.player.getEyePosition()
+                    : capture.position;
+            capture.camera = checkCamera(cameraPos);
             capture.run();
         } catch (Throwable t) {
             if (pending == capture) {
@@ -208,6 +261,7 @@ public final class ScreenshotService {
                 JsonObject result = new JsonObject();
                 result.addProperty("type", "screenshotResult");
                 result.addProperty("requestId", request.requestId);
+                result.addProperty("source", request.source.wireName);
                 result.addProperty("pngBase64", Base64.getEncoder().encodeToString(png));
                 result.addProperty("originalWidth", originalWidth);
                 result.addProperty("originalHeight", originalHeight);
@@ -263,8 +317,12 @@ public final class ScreenshotService {
     private static List<String> collectWarnings(Pending request) {
         List<String> warnings = new ArrayList<>();
         if (!request.allSectionsRendered) {
-            warnings.add("Some chunk sections were still compiling when the frame was grabbed; "
-                    + "retry with a larger settleTicks if the image contains gaps.");
+            if (request.source == CaptureSource.PLAYER) {
+                warnings.add("Some chunk sections were still compiling when the player viewport was grabbed.");
+            } else {
+                warnings.add("Some chunk sections were still compiling when the frame was grabbed; "
+                        + "retry with a larger settleTicks if the image contains gaps.");
+            }
         }
         warnings.addAll(request.camera.warnings);
         return warnings;
@@ -316,6 +374,17 @@ public final class ScreenshotService {
         return error;
     }
 
+    private enum CaptureSource {
+        OFFSCREEN("offscreen"),
+        PLAYER("player");
+
+        final String wireName;
+
+        CaptureSource(String wireName) {
+            this.wireName = wireName;
+        }
+    }
+
     private record CameraSafety(
             boolean chunkLoaded,
             boolean inSolid,
@@ -327,6 +396,7 @@ public final class ScreenshotService {
     private final class Pending {
         final WebSocket connection;
         final String requestId;
+        final CaptureSource source;
         final Vec3 position;
         final float yaw;
         final float pitch;
@@ -347,6 +417,7 @@ public final class ScreenshotService {
         Pending(
                 WebSocket connection,
                 String requestId,
+                CaptureSource source,
                 Vec3 position,
                 float yaw,
                 float pitch,
@@ -359,6 +430,7 @@ public final class ScreenshotService {
                 int waitTicks) {
             this.connection = connection;
             this.requestId = requestId;
+            this.source = source;
             this.position = position;
             this.yaw = yaw;
             this.pitch = pitch;
@@ -367,7 +439,9 @@ public final class ScreenshotService {
             this.width = width;
             this.height = height;
             this.maxWidth = maxWidth;
-            this.framesBudget = Math.clamp(framesBudget, MIN_CAPTURE_FRAMES, MAX_CAPTURE_FRAMES);
+            this.framesBudget = source == CaptureSource.PLAYER
+                    ? 0
+                    : Math.clamp(framesBudget, MIN_CAPTURE_FRAMES, MAX_CAPTURE_FRAMES);
             this.waitTicks = Math.max(0, waitTicks);
         }
 
@@ -389,6 +463,24 @@ public final class ScreenshotService {
         }
 
         void run() {
+            if (source == CaptureSource.PLAYER) {
+                runPlayerViewport();
+                return;
+            }
+            runOffscreen();
+        }
+
+        private void runPlayerViewport() {
+            RenderTarget mainTarget = mc.gameRenderer.mainRenderTarget();
+            if (mainTarget == null || mainTarget.getColorTexture() == null) {
+                throw new IllegalStateException("main render target has no color texture");
+            }
+            allSectionsRendered = mc.levelRenderer.hasRenderedAllSections();
+            Screenshot.takeScreenshot(mainTarget, image -> onImage(this, image));
+            scheduled = true;
+        }
+
+        private void runOffscreen() {
             boolean previousActive = FreecamController.isActive();
             Vec3 previousPosition = FreecamController.position();
             float previousYaw = FreecamController.yaw();

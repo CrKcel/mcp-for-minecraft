@@ -15,12 +15,12 @@
 
 ## 通信与协议
 
-- **角色与版本**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。当前协议版本 `PROTOCOL = 18`。
+- **角色与版本**：mod 是 WebSocket server，绑定 `ws://127.0.0.1:25585`（仅本机、无鉴权）；MCP server 是 client。
 - **握手**：client 连接后先发 `{type:"hello"}`，mod 回 `helloAck{protocol, mod, mc, port, capabilities}`，随后立即向该连接推送初始 `playerStateChanged`；未握手的连接只接受 `hello`，其余直接关闭。`capabilities` 声明 `dataOps`/`entityOps`/`entityRemove`/`multiView`/`terrainQuery`/`spaceQuery`/`survival`/`session`/`events`/`chat`。
 - **请求-响应**：请求携带 `requestId`，mod 原样回传，server 侧用 pending map + 超时（默认 15s）关联；错误（含未知消息类型）统一返回 `{type:"error", requestId, code, message}`。
 - **job 分帧流**：方块 op 压缩为 `blockTable` + `[x,y,z,index]` 整数数组，每帧最多 4000 个 op，`dataOps`/`entityOps`/`removeEntities`（UUID 字符串列表，上限 512）附在最后一帧。mod 侧 `JobIngestion` 累积并校验上限（方块实体 ≤ 2000、实体/移除实体 ≤ 512、单条 SNBT ≤ 8192 字符），经 `JobSafety` 后提交 `JobExecutor`；普通 build job 按 `removeEntities` → `ops` → `dataOps` → `entityOps` 顺序执行，完成时在 `jobDone` 中回报 `entitiesRemoved` 与 `spawnedEntities`（UUID 列表）。
 - **推送消息**（无 `requestId`）：`jobQueued`/`jobAccepted`/`progress`/`jobDone`/`jobError`/`undoDone` 交给 `JobTracker`；`event` 交给 `EventHub`；`playerStateChanged` 交给渐进式披露控制器。
-- **消息 type**：`playerState`|`status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`、`worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
+- **消息 type**：`playerState`|`status`、`buildJob`、`exportJob`、`cancelJob`、`undo`、`paletteQuery`、`screenshot`（`PROTOCOL = 19` 支持 `source: "offscreen" | "player"`）、`worldQuery`、`command`、`survival`、`session`、`events`、`chat`、`jobHistory`、`ping`。
 - **连接健壮性**：server 每 15s 发 ping 探测半开连接（mod 侧 `setConnectionLostTimeout(30)`）；断线后按 1s→30s 指数退避重连，不重放已发请求。bridge 断开时 mod 停止在途工作但保留撤销栈与任务历史，离开世界才清空。
 - **失焦非暂停**：MCP 连接期间，`MinecraftPauseMixin` 屏蔽失焦自动暂停并允许单人暂停菜单打开时世界继续 tick，断连后自动恢复原版行为。
 
@@ -36,7 +36,7 @@
 | 感知 | `query_entities` | `always` | 半径内附近生物扫描，或指定长方体区域内的实体与装饰实体（可选 NBT） |
 | 感知 | `inspect_terrain` | `always` | 地面高度报告、2D ASCII 地貌图与不重叠平地选址 |
 | 感知 | `inspect_space` | `always` | 真 3D 可通行空间分析：`radar`（8 方位射线与 POI）或 `cavities`（连通洞厅/房间拓扑） |
-| 感知 | `capture_view` | `always` | Freecam 离屏截图（不改变玩家可见视角）：`camera` / `framing` / `multi`（1–6 视角） |
+| 感知 | `capture_view` | `always` | 创造/旁观：Freecam 离屏截图（`camera` / `framing` / `multi`）；生存/冒险：玩家当前视角直接截图 |
 | 感知 | `palette` | `creative` | 调色板检索（含 CIELAB 最近色）与批量方块/状态校验 |
 | 建造 | `run_build_script` | `creative` | 在沙箱中执行 JS 建筑脚本；支持 `place` / `dryRun` / `preview` / `export` |
 | 建造 | `get_scripting_guide` | `creative` | 返回 `run_build_script` 的完整 DSL 参考 |
@@ -127,7 +127,7 @@ mod 按 WebSocket 连接隔离订阅配置并定向推送事件（多客户端�
 - **维度绑定与撤销**：任务绑定提交时的维度，切维度以 `dimension_changed` 中止；撤销栈保留最近 10 个任务（总条目上限 200 万），跨维度撤销拒绝，`partial` 撤销保留记录供重试。`direct` 在服务端写入前快照状态与 NBT，`command` 基于客户端快照（NBT 回填 best-effort），且 `command` 无法逐块确认结果（通过 `unverified` 报告）。
 - **指令直通差异（`run_command`）**：单机走集成服务端命令栈，反馈仅返回 MCP 不进聊天（`/tellraw @s` 等显式发往玩家聊天的指令除外）；联机经客户端发送并在 `waitTicks` 窗口内捕获并隐藏非动作栏系统消息（可能混入窗口内其他系统消息）。
 - **投影导出（可选 Litematica 集成）**：联机无 OP 时自动回退导出（`exportReason:"no_permission"`），任意权限也可传 `mode:"export"` 主动导出（`exportReason:"requested"`）。mod 仅用原版 NBT API 写出 Litematica v7 格式到 `schematics/`（或 Litematica 配置目录），包含方块、方块实体与实体；若运行期探测到已安装 Litematica，则自动加载并摆放到原世界坐标。导出不进撤销栈，包围盒体积超 1 亿格或存储超限会被拒绝。
-- **离屏截图（`capture_view`）**：临时调整主渲染目标逻辑尺寸并同步离屏渲染，不拉走玩家视角（瞬间有轻微卡顿），渲染前自动等待少量 tick 让方块更新落地；相机位于固体中时自动尝试退让，失败返回 `cameraWarnings`。
+- **截图（`capture_view`）**：创造/旁观模式走离屏 Freecam（`source:"offscreen"`）——临时调整主渲染目标逻辑尺寸并同步离屏渲染，不拉走玩家视角（瞬间有轻微卡顿），渲染前自动等待少量 tick 让方块更新落地，相机位于固体中时自动退让；生存/冒险模式走玩家视角截图（`source:"player"`）——直接抓取主渲染目标的当前画面（不改动视角/分辨率/HUD，仅支持 `maxWidth` 缩放），mod 侧同步门控拒绝非创造/旁观的离屏请求。
 
 ## 预览、诊断与常见坑
 

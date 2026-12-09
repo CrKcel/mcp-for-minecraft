@@ -22,7 +22,7 @@ npm test                     # tsx --test test/*.test.ts（pretest 自动跑 bui
 
 **线上协议改动必须两端同步修改、同步重建**：
 
-- 同时 bump `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 与 `mcp-server/src/core/bridge/constants.ts` 中的 `PROTOCOL`（当前为 `17`）。
+- 同时 bump `src/client/java/crkcel/mcpForMinecraft/client/net/McpWebSocketServer.java` 与 `mcp-server/src/core/bridge/constants.ts` 中的 `PROTOCOL`。
 - 同步更新 `docs/TECHNICAL.md#通信与协议`。
 
 ## 代码骨架与关键约定
