@@ -18,13 +18,30 @@ type DisclosureState = Pick<PlayerState, "inWorld" | "gameMode" | "creative" | "
  * - world: shared in-world tools (perception, player/command, capture, chat,
  *   events, leave_world, stop_actions);
  * - creative: command/creative building tools (run_build_script, edit_terrain,
- *   scripting guide, job tools, palette/validation), enabled in creative/spectator;
+ *   scripting guide, job tools, palette/validation), enabled only in creative;
  * - survival: survival/adventure tools, enabled in survival-family modes.
+ *
+ * Spectator mode exposes only the shared in-world set (`world`).
  *
  * Until the first push arrives (startup, game closed) the shared in-world set stays
  * exposed so calls return explicit connection errors. Eager mode (MCP_MC_EAGER=1)
  * enables everything at startup and never changes it.
  */
+/**
+ * Whether the creative/building toolkit fits the player's current game mode.
+ * Uses the explicit gameMode string when the mod reports it; falls back to the
+ * creative/spectator flags of older mods. Spectator mode does not receive
+ * creative/building tools.
+ */
+export function creativeToolkitActive(
+  player: Pick<PlayerState, "gameMode" | "creative" | "spectator">,
+): boolean {
+  if (player.gameMode) {
+    return player.gameMode === "creative";
+  }
+  return player.creative === true && !player.spectator;
+}
+
 export class DisclosureController {
   private tools: RegisteredWorldTools | null = null;
 
@@ -85,11 +102,12 @@ export class DisclosureController {
       return;
     }
     const inWorld = state != null && state.inWorld;
+    const creative = inWorld && creativeToolkitActive(state);
     const survival = inWorld && survivalToolkitActive(state);
     // undefined = bridge state unknown: expose the shared set until the mod pushes.
     this.setGroup(tools.menu, state === null);
     this.setGroup(tools.world, inWorld || state === undefined);
-    this.setGroup(tools.creative, inWorld && !survival);
+    this.setGroup(tools.creative, creative);
     this.setGroup(tools.survival, survival);
   }
 

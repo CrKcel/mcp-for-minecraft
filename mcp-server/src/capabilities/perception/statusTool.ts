@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ModClient } from "../../core/modClient.js";
+import { creativeToolkitActive } from "../disclosure.js";
 import { survivalToolkitActive } from "../survival/survivalTools.js";
 import { textResult } from "../../shared/toolResults.js";
 
@@ -68,9 +69,10 @@ async (args) => {
     status.menuToolkit = eagerTools ? "enabled" : "hidden";
     const gameMode = player.gameMode
       ?? (player.creative ? "creative" : player.spectator ? "spectator" : "survival");
+    const creativeActive = creativeToolkitActive(player);
     const survivalActive = survivalToolkitActive(player);
     status.gameMode = gameMode;
-    status.creativeToolkit = eagerTools || !survivalActive ? "enabled" : "hidden";
+    status.creativeToolkit = eagerTools || creativeActive ? "enabled" : "hidden";
     status.survivalToolkit = eagerTools || survivalActive ? "enabled" : "hidden";
     const warnings: string[] = [];
     if (!player.singleplayer && (player.opLevel ?? 0) < 2) {
@@ -94,11 +96,15 @@ async (args) => {
       status.hint =
         `World and survival tools are active (game mode: ${gameMode}); the toolkit follows game-mode ` +
         "changes automatically.";
-    } else {
+    } else if (creativeActive) {
       status.hint =
         `World and creative build tools are active (${gameMode}); the toolkit follows game-mode ` +
         "changes automatically. Build coordinates are decoupled from the player: pass explicit world coordinates/anchor " +
         "and do not teleport the player unless asked.";
+    } else {
+      status.hint =
+        `World tools are active (game mode: ${gameMode}); creative build and survival tools are hidden in ` +
+        "spectator mode, and the toolkit follows game-mode changes automatically.";
     }
     if (args.resync) {
       status.toolListResynced = resyncTools();

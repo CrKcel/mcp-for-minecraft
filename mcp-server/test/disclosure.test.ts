@@ -192,6 +192,24 @@ test("pushed game-mode changes swap creative and survival toolkits", () => {
   assert.ok(adventureList.includes("attack_entity"), "adventure keeps the survival toolkit");
   assert.ok(!adventureList.includes("run_build_script"), "adventure hides creative build tools");
 
+  emit({ inWorld: true, gameMode: "spectator" });
+  const spectatorList = stateEnabled(registered);
+  assert.ok(spectatorList.includes("query_blocks"), "shared world tools stay enabled in spectator");
+  assert.ok(spectatorList.includes("capture_view"), "freecam capture stays enabled in spectator");
+  assert.ok(spectatorList.includes("stop_actions"), "emergency stop stays enabled in spectator");
+  for (const name of [
+    "run_build_script",
+    "edit_terrain",
+    "get_scripting_guide",
+    "manage_jobs",
+    "palette",
+  ]) {
+    assert.ok(!spectatorList.includes(name), `${name} must be hidden in spectator`);
+  }
+  for (const name of ["manage_inventory", "move", "attack_entity", "block_action", "craft", "trade_villager"]) {
+    assert.ok(!spectatorList.includes(name), `${name} must be hidden in spectator`);
+  }
+
   emit({ inWorld: false });
   const menuList = stateEnabled(registered);
   assert.ok(menuList.includes("manage_session"), "leaving the world swaps the session toolkit back in");
@@ -205,9 +223,16 @@ test("flag-only fallback (older mod) still gates the toolkit", () => {
 
   controller.start();
   emit({ inWorld: true, creative: true, spectator: false });
+  assert.ok(stateEnabled(registered).includes("run_build_script"));
+  assert.ok(!stateEnabled(registered).includes("move"));
+
+  emit({ inWorld: true, creative: false, spectator: true });
+  assert.ok(stateEnabled(registered).includes("query_blocks"));
+  assert.ok(!stateEnabled(registered).includes("run_build_script"));
   assert.ok(!stateEnabled(registered).includes("move"));
 
   emit({ inWorld: true, creative: false, spectator: false });
+  assert.ok(!stateEnabled(registered).includes("run_build_script"));
   assert.ok(stateEnabled(registered).includes("move"));
 });
 
@@ -314,7 +339,27 @@ test("get_status reports the survival toolkit for survival-family modes", async 
   const legacyResult = (await legacyHandlers.get("get_status")!({})) as { content: Array<{ text: string }> };
   const legacyStatus = JSON.parse(legacyResult.content[0].text);
   assert.equal(legacyStatus.gameMode, "creative");
+  assert.equal(legacyStatus.creativeToolkit, "enabled");
   assert.equal(legacyStatus.survivalToolkit, "hidden");
+});
+
+test("get_status in spectator mode reports both creative and survival toolkits hidden", async () => {
+  const handlers = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+  const statusServer = {
+    registerTool(name: string, _definition: unknown, handler: (args: never) => Promise<unknown>) {
+      handlers.set(name, handler);
+      return { name, enabled: true, enable() {}, disable() {} };
+    },
+  } as unknown as McpServer;
+  const mod = modWithPlayer(() => ({ ...basePlayer, gameMode: "spectator", spectator: true }));
+  registerStatusTool(statusServer, mod, false);
+
+  const result = (await handlers.get("get_status")!({})) as { content: Array<{ text: string }> };
+  const status = JSON.parse(result.content[0].text);
+  assert.equal(status.gameMode, "spectator");
+  assert.equal(status.creativeToolkit, "hidden");
+  assert.equal(status.survivalToolkit, "hidden");
+  assert.match(status.hint, /spectator/);
 });
 
 test("get_status at the title screen reports the session toolkit", async () => {

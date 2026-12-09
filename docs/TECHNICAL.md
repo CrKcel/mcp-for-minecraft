@@ -26,7 +26,7 @@
 
 ## MCP 工具一览
 
-按能力域与披露分组（`always` = 世界内通用，`menu` = 主界面，`creative` = 创造/旁观，`survival` = 生存/冒险）：
+按能力域与披露分组（`always` = 世界内通用，`menu` = 主界面，`creative` = 创造，`survival` = 生存/冒险；旁观模式仅启用 `always`）：
 
 | 域 | 工具 | 分组 | 用途 |
 |---|---|---|---|
@@ -65,7 +65,7 @@ server 启动时一次性注册全部工具，随后由 mod 推送的 `playerSta
 
 - **未连接**：保持 `always` 组暴露，调用时返回明确连接错误，连上后由握手初始推送接管。
 - **主界面**：仅启用 `menu` 组（`manage_session`）。
-- **世界内**：启用 `always` 组 + 按游戏模式二选一（创造/旁观 → `creative`，生存/冒险 → `survival`）。`stop_actions` 属于 `always`，确保切换模式时仍可急停。
+- **世界内**：启用 `always` 组 + 按游戏模式附加对应组（创造 → `creative`，生存/冒险 → `survival`，旁观仅启用 `always` 组）。`stop_actions` 属于 `always`，确保切换模式时仍可急停。
 - **断线**：保持断线前的工具组不闪烁，重连握手后按实时状态恢复。
 - **客户端未刷新**：`get_status(resync:true)` 重发 `notifications/tools/list_changed`；若客户端完全不支持该通知，设置 `MCP_MC_EAGER=1` 改为启动即全量启用且固定（`toolMode: "eager"`）。工具调用始终按真实游戏状态做服务端门控。
 

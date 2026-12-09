@@ -24,7 +24,7 @@ import { workstationToolDefinitions } from "./workstationTools.js";
  *
  * Disclosure: the toolkit is aimed at survival-family game modes (survival,
  * adventure); it is disclosed automatically while the player is in such a mode,
- * and hidden in creative/spectator, where the building toolkit is the right one.
+ * and hidden in creative/spectator.
  * stop_actions stays registered in every mode so a running action can always be
  * cancelled after a mid-action /gamemode switch.
  */

@@ -27,7 +27,7 @@ export interface ToolDefinition extends ToolDefinitionBase {
   /**
    * When the tool is disclosed:
    * - "always" (default): shared in-world tools available in every game mode
-   * - "creative": command/creative building tools, hidden in survival/adventure
+   * - "creative": command/creative building tools, enabled only in creative mode
    * - "survival": survival/adventure tools, hidden in creative/spectator
    * - "menu": title-screen session tools, active while no world is loaded
    */
